@@ -121,6 +121,11 @@ same trace id. An `IError` you throw or return goes out as it is, minus `stack`.
 Logging: a thrown `IError` below 500 (bad input, refused) is no longer logged as ERROR + CRIT — the request
 journal has it. An unexpected exception is one CRIT line with its stack.
 
+Validation (1.3): an invalid request gets `details: "invalid request"`, not the validator's list of missing
+fields and allowed values; the list is in the log. A form that shows it to the user needs
+`validationDetails: true` on its endpoint. A request with `validationModel=1` no longer returns the model:
+front ends that built forms from it read the API documentation (`doc/json`) instead.
+
 ## access: a file in the data folder by default
 
 The default of `access` is now `""`: the service reads `~/.bmfk/<project>/access.json` (the data folder, see

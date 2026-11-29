@@ -106,7 +106,8 @@ module.exports = {
     pkg.scripts = { ...(pkg.scripts ?? {}), start: "node bin/Main.js" };
     delete pkg.scripts.test;   // npm init's placeholder
 
-    const setup: any = { users: a.users };
+    // watchdog: readiness, crash and health alerts of the projects.
+    const setup: any = { users: a.users, watchdog: true };
     if (a.allowedIps.length) setup.allowed_ips = a.allowedIps;
     if (a.telegram) setup.telegram = a.telegram;
 

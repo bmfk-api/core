@@ -34,6 +34,7 @@ import { MonitorAuth } from './monitor/MonitorAuth'
 import { clientIp, fromTrustedProxy, DEFAULT_TRUSTED_PROXIES } from './helper/ClientIp'
 import { Trace, TRACE_HEADER } from './helper/Trace'
 import { ControlServer } from './control/ControlServer'
+import { Alerts, IAlertOptions } from './alerts/Alerts'
 import { addReadinessCheck, ReadinessCheck } from './control/ReadinessChecks'
 import { onDrain } from './BaseService'
 import { Deployer } from './deployment/Deployer'
@@ -145,6 +146,9 @@ export interface APIServiceOptions<TInterceptor=unknown>{
 	// file edited by hand or from the monitor, re-read on change. Default file: blocked-ips.json in
 	// the project folder (above the slots for blue-green). false → no blocking at all.
 	blockedIps?:false|{ file?:string, message?:string }
+	// Health alerts (CPU, memory, traffic drop, database, threats): S_ALERT in the app, and through the
+	// deployer to Telegram / email. Default on with the defaults of IAlertOptions; false turns them off.
+	alerts?:false|IAlertOptions
 }
 
 
@@ -837,6 +841,7 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 			const limit = this.options.shutdownTimeoutMs ?? 10_000;
 			const started = Date.now();
 			control.stop();
+			Alerts.stop();
 			server.close();
 			server.closeIdleConnections();
 			for(const c of wss?.connections ?? []) { try { c.close(1001, "Server restarting"); } catch {} }
@@ -846,6 +851,9 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 			else logInfo(`Stopping: requests drained in ${Date.now() - started} ms`);
 			server.closeAllConnections();
 		});
+
+		// A bad `alerts` option stops the start here, not later in a timer.
+		Alerts.start(this.options.alerts);
 
 		// The deployer's control channel (control/Control.ts), when it started this process.
 		const control = new ControlServer({

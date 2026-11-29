@@ -32,12 +32,12 @@ test("SQL for statistics and reports: values of sensitive columns and card numbe
     assert.equal(LogService.sanitizeSql("SELECT id FROM t WHERE amount = 100"), "SELECT id FROM t WHERE amount = 100");
 });
 
-test("MySQL statistics keep the masked query", () => {
+test("MySQL statistics keep the query without its values", () => {
     const adapter = new MysqlAdapter({} as any);
-    adapter.collectStat("UPDATE t SET `password` = 'hunter2' WHERE id = 1", 5, false);
-    const shown = JSON.stringify((adapter as any).getOrCreateStatSlot().longestQueries);
-    assert.ok(!shown.includes("hunter2"));
-    assert.ok(shown.includes("<REDACTED>"));
+    adapter.collectStat("UPDATE t SET `password` = 'hunter2', email = \"ann@example.com\", tag = 0xBEEF WHERE id = 1042 AND t2.x IN (1, 2, 3)", 5, false);
+    const shown = (adapter as any).getOrCreateStatSlot().longestQueries[0].query;
+    for (const value of ["hunter2", "ann@example.com", "BEEF", "1042"]) assert.ok(!shown.includes(value), value);
+    assert.equal(shown, "UPDATE t SET `password` = ?, email = ?, tag = ? WHERE id = ? AND t2.x IN (?)");
 });
 
 test("monitor: a user without a known role gets no capability", () => {

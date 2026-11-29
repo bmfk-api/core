@@ -57,6 +57,9 @@ test("control: the socket is 0600 and answers ping, metrics, ready, loglevel", a
 
 test("control: unknown operations and other protocols are refused", async () => {
     await started;
+    const a = await controlCall<any>(sock, "alerts", { since: 0 });
+    assert.equal(typeof a.boot, "string");
+    assert.ok(Array.isArray(a.open) && Array.isArray(a.events));
     await assert.rejects(controlCall(sock, "exec" as any), (e: ControlError) => e.code === "refused" && /unknown operation/.test(e.message));
     const raw = await new Promise<string>((resolve) => {
         const c = require("net").createConnection(sock, () => c.write(JSON.stringify({ v: 2, id: 1, op: "ping" }) + "\n"));
@@ -98,6 +101,8 @@ test("SIGTERM: a request in progress finishes, then the process exits 0", async 
     const env = { ...process.env };
     delete env[CONTROL_SOCKET_ENV];
     const child = spawn(process.execPath, [app, "18432"], { env, stdio: ["ignore", "pipe", "ignore"] });
+    let out = "";
+    child.stdout.on("data", (d: Buffer) => { out += d.toString(); });
     await new Promise<void>((res) => child.stdout.on("data", (d: Buffer) => { if (d.toString().includes("ready")) res(); }));
     const exited = new Promise<number | null>(res => child.on("exit", code => res(code)));
 
@@ -108,6 +113,8 @@ test("SIGTERM: a request in progress finishes, then the process exits 0", async 
     assert.equal(status, 200);
     assert.equal((body as any).data, "done");
     assert.equal(await exited, 0);
+    // The services finish one by one, the last started first: "orders" may still use "database".
+    assert.deepEqual(out.split("\n").filter(l => l.startsWith("finish:")), ["finish:orders", "finish:database"]);
 });
 
 test("SIGTERM: past shutdownTimeoutMs the request is cut and the process still exits", async () => {

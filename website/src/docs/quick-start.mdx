@@ -69,7 +69,7 @@ A request without `id`, or with a string in it, is rejected before the handler r
 |---|---|
 | `/api/v1/doc/html` | interactive API documentation, built from your endpoints |
 | `/api/v1/sm/html` | the monitor console, once you add users to `access.monitor` |
-| `/api/v1/liveness`, `/api/v1/readiness` | health checks |
+| `/api/v1/liveness`, `/api/v1/readiness` | health checks; readiness answers `503` while the app stops or one of [its checks](/docs/processes#readiness) fails |
 
 ## Next steps
 

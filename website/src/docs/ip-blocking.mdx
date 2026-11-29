@@ -8,7 +8,7 @@ The check runs first, before body parsing, CORS and the interceptor, so a blocke
 
 ## Where the list lives
 
-`/var/bmfk/<project>/blocked-ips.json` — outside the code, so deploys and restores never touch it, and
+`~/.bmfk/<project>/blocked-ips.json` — outside the code, so deploys and restores never touch it, and
 shared by both blue-green slots. It is re-read on change. The project name and folder rights are
 described in [Options → Data folder](/docs/options#data-folder).
 

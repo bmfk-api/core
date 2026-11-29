@@ -41,6 +41,22 @@ separate keys such as `$__X_optional`, `$__X_values` and `$__X_ignore_in_documen
 Keys starting with `$__` are metadata, not fields: the validator never expects them in a request. Keys it
 doesn’t know are ignored, so a model can also carry your own annotations for tools such as admin UIs.
 
+## What the client sees
+
+An invalid request gets `400 Wrong params` with `details: "invalid request"` and nothing else. The validator's
+report — missing fields, wrong types, the allowed values — would show a stranger how to build a valid request,
+so it goes to the log instead (`/api/v1/orders/refund: invalid request — wrong value for field 'reason', …`,
+with the request's trace id), and outside production also into the response's `error.stack`.
+
+A form that shows the user what to fix sets `validationDetails: true` on its endpoint, or on one method of it:
+
+```ts
+{ endpoint: "signup", handler: this.signup, validationModel: signupModel, validationDetails: true }
+// → { "error": { "code": 25, "message": "Wrong params", "details": ["no field 'email'"] } }
+```
+
+Authorized partners see the models in the [API documentation](/docs/api-documentation).
+
 ## Types from models
 
 `ValidationModel<typeof model>` turns a model into a TypeScript type, with optional fields and allowed values

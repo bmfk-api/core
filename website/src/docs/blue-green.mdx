@@ -2,7 +2,7 @@ Releases without downtime, and rollbacks in seconds.
 
 ## The idea
 
-A project has **two slots**, `blue` and `green`. Each slot is its own folder and its own pm2 process on its own
+A project has **two slots**, `blue` and `green`. Each slot is its own folder and its own process (a systemd unit or a pm2 process, see [Processes](/docs/processes)) on its own
 port. nginx sends traffic to one slot at a time.
 
 ```text
@@ -29,7 +29,7 @@ Add `bluegreen` and `nginx` to the project config on the deployer:
 {
   "name": "my-service",
   "destination": "/var/node/my-service",      // slots go to …/blue and …/green
-  "token": "scrypt$…", "unpack": true, "install": true, "pm2": true, "backup": true,
+  "token": "scrypt$…", "unpack": true, "install": true, "runner": "systemd", "backup": true,
   "config": { "DB_HOST": "…" },               // shared by both slots
 
   "bluegreen": {
@@ -94,5 +94,5 @@ Schema migrations must be backward-compatible: add first, remove in a later rele
 </Callout>
 
 **Moving an existing project to blue-green.** Use ports different from the current one. After the first
-blue-green deploy, stop the old process (`pm2 delete <name>`, then `pm2 save`): it has no `.bluegreen.json`, so
+blue-green deploy, stop the old process (`bmfk ps stop <id>` with the old unit's id from `bmfk ps list` under systemd — a project name would mean the new slots too; `pm2 delete <name>`, then `pm2 save`): it has no `.bluegreen.json`, so
 it would consider itself live, and singleton work would run twice.

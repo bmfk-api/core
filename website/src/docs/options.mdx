@@ -3,6 +3,7 @@ Options are passed to `getDefaultOptions({ … })`; anything omitted keeps its d
 | Option | Default | Description |
 |---|---|---|
 | `port` | `8080` | HTTP port |
+| `host` | every interface | the address to listen on: `"127.0.0.1"` behind nginx on the same machine |
 | `baseEndPoint` | `"/api/"` | prefix for all endpoints |
 | `projectName` | `"Application project"` | shown in the monitor and as the 2FA issuer — set it |
 | `endpoints` | `[]` | your `BaseEndpoint` instances |
@@ -10,19 +11,21 @@ Options are passed to `getDefaultOptions({ … })`; anything omitted keeps its d
 | `isProductionEnvironment` | `true` unless `NODE_ENV=development` | production mode |
 | `interceptor` | — | authentication for your endpoints |
 | `preproducer` / `postproducer` | — | hooks before the handler / before the response is sent |
-| `access` | `""` → `/var/bmfk/<project>/access.json` | a path to a JSON file reloaded on change, or `{ monitor, documentation, monitorAllowedIps }` |
-| `monitorAuthDir` / `monitorAuthFile` | `/var/bmfk/<project>/monitor-2fa.json` | where 2FA enrollments are stored |
-| `metricsDir` | `/var/bmfk/<project>/metrics` | metrics history, 10 weeks; `false` → in memory only |
-| `logFiles` | pm2, auto-detected | log files the monitor may tail, for example nginx |
+| `access` | `""` → `~/.bmfk/<project>/access.json` | a path to a JSON file reloaded on change, or `{ monitor, documentation, monitorAllowedIps }` |
+| `monitorAuthDir` / `monitorAuthFile` | `~/.bmfk/<project>/monitor-2fa.json` | where 2FA enrollments are stored |
+| `metricsDir` | `~/.bmfk/<project>/metrics` | metrics history, 10 weeks; `false` → in memory only |
+| `logFiles` | auto-detected: the systemd journal or pm2's files | log files the monitor may tail, for example nginx |
 | `threatMonitoring` | `true` | probe and scan detection; observation only |
 | `trustedProxies` | loopback | proxies whose `X-Real-IP` / `X-Forwarded-For` are trusted |
-| `blockedIps` | `/var/bmfk/<project>/blocked-ips.json` | `{ file, message }`; `false` turns blocking off |
+| `blockedIps` | `~/.bmfk/<project>/blocked-ips.json` | `{ file, message }`; `false` turns blocking off |
+| `alerts` | on | [health alerts](/docs/alerts): thresholds per check; `false` turns them off |
 | `websocketServer` | — | enables the [WebSocket server](/docs/websocket) |
 | `deployer` | — | turns this service into a [deployer](/docs/deployer) |
 | `blueGreenWatchMs` | `5000` | how often to check the active slot; `0` disables |
 | `jsonLimit` | `"10mb"` | maximum JSON / form body |
 | `fileTempDir` / `fileLimit` | `<data folder>/uploads` (mode 700) / 10 MB | uploads |
 | `keepAliveTimeout` / `headersTimeout` | 25 s / 26 s | HTTP server timeouts |
+| `shutdownTimeoutMs` | 10 s | on SIGTERM, how long requests in progress may finish; see [graceful stop](/docs/processes#stopping-gracefully) |
 | `appVersion` | — | returned in every response as `version` |
 
 ## Data folder
@@ -30,7 +33,7 @@ Options are passed to `getDefaultOptions({ … })`; anything omitted keeps its d
 What has to survive restarts and deploys lives in one folder per project, outside the deployed code:
 
 ```
-/var/bmfk/<project>/
+~/.bmfk/<project>/
   metrics/            metrics history: the current week per minute, 10 weeks in all
   threats.json        what the threat monitor has seen (addresses, user agents, URLs — never bodies)
   blocked-ips.json
@@ -38,7 +41,17 @@ What has to survive restarts and deploys lives in one folder per project, outsid
   monitor-2fa.json    monitor 2FA enrollments
   uploads/            uploaded files while their request runs
   secrets[-<slot>].json  config values the deployer keeps out of the code (`"secrets": {}`)
+  control[-<slot>].sock  the deployer's control channel to the app
 ```
+
+- **Where.** `~/.bmfk` of the user the service runs as, so nothing needs sudo and each user's projects stay in
+  that user's home. The order:
+  1. `BMFK_DATA_DIR`, when set;
+  2. `/var/bmfk` — the default of 1.0 and 1.1 — while it holds a project folder this user can write to (said
+     once at startup);
+  3. `~/.bmfk`; `/var/bmfk` for a user without a home folder.
+- **Moving from `/var/bmfk`.** `npx {{cli}} data move` moves the folders to `~/.bmfk` and leaves a link in place
+  of each, so paths already written into deployed code keep working. Deploy each project once afterwards.
 
 - **The project name is the deployer's.** On every deploy the deployer writes its project name into
   the deployed `package.json` (and `package-lock.json`) `"name"`, and the app takes it from there. One
@@ -48,8 +61,7 @@ What has to survive restarts and deploys lives in one folder per project, outsid
 - **One writer.** Only the live process writes metrics and threats: a blue-green standby and pm2 cluster workers
   other than instance 0 count in memory only. A slot that becomes live loads what the other slot wrote,
   so charts continue across deploys.
-- **Rights.** The app creates its folder (`0700`). If it can't create `/var/bmfk` — say, the app runs as
-  an unprivileged user — it says so at startup and falls back to a folder beside the code. Create the
-  root once: `sudo mkdir /var/bmfk && sudo chown <app user> /var/bmfk`.
+- **Rights.** The app creates its folders with mode `0700`. If it can't create the root, it says so at startup and
+  falls back to a folder beside the code; set `BMFK_DATA_DIR` to a folder the app's user owns.
 - `BMFK_DATA_DIR` moves the root. Each file can still be set on its own: `metricsDir` (`false` keeps
   metrics in memory), `blockedIps.file`, `monitorAuthDir` / `monitorAuthFile`.

@@ -93,13 +93,19 @@ export interface DBAdapterOptions {
     transactionFailReportDir?: string,
     maxTransactionWaitTime?: number,
     maxQueryTimeout?:number,
+    // How long a query may wait for a free connection, ms. Default 30000; 0 waits without a limit.
+    acquireTimeout?:number,
     debug?: boolean
 }
 
 export interface IPoolStatus{
     lastSuccessQueryTime:string,
     poolConnections:number,
-    acquiredPoolConnections:number
+    acquiredPoolConnections:number,
+    // For alerts: epoch ms of the last successful query and of the last failure to reach the database.
+    lastSuccessAt?:number,
+    lastConnectionErrorAt?:number,
+    lastConnectionError?:string|null
 }
 
 export interface IDBStatFrame {
@@ -461,7 +467,9 @@ export class DBService extends BaseService {
     }
 
     async createMysqlDatabase() {
-        this.adapter = new MysqlAdapter(this.options.connection)
+        const adapter = new MysqlAdapter(this.options.connection);
+        adapter.dbid = this.options.id;
+        this.adapter = adapter;
         await this.adapter.init()
     }
 

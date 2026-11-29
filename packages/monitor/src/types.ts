@@ -167,7 +167,7 @@ export interface IInventoryHandler {
 	asStream: boolean;
 	hasValidationModel: boolean;
 	hasResultModel: boolean;
-	description?: string;
+	description?: unknown;
 	title?: string;
 }
 
@@ -176,7 +176,7 @@ export interface IInventoryEndpoint {
 	basePath: string;
 	ignoreHttpLogging: boolean;
 	ignoreInDocumentation: boolean;
-	description?: string;
+	description?: unknown;   // usually text; some projects put structured documentation here
 	createdAt: number;
 	initializedAt: number | null;
 	handlerCount: number;

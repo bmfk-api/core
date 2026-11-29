@@ -1,5 +1,79 @@
 # Changelog
 
+## 1.3.0 — 2026-11-28
+
+### Breaking
+
+- An invalid request gets `400 Wrong params` with `details: "invalid request"` only. The validator's report
+  (missing fields, types, allowed values) showed anyone how to build a valid request; it now goes to the
+  log with the trace id, and outside production to `error.stack`. `validationDetails: true` on an endpoint,
+  or on one method of it, sends the report as before — for forms that show the user what to fix.
+- A request with `validationModel=1` no longer gets the endpoint's validation model (with every `$__`
+  option) instead of running the handler; the field is now an ordinary one. Partners see the models in the
+  API documentation, behind its sign-in.
+
+### Server
+
+- **Health alerts.** The service watches CPU (90 % of a core over 5 min), memory (90 % of the V8 heap
+  limit, of the process's memory limit or of the server's memory, over 2 min), a traffic drop (the last
+  10 min at half the 10 min before or less, from 100 requests; the live slot only), the database (no
+  connection for 30 s, every pool connection busy for 30 s, 5 queries of 1000 ms or more in 5 min) and
+  clients at the threat monitor's high level. Each problem is one `open` event and one `resolved` event,
+  with a debounce per check, on the new signal `S_ALERT`; `Alerts.list()` gives the open ones and the log
+  gets an `ALERT` line per event. Thresholds in the new option `alerts`; `false` turns a check, or all of
+  them, off; a value out of range stops the start.
+- Control channel: a new operation `alerts` gives the events after a cursor, for the deployer.
+- Stopping: the services' `finishService` run one by one, the last started first (they ran all at once), each
+  for up to 5 s. A service started after the database finishes while the pool is still open.
+- `MysqlAdapter`: a query failing while the service stops recreated the pool ("Connection looks dead,
+  recreating pool", "Connecting to mysql", then "Can't close MYSQL pool!"). Once `finish()` starts, the pool is
+  never recreated, its timers stop, and a new query gets `POOL_CLOSED` (queries of an open transaction still
+  run). Failures at the same time recreate the pool once, not once each.
+- `MysqlAdapter`, after a loss of the database: recreating the pool first waited for the old pool to close,
+  and a connection stuck behind a query that never answers (the network gone, not refused) keeps that wait
+  until the OS gives up on the socket — about 15 minutes on Linux — while every query met the closed old
+  pool. The new pool now serves at once; the old one closes in the background and its connections still
+  hanging after 5 s are destroyed. At most one recreation per 5 s (mysql2 replaces broken connections on
+  its own). A query waits for a free connection at most `acquireTimeout` ms (default 30000, `0` = no limit),
+  then gets `NO_CONN`; a rollback of an abandoned transaction gives up after 10 s and drops the connection.
+- `MysqlAdapter`: the five slowest queries per minute (the monitor's database panel) are kept without their
+  values — strings, numbers and hex literals become `?` — instead of the full query with only sensitive
+  columns masked: a value can be an email, a name or an id.
+- `MysqlAdapter`: the `maxTransactionWaitTime` option is honoured; it was always 2 min.
+- Monitor: a long endpoint description (or a structured one) is one line with an ellipsis; the whole text
+  shows when the endpoint is opened. A non-text description no longer breaks the filter.
+- Documentation: a "Database" page and README section (options, queries and macros, transactions, timeouts,
+  what happens when the database goes away).
+- `MysqlAdapter`: `poolStatus()` adds the time of the last successful query and of the last failure to
+  reach the database (with its code); `S_STAT_REGISTRATE_SQL_REQUEST` carries the database id and the
+  query's duration.
+
+### Deployer
+
+- Watchdog reads the alerts of every project it runs (systemd or pm2) over the control channel every
+  15 s and sends them to Telegram and the project's emails: one message when an alert opens, one when it
+  resolves. An alert that opens again within 15 min of the last message waits out the 15 min and is
+  sent ("alert again") only if it is still open; alerts of a process that restarted are reported
+  resolved. Telegram marks alerts with ⚠️.
+- `bmfk deployer-init` writes `"watchdog": true` into `setup.json`: crash reports, readiness and alerts
+  were off until it was added by hand. The config generator's setup.json has it too.
+- The rules of the `systemd` block (`settingsProblems`, `memoryBytes`) moved to `ConfigRules`, which
+  has no Node imports, so the config generator on the website checks the block the same way the
+  deployer does. `SystemdUnit` re-exports them; nothing changes for the deployer.
+- `buildProject` (the generator's project config) takes `runner: "pm2" | "systemd"` and a `systemd`
+  block; it writes `"runner"` explicitly (`"none"` for a static site), `"pm2"` only for pm2 and leaves
+  out empty systemd fields and pm2 flags of a systemd project.
+- `shellWrite` writes a path starting with `~/` into the home folder of whoever pastes the command
+  (`"$HOME"/'…'`): the generator's default paths are now under `~/.bmfk`, like the data folder.
+
+### Package
+
+- `homepage` is the site, https://bmfk.net; the README links to it.
+- README brought up to 1.2: a "Processes: systemd or pm2" section (`runner`, the `systemd` block, start at
+  boot, `bmfk ps`, crash reports, graceful stop, readiness checks, the control channel), the data folder in
+  `~/.bmfk` and `bmfk data move`, `deployer-init` on systemd, `shutdownTimeoutMs`, https deploy hosts,
+  SQL masking and `logLine`, the API documentation page's own-origin sign-in.
+
 ## 1.2.0 — 2026-11-28
 
 ### Server

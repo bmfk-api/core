@@ -57,6 +57,10 @@ export { S_MONITOR_REGISTRATE_ACTION, S_MONITOR_RESTART_REQUESTED } from "./apiS
 export { ProcessMonitor } from "./apiServer/monitor/ProcessMonitor";
 export type { IAccess } from "./apiServer/monitor/AccessStore";
 
+// Health alerts
+export { S_ALERT, Alerts } from "./apiServer/alerts/Alerts";
+export type { IAlert, IAlertOptions, TAlertKind } from "./apiServer/alerts/Alerts";
+
 // Deployment and blue-green
 export { Deploy } from "./apiServer/deployment/Deploy";
 export { Activate } from "./apiServer/deployment/Activate";

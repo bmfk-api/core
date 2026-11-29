@@ -25,7 +25,7 @@ const pillars = [
     items: [
       ["Request rate, errors and latency, with history", "/docs/monitor"],
       ["p50 / p95 / p99 per outgoing host", "/docs/http-client"],
-      ["Application, request, pm2 and nginx logs", "/docs/monitor"],
+      ["Application, request, process and nginx logs", "/docs/monitor"],
       ["Probe and scanner detection", "/docs/monitor"],
     ],
   },
@@ -55,7 +55,7 @@ const pipeline = [
   { step: `${site.cli} deploy`, title: "Build and sign", text: "Builds, optionally bundles into one file, and signs the upload with the developer’s Ed25519 key." },
   { step: "Deployer", title: "Verify", text: "Allowed IPs, signature, project token and archive safety are checked before anything is unpacked." },
   { step: "Review", title: "Approve", text: "Reviewers see the diff and accept with password and 2FA. The archive hash must match what they saw." },
-  { step: "Standby slot", title: "Install", text: "npm ci with scripts disabled, secrets written to a 600 file, the new version started in pm2." },
+  { step: "Standby slot", title: "Install", text: "npm ci with scripts disabled, secrets written to a 600 file, the new version started as a systemd unit or in pm2." },
   { step: `${site.cli} activate`, title: "Switch", text: "nginx moves to the new slot. Rolling back is the same command, and takes seconds." },
 ];
 

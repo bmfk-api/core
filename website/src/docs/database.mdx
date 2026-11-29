@@ -1,0 +1,127 @@
+`DBService` connects the app to MySQL through a connection pool. Every service then queries it with the `REQ_DB`
+request; nothing imports the database code.
+
+```ts
+import { DBService, Initializer } from "{{pkg}}";
+
+const db = new DBService({
+  id: "main",
+  type: "mysql",
+  connection: {
+    host: "_{{DB_HOST}}_", port: 3306, database: "shop", user: "_{{DB_USER}}_", password: "_{{DB_PASS}}_",
+    connectionLimit: 20,
+    maxQueryTimeout: 30_000,
+  },
+});
+
+Initializer([logs, db, api, orders]);   // the database before the services that use it
+```
+
+## Options
+
+| Option | Default | Description |
+|---|---|---|
+| `host`, `port`, `database`, `user`, `password` | — | the server; keep the values in a [secrets file](/docs/deployer#keeping-secrets-out-of-the-deployed-code) |
+| `connectionLimit` | — | connections in the pool |
+| `queueLimit` | `50` | queries waiting for a connection; more are refused at once |
+| `acquireTimeout` | 30 s | how long a query waits for a free connection, then gets `NO_CONN`; `0` waits without a limit |
+| `maxQueryTimeout` | none | how long a query may run; then it gets `TIME_OUT`, the server is told to stop it (`KILL QUERY`) and its connection is dropped |
+| `maxTransactionWaitTime` | 2 min | a transaction left open longer is rolled back |
+| `transactionFailReportDir` | — | a folder for reports of failed transactions |
+| `debug` | `false` | log every query (masked) |
+
+<Callout kind="warn" title="Set maxQueryTimeout">
+Without it, a query on a connection whose network is gone waits until the operating system gives up on the
+socket — about 15 minutes on Linux — and holds its connection all that time. 30–60 seconds suits most APIs; a
+long report can run in a service of its own.
+</Callout>
+
+## Queries
+
+```ts
+import { REQ_DB, dbField } from "{{pkg}}";
+
+const r = await REQ_DB.request({
+  query: "SELECT id, email FROM users WHERE id = @id AND status = @status",
+  fields: { id: req.data.id, status: "active" },
+});
+if (r.error) { /* r.error.code, r.error.message — never send them to the client */ }
+const users = r.data;
+```
+
+- **Values are always escaped.** `@name` in the query becomes the value of `fields.name`, quoted for MySQL:
+  strings, numbers, booleans, dates, `null`; an object or an array is stored as JSON. The values are put in
+  in one pass, so a value containing `@other` or quotes stays a value.
+- **Raw SQL only from your code:** `dbField("NOW()", { system: true })`. A plain `{ value, system: true }`
+  from request data is refused, so a client can't send SQL.
+- **`SELECT` without `LIMIT` gets `LIMIT 100`.** Add `@NOLIMIT` to the query to read everything.
+- **`throwable: true`** throws `DB_ERROR` (or `DB_DUPLICATE_ERROR`) instead of returning the error; the database's
+  own message goes to the log, never to the client. `onErrorText` / `onDuplicateErrorText` replace the message.
+- **`calculateCount: true`** also returns `total`, the row count without `LIMIT`.
+- **`dbid`** picks the database when there are several `DBService`s.
+
+### Writing rows
+
+```ts
+await REQ_DB.request({
+  query: "INSERT INTO orders @insert ON DUPLICATE KEY UPDATE @onupdate",
+  fields: {
+    id: dbField(order.id, { ignoreInUpdate: true }),
+    amount: order.amount,
+    status: order.status,
+    updated: dbField("NOW()", { system: true }),
+  },
+});
+```
+
+| Macro | Becomes |
+|---|---|
+| `@insert` | `(col, …) VALUES (val, …)` of the fields without `ignoreInInsert` |
+| `@fields` / `@values` | the column list / the value list alone |
+| `@onupdate` | `col = val , …` of the fields without `ignoreInUpdate` |
+| `@onduplicate` | `col = val , …` of the fields with `useInReplace` |
+
+Column names are always quoted, even when they come from request data.
+
+## Transactions
+
+```ts
+import { REQ_DB, REQ_DB_TBEGIN, REQ_DB_TCOMMIT, REQ_DB_TROLLBACK } from "{{pkg}}";
+
+const begin = await REQ_DB_TBEGIN.request({ dbid: "main" });
+const trxid = begin.data.transactionId;
+try {
+  await REQ_DB.request({ query: "UPDATE accounts SET balance = balance - @a WHERE id = @from", fields: { a, from }, transactionID: trxid, throwable: true });
+  await REQ_DB.request({ query: "UPDATE accounts SET balance = balance + @a WHERE id = @to", fields: { a, to }, transactionID: trxid, throwable: true });
+  await REQ_DB_TCOMMIT.request({ dbid: "main", trxid });
+} catch (e) {
+  await REQ_DB_TROLLBACK.request({ dbid: "main", trxid });
+  throw e;
+}
+```
+
+A query with `throwable` (or `rollbackOnFail`) that fails rolls the transaction back itself. A transaction
+left open longer than `maxTransactionWaitTime` is rolled back by a timer.
+
+## When the database goes away
+
+- **A refused or broken connection** is replaced by the pool on the next query; when the server is back, queries
+  work again without a restart.
+- **A connection that hangs** (the network gone, not refused) is cut by `maxQueryTimeout`. Queries waiting
+  for a connection give up after `acquireTimeout`, so requests don't hang with them.
+- **A new pool** is made after a connection failure, at most once per 5 s. It serves at once; the old one
+  closes in the background, and its connections still hanging after 5 s are destroyed.
+- **Stopping the service** closes the pool after the services started later have finished; it is not reopened.
+- The [health alerts](/docs/alerts) report no connection, a full pool and slow queries.
+
+## In the monitor
+
+The monitor's database panel shows each pool — connections in use, the last successful query — and per minute
+the number of queries, failures, the average and longest time, and the five slowest queries. Those are kept
+**without their values**: `SELECT * FROM users WHERE email = ? AND id = ?`. Query logs with `debug` and
+reports of failed transactions keep the values, with passwords, tokens, card data and other sensitive columns
+masked ([logging](/docs/logging)).
+
+<Callout kind="note" title="PostgreSQL">
+`type: "postgres"` (`PostgresAdapter`) is experimental: the timeouts, statistics and alerts above are MySQL's.
+</Callout>

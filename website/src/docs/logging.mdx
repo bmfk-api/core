@@ -25,10 +25,15 @@ logInfo("Bearer abc.def.ghi and mysql://u:secret@db");
 
 The incoming and outgoing request logs shown in the [monitor](/docs/monitor) go through the same redaction.
 
+SQL kept for diagnostics — the longest queries in the monitor's database panel, transaction failure reports,
+`debug` query logs — is masked too: values of columns with a sensitive name (`password`, `token`, `cvv`,
+`pan`, `card_number`, `exp`, …) in `col = value` and `(cols) VALUES (…)`, and card numbers anywhere.
+
 ## Your own output
 
 `LogService.sanitize(text)` and `LogService.sanitizeDeep(value)` apply the same rules anywhere else, for
-example before writing an error report or a support ticket. `sanitizeDeep` returns a copy.
+example before writing an error report or a support ticket. `sanitizeDeep` returns a copy;
+`LogService.sanitizeSql(sql)` masks a query.
 
 <Callout kind="warn" title="A safety net, not a policy">
 Don't log card data on purpose. Masking is pattern-based and can't recognize every format.
@@ -75,3 +80,6 @@ logOpt.output = log => {
 
 Initializer([new LogService(logOpt), api]);
 ```
+
+Under systemd, `logLine(item)` gives the line with its level for the journal, so `journalctl -p warning` finds
+warnings: `logOpt.output = item => console.log(logLine(item))`. See [Processes → Logs](/docs/processes#logs).

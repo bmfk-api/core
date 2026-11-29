@@ -22,6 +22,7 @@ const METHOD_COLORS: Record<string, string> = {
 	ANY: "#8a8699",
 };
 const methodColor = (m: string) => METHOD_COLORS[m.toUpperCase()] ?? "#8a8699";
+const asText = (v: unknown) => v == null ? "" : typeof v === "string" ? v : JSON.stringify(v, null, 2);
 
 const Metric = ({ label, value, color }: { label: string; value: React.ReactNode; color?: string }) => (
 	<VBox sx={{ gap: "2px", minWidth: "80px" }}>
@@ -139,6 +140,8 @@ const HandlerRow = ({ h }: { h: IInventoryHandler }) => (
 
 const EndpointCard = ({ ep, defaultOpen }: { ep: IInventoryEndpoint; defaultOpen?: boolean }) => {
 	const [open, setOpen] = useState(!!defaultOpen);
+	// A description can be long, or an object (structured documentation): one line here, all of it when open.
+	const description = asText(ep.description);
 	return (
 		<VBox
 			sx={{
@@ -155,18 +158,21 @@ const EndpointCard = ({ ep, defaultOpen }: { ep: IInventoryEndpoint; defaultOpen
 					justifyContent: "space-between",
 					gap: "12px",
 					alignItems: "baseline",
-					flexWrap: "wrap",
 				}}>
-				<VBox sx={{ gap: "2px" }}>
+				<VBox sx={{ gap: "2px", flex: "1 1 0", minWidth: 0 }}>
 					<HBox sx={{ gap: "10px", alignItems: "baseline" }}>
 						<Typo variant="medium" sx={{ fontFamily: "monospace" }}>
 							{ep.basePath || "/"}
 						</Typo>
 						<Label sx={{ fontSize: ".66rem" }}>{ep.className}</Label>
 					</HBox>
-					{ep.description && <Label sx={{ fontSize: ".68rem", opacity: 0.85 }}>{ep.description}</Label>}
+					{description && !open && (
+						<Label sx={{ fontSize: ".68rem", opacity: 0.85, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+							{description.replace(/\s+/g, " ")}
+						</Label>
+					)}
 				</VBox>
-				<HBox sx={{ gap: "12px", alignItems: "baseline" }}>
+				<HBox sx={{ gap: "12px", alignItems: "baseline", flexShrink: 0 }}>
 					<Label>{ep.handlerCount} handler{ep.handlerCount === 1 ? "" : "s"}</Label>
 					<Label sx={{ color: ep.initializedAt ? SUCCESS : FAIL }}>
 						{ep.initializedAt ? "READY" : "NOT INIT"}
@@ -176,6 +182,11 @@ const EndpointCard = ({ ep, defaultOpen }: { ep: IInventoryEndpoint; defaultOpen
 			</HBox>
 			{open && (
 				<VBox sx={{ gap: "2px" }}>
+					{description && (
+						<Box sx={{ fontSize: ".7rem", opacity: 0.85, whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "240px", overflowY: "auto", marginBottom: "8px" }}>
+							{description}
+						</Box>
+					)}
 					{ep.handlers.length === 0 && <Label>No handlers</Label>}
 					{ep.handlers.map(h => (
 						<HandlerRow key={h.path + h.methods.join(",")} h={h} />
@@ -206,11 +217,11 @@ export const Inventory = () => {
 				const epMatch =
 					ep.basePath.toLowerCase().includes(q) ||
 					ep.className.toLowerCase().includes(q) ||
-					(ep.description ?? "").toLowerCase().includes(q);
+					asText(ep.description).toLowerCase().includes(q);
 				const filteredHandlers = ep.handlers.filter(
 					h =>
 						h.path.toLowerCase().includes(q) ||
-						(h.description ?? "").toLowerCase().includes(q) ||
+						asText(h.description).toLowerCase().includes(q) ||
 						(h.title ?? "").toLowerCase().includes(q) ||
 						h.methods.some(m => m.toLowerCase().includes(q)),
 				);

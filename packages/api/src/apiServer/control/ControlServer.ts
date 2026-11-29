@@ -12,6 +12,7 @@ import { LOG_LEVEL, REQ_CURRENT_LOG_LEVEL, S_LOG_CHANGE_LEVEL, logInfo, logWarn 
 import { getBlueGreenActiveState, getBlueGreenStateSync } from "../deployment/BlueGreenState";
 import { S_STAT_REGISTRATE_REQUEST } from "../MonitorService";
 import { AppData } from "../helper/AppDataPath";
+import { Alerts } from "../alerts/Alerts";
 
 const LEVELS: Record<string, LOG_LEVEL> = {
     all: LOG_LEVEL.ALL, api: LOG_LEVEL.API, info: LOG_LEVEL.INFO, db: LOG_LEVEL.DB,
@@ -184,6 +185,11 @@ export class ControlServer {
                 S_LOG_CHANGE_LEVEL.invoke(LEVELS[name]);
                 logWarn(`Log level ${before} → ${name} (control channel)`);
                 return { level: name, before };
+            }
+            case "alerts": {
+                // The deployer's poll: events after `since` of the process it saw last (`boot`).
+                const since = Number.isInteger(args?.since) && args.since >= 0 ? args.since : 0;
+                return Alerts.feed(since, typeof args?.boot === "string" ? args.boot : undefined);
             }
         }
     }

@@ -13,7 +13,7 @@ const esc = (v: string) => String(v).replace(/[&<>]/g, c => ({ "&": "&amp;", "<"
 
 /** One line per deployer event, e.g. "✅ shop — done by ci". Failed or ok, every status gets an icon. */
 export function telegramText(project: string, status: string, user: string, host = os.hostname()): string {
-    const icon = /error|fail|declined/.test(status) ? "❌" : /review/.test(status) ? "👀" : /roll|restor|switch/.test(status) ? "🔄" : "✅";
+    const icon = /^alert/.test(status) ? "⚠️" : /error|fail|declined/.test(status) ? "❌" : /review/.test(status) ? "👀" : /roll|restor|switch/.test(status) ? "🔄" : "✅";
     return `${icon} <b>${esc(project)}</b> — ${esc(status)}\nby <b>${esc(user)}</b> · ${esc(host)} · ${new Date().toISOString().slice(0, 19).replace("T", " ")} UTC`;
 }
 

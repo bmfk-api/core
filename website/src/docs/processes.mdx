@@ -1,0 +1,146 @@
+The deployer starts each project after a deploy or a restore. A project config says what runs it:
+
+| `"runner"` | What it does |
+|---|---|
+| `"systemd"` | a systemd user unit of the deployer's user: starts at boot, restarted when it exits, kept in a filesystem sandbox, logs in the journal |
+| `"pm2"` | pm2, as in 1.0 and 1.1 |
+| `"none"` | nothing is started: a static site |
+
+Without `"runner"`, `"pm2": true` means pm2 and `"pm2": false` starts nothing, so older project configs keep
+working. The choice is per project: one deployer can run both. The [config generator](/configure) asks for it.
+
+## systemd
+
+```jsonc
+{
+  "name": "shop",
+  "runner": "systemd",
+  "systemd": {                                   // optional, every field too
+    "memory_max": "1G",                          // killed and started again above it (MemoryMax)
+    "memory_high": "800M",                       // slowed down and pushed to free memory above it; below memory_max
+    "stop_timeout": 15,                          // seconds from SIGTERM to SIGKILL, 1–600; default 15
+    "node_args": ["--max-old-space-size=768"],   // one "--flag" or "--flag=value" per entry
+    "env": { "TZ": "UTC" },                      // extra environment; secrets go to config values, not here
+    "sandbox": true                              // default true, see below
+  }
+}
+```
+
+The deployer writes `bmfk-<project>.service` (`bmfk-<project>-blue.service` and `-green` for
+[blue-green](/docs/blue-green)) into `~/.config/systemd/user`, enables it and restarts it. A process that is not
+still running 3 seconds later fails the deploy. The unit is written again on every deploy and restore, so a
+change of the `systemd` block applies with the next deploy.
+
+- **Values are never escaped into the unit.** Anything that would need it — spaces, quotes, `%`, `$`, control
+  characters — is refused before anything is written, with the reason in the deploy's answer.
+- **The sandbox:** system and home folders read-only, a private `/tmp`, writable only the deploy folder and the
+  project's data folder, `NoNewPrivileges`. It needs user namespaces; `npx {{cli}} ps startup` checks them and warns
+  when AppArmor restricts them. Turn it off (`"sandbox": false`) only where the kernel forbids them.
+- **Same user.** The unit runs as the deployer's user, so it reads the [secrets file](/docs/deployer#keeping-secrets-out-of-the-deployed-code)
+  the deployer wrote. No sudo is involved.
+- **Source maps.** A [bundled](/docs/deployer#bundling) project with a map is started with `--enable-source-maps`, as under pm2.
+
+### Start at boot
+
+User units start at boot only when the user has *linger*. Once per server, as an administrator:
+
+```bash
+sudo loginctl enable-linger <deployer user>
+```
+
+`npx {{cli}} ps startup` checks everything a start at boot needs — linger, a journal kept on disk, the user's
+systemd reachable, user namespaces — and prints the commands that fix what is missing. It never runs sudo itself.
+`npx {{cli}} ps boot-check` lists what starts after a reboot.
+
+<Callout kind="note" title="Log in as the user">
+`systemctl --user` and `bmfk ps` need the user's own session: connect as that user over SSH, not through `su` or
+`sudo -u`.
+</Callout>
+
+### bmfk ps
+
+`bmfk ps` shows and controls these processes the way `pm2` does. It talks to systemd directly, so it works while
+the deployer is down, and touches only `bmfk-*` units.
+
+| Command | What it does |
+|---|---|
+| `{{cli}} ps [list]` | id, project, slot, state, pid, uptime, restarts, memory, cpu, port, start at boot; requests and 5xx per minute, event loop delay, heap; then pm2's processes, if any |
+| `{{cli}} ps watch [-i 2]` | the list, redrawn until Ctrl+C |
+| `{{cli}} ps log <id\|name\|all> [-f] [-n 100] [--errors] [--since 1h]` | the journal of a process |
+| `{{cli}} ps show <id\|name>` | unit, paths, state, last exit, peak memory, disk I/O, version, live or standby, log level, readiness checks with reasons, recent log |
+| `{{cli}} ps start\|stop\|restart <id\|name\|all>` | `stop` also keeps it from starting at boot; `start` undoes that |
+| `{{cli}} ps loglevel <id\|name\|all> [level]` | show or change the log level, until the next restart |
+| `{{cli}} ps startup` / `boot-check` | what a start at boot needs / what starts after a reboot |
+
+Ids are kept in the units and don't change between deploys. A project name means both of its slots
+(`shop`), a process name one slot (`shop-blue`).
+
+### Crash reports
+
+The deployer checks its systemd processes every 10 seconds (with `"watchdog": true` in `setup.json`). A crash that systemd restarted, a crash loop
+(systemd gave up) and a recovery go to [Telegram](/docs/deployer#telegram-notifications) and the project's
+`email`. Restarts are reported at most once per process per 5 minutes, with the count; `bmfk ps stop` is not
+reported.
+
+## pm2
+
+```jsonc
+{ "name": "shop", "runner": "pm2", "pm2_attributes": ["--kill-timeout", "12000"] }
+```
+
+pm2 must be installed on the server (`npm i -g pm2`, then `pm2 startup` once, for the start at boot). Give the
+app time to stop gracefully: pm2 kills a process 1.6 seconds after SIGTERM by default, `--kill-timeout 12000`
+waits 12. `bmfk ps list` shows pm2's processes too, but use `pm2 logs` and `pm2 restart` for them.
+
+**Moving a project from pm2 to systemd:** set `"runner": "systemd"`, deploy, then remove the old process
+(`pm2 delete <name>`, `pm2 save`), or two copies run.
+
+## Stopping gracefully
+
+On SIGTERM or SIGINT — a deploy, `bmfk ps restart`, `systemctl stop`, `pm2 restart` — the service stops taking
+connections, closes idle ones and lets requests in progress finish for up to `shutdownTimeoutMs` (default 10 s).
+Then the rest are cut and the services' `finishService` run one by one, the last started first: a service that
+uses the database saves its state before the pool closes, and a database pool never closes under a running
+request. Each gets up to 5 s. A closed pool is not reopened. A request on a kept-alive connection during the stop gets `503` with `Connection: close`. A second
+signal exits at once.
+
+Keep `shutdownTimeoutMs` below the time the runner waits: `stop_timeout` (15 s) under systemd, `--kill-timeout`
+under pm2.
+
+## Readiness
+
+`GET <baseEndPoint>readiness` answers `200`, or `503` while the app is stopping or one of its checks fails. Add
+checks for what the app can't serve without:
+
+```ts
+import { APIService } from "{{pkg}}";
+
+const remove = APIService.addReadinessCheck("db", async () => { await db.query("SELECT 1"); return true; });
+```
+
+The answer never says why — the endpoint is public. The reasons go to the log, once per change, and to
+`bmfk ps show`. The deployer reports readiness lost and back to Telegram. Without checks nothing changes.
+
+## Control channel
+
+When the deployer starts an app (under systemd or pm2) it passes a unix socket path in `BMFK_CONTROL_SOCKET`:
+`~/.bmfk/<project>/control[-<slot>].sock` (in the project's [data folder](/docs/options#data-folder)). The app listens on it with mode `600`, so only the same user can connect,
+and no port is opened. The operations are fixed: `ping`, `metrics`, `ready`, `refresh-live`, `loglevel` and `alerts`.
+`bmfk ps` reads its columns from there, the deployer reads the [health alerts](/docs/alerts), and a [blue-green](/docs/blue-green) switch tells both slots at once, so
+`onLiveChange` follows within a second. An app started any other way has no socket.
+
+## Logs
+
+Under systemd the app's output goes to the journal: `bmfk ps log`, `journalctl --user -u bmfk-shop.service`,
+and the `journal` source in the [monitor](/docs/monitor). For the journal to know the levels, write log lines
+with `logLine`:
+
+```ts
+import { LogService, getDefaultLogOptions, logLine } from "{{pkg}}";
+
+const logOpt = getDefaultLogOptions();
+logOpt.output = item => console.log(logLine(item));   // "<4>2026-11-27 10:00:00 WARN …" under systemd
+```
+
+Then `journalctl -p warning` and `bmfk ps log --errors` find warnings and errors. Outside systemd the line has no
+prefix.

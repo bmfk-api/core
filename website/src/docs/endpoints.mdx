@@ -59,6 +59,7 @@ Register the class in `endpoints` of the service options.
 | `ignoreInterceptor` | skip authentication for this endpoint |
 | `allowInterceptorError` | run the handler even if the interceptor rejected the request |
 | `validationModel` | validate the request ([validation models](/docs/validation)) |
+| `validationDetails` | send the validator's report to the client when the request is invalid (forms); see [what the client sees](/docs/validation#what-the-client-sees) |
 | `resultModel` | describe the response in the API documentation (not checked at runtime) |
 | `asStream` | stream the response |
 | `ignoreInDocumentation` | hide from `doc/*` |

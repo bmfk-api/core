@@ -97,7 +97,7 @@ Authorization: Bearer <token>
 Re-enrolling through the API is impossible on purpose: otherwise anyone who learned the password could
 attach their own authenticator. To reset:
 
-1. Open `/var/bmfk/<project>/monitor-2fa.json` on the server (with `monitorAuthDir` set:
+1. Open `~/.bmfk/<project>/monitor-2fa.json` on the server (with `monitorAuthDir` set:
    `<monitorAuthDir>/monitor-2fa.<projectName>.json`).
 2. Delete the user’s entry under `projects.<projectName>.users.<login>`.
 

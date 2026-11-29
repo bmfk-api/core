@@ -1,6 +1,7 @@
 The deployer is an `APIService` running on the target server with the `deployer` option. It receives a build,
-checks it, unpacks it, installs dependencies, writes the configuration and starts the process in pm2. There is
-no third-party CI agent: the server accepts only what is signed for it.
+checks it, unpacks it, installs dependencies, writes the configuration and starts the process — as a systemd
+user unit or in pm2, see [Processes](/docs/processes). There is no third-party CI agent: the server accepts
+only what is signed for it.
 
 ## On the server
 
@@ -12,19 +13,27 @@ npm init -y && npm i {{pkg}}
 npx {{cli}} deployer-init
 ```
 
-It checks Node, pm2 and `/var/bmfk`, asks for the port, the folders, the first deploy users' public keys
-(`npx {{cli}} deploy-key` prints them on the machine you deploy from), the addresses allowed to deploy and an
-optional Telegram chat. It writes `bin/Main.js`, `ecosystem.config.cjs` for pm2 and `setup.json`
-(mode `600`), and prints the nginx block (with `client_max_body_size` matching the archive limit) and the
-next commands. It asks before replacing anything. What it writes is an ordinary service:
+It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`), asks how to run the deployer,
+the port, the folders, the first deploy users' public keys (`npx {{cli}} deploy-key` prints them on the machine
+you deploy from), the addresses allowed to deploy and an optional Telegram chat. It writes `bin/Main.js` and
+`setup.json` (mode `600`), and prints the nginx block (with `client_max_body_size` matching the archive limit)
+and the next commands. It asks before replacing anything.
+
+- **On Linux the deployer runs as a systemd user unit** by default, `bmfk-deployer.service`: the wizard writes,
+  enables and starts it, then runs `npx {{cli}} ps startup` to check the start at boot. pm2 is not needed then.
+- **With pm2** (on request, or where systemd's user manager isn't reachable) it writes `ecosystem.config.cjs`
+  instead.
+
+What it writes is an ordinary service:
 
 ```ts
 getDefaultOptions({
   port: 9915,
+  host: "127.0.0.1",                              // nginx on this machine proxies to it
   fileLimit: 100 * 1024 * 1024,                   // the largest deploy archive
   deployer: {
-    projects_path: "/var/bmfk/bmfk-deployer/projects",   // one JSON config per project
-    setup_path: "/var/bmfk/bmfk-deployer/setup",         // the folder that holds setup.json
+    projects_path: "/home/deploy/.bmfk/bmfk-deployer/projects",   // one JSON config per project
+    setup_path: "/home/deploy/.bmfk/bmfk-deployer/setup",         // the folder that holds setup.json
   },
 });
 ```
@@ -41,7 +50,9 @@ Ed25519 private key into `deploy.json` and prints the public key for `setup.json
     { "login": "igor", "password": "scrypt$16384$8$1$…" }          // password: only with require_signature false
   ],
   "require_signature": false,                                       // omit it (default): signed requests only
-  "allowed_ips": ["203.0.113.7", "10.8.0.0/24"]
+  "allowed_ips": ["203.0.113.7", "10.8.0.0/24"],
+  "watchdog": true,                                                // crash, readiness and health alerts of the projects
+  "review_url": "https://deployer.example.com/api/review/html"   // optional, for deploy review: https only
 }
 ```
 
@@ -55,8 +66,11 @@ Ed25519 private key into `deploy.json` and prints the public key for `setup.json
 ### Telegram notifications
 
 With `telegram` in `setup.json` the deployer posts one message per event to a chat: deploy
-done, a failed step (backup, unpack, migrate, pm2, nginx, liveness), switch and rollback, restore, a deploy
-waiting for review and the review's outcome, readiness lost and back. The message names the project, the
+done, a failed step (backup, unpack, migrate, start, nginx, liveness), switch and rollback, restore, a deploy
+waiting for review and the review's outcome, readiness lost and back, crashes of processes under systemd and the
+apps' [health alerts](/docs/alerts). Readiness, crashes and alerts need `"watchdog": true` in `setup.json`
+(`deployer-init` writes it).
+The message names the project, the
 status, the user and the server — never a review link (those are personal) and never config values.
 
 ```jsonc
@@ -79,14 +93,15 @@ Pass the real client address: `proxy_set_header X-Real-IP $remote_addr;`. Never 
 
 `npx {{cli}} project-config` asks for everything, generates the token, takes config values as hidden input,
 checks the result against the deployer’s schema and saves both the project config and a matching
-`deploy.json` with permissions `600`.
+`deploy.json` with permissions `600`. The [config generator](/configure) makes the same files in the browser.
 
 ```jsonc
 {
   "name": "my-service",
   "destination": "/var/node/my-service",
   "token": "scrypt$16384$8$1$…",   // hash of the project token: npx {{cli}} project-token
-  "unpack": true, "install": true, "pm2": true,
+  "unpack": true, "install": true,
+  "runner": "systemd",  // or "pm2", or "none" for files only: see Processes
   "backup": true,     // copy the current version aside before each deploy
   "migrate": false,   // run `npm run migrate` before the process starts
   "omitDev": false,   // true: install without devDependencies (npm ci --omit=dev)
@@ -94,8 +109,8 @@ checks the result against the deployer’s schema and saves both the project con
 }
 ```
 
-The `name` becomes the deployed `package.json` name, the data folder `/var/bmfk/<name>` and part of the
-state, backup and secrets file names. So it is restricted: lowercase letters, digits, `.`, `_` and `-`,
+The `name` becomes the deployed `package.json` name, the data folder `~/.bmfk/<name>` and part of the
+state, backup, unit and secrets file names. So it is restricted: lowercase letters, digits, `.`, `_` and `-`,
 starting with a letter or digit, up to 100 characters — for example `api.gateway.example.com`. A
 project config with any other name is ignored, with an error in the deployer's log;
 `{{cli}} migrate-configs` lists such configs too.
@@ -106,7 +121,7 @@ By default, `config` values are written into the shipped files in place of `_{{K
 into the code, into both blue-green slots and into every backup. Add `secrets` to the project config instead:
 
 ```jsonc
-"secrets": {}                                   // "secrets_dir" from setup.json, else /var/bmfk/<project>/secrets[-<slot>].json
+"secrets": {}                                   // "secrets_dir" from setup.json, else ~/.bmfk/<project>/secrets[-<slot>].json
 "secrets": { "dir": "/etc/node-secrets" }       // → /etc/node-secrets/<project>[-<slot>].json
 "secrets": { "file": "/etc/node-secrets/my.json" }
 ```
@@ -122,8 +137,8 @@ DB_PASSWORD: (function(k){ … reads /etc/node-secrets/my-blue.json … })("db_p
 - **No code changes.** The application gets exactly the strings it got before.
 - **Backups and archives** contain only the file path; a restored version reads the current values.
 - **A missing key** fails the start with a clear error instead of running with a placeholder.
-- **Same user.** The file is readable only by the deployer’s user, which pm2 runs the app as. A project that
-  switches the pm2 user is refused before anything changes.
+- **Same user.** The file is readable only by the deployer’s user, which runs the app — as a systemd user unit
+  or through pm2. A project whose pm2 flags switch the user is refused before anything changes.
 - **Fallback.** Values are still written into `.json`, `.env`, unquoted placeholders, templates and ES-module
   files. Each deploy logs which files still hold values.
 
@@ -158,6 +173,9 @@ Create `deploy.json`, or a `deploy/` folder with one config per target. Keep it 
 `npm run deploy` shows each step with its duration — config switch, version bump, build, bundle, archive,
 upload — and the build’s full output if it fails.
 
+`host` (and `switch_host`) must be https. Plain http is accepted only to `localhost` / `127.0.0.1`, for an SSH
+tunnel: the request carries the archive and the credentials.
+
 ### Bundling
 
 `"bundle": true` ships the app’s own code as one file instead of the tsc tree in `./bin`. esbuild bundles
@@ -188,7 +206,9 @@ dedicated OS user.
 | Command | What it does |
 |---|---|
 | `{{cli}} wizards` | list every interactive wizard and run one |
-| `{{cli}} deployer-init [folder]` | set up a deployer on this server: service, pm2 file, `setup.json`, nginx block |
+| `{{cli}} deployer-init [folder]` | set up a deployer on this server: service, systemd unit or pm2 file, `setup.json`, nginx block |
+| `{{cli}} ps …` | the processes under systemd: list, logs, restart, start at boot — see [Processes](/docs/processes#bmfk-ps) |
+| `{{cli}} data move [--yes]` | move data folders from `/var/bmfk` (1.0/1.1) to `~/.bmfk`, see [Data folder](/docs/options#data-folder) |
 | `{{cli}} deploy [config]` | build and upload the project |
 | `{{cli}} activate [config] [blue\|green]` | switch traffic to a slot |
 | `{{cli}} status [config]` | active and last deployed slot, recent history |

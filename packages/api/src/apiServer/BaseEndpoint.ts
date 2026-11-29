@@ -21,6 +21,8 @@ export type IHandler = Record<HTTPMethod, ((req: IRequest) => Promise<IResponse<
 	internalCallParams?:any,
 	allowInterceptorError?: boolean
 	validationModel?: any,
+	// true: a request that fails validation gets the validator's report in `details` (forms).
+	validationDetails?: boolean,
 	resultModel?: any, // documentation only: shown as "returns"; the response is not validated or filtered
 	asStream?: boolean
 	ignoreInDocumentation?: boolean // if true - will not be shown in documentation
@@ -43,6 +45,9 @@ export interface IEndpointHandler {
 	description?: string, // description for documentation
 	title?: string, // title for documentation
 	validationModel?: any,
+	// true: a request that fails validation gets the validator's report in `details` (forms). Default:
+	// a generic "invalid request"; the report goes to the log, and to `stack` outside production.
+	validationDetails?: boolean,
 	resultModel?: any, // documentation only: shown as "returns"; the response is not validated or filtered
 }
 
@@ -232,11 +237,8 @@ export class BaseEndpoint implements IBaseEndpoint {
 					
 				if (i.handler && typeof i.handler === "function") {
 
-					if(req.data && req.data.validationModel && req.data.validationModel==="1")
-						return {data:i.validationModel}
-
 					if (i.validationModel)
-						await this.validateStructure(i.validationModel, req) // throwable
+						await this.validateStructure(i.validationModel, req, i.validationDetails) // throwable
 
 					if (asStream)
 						req = this.createStream(req,this.streamOptions[i.endpoint] ?? {});
@@ -250,12 +252,9 @@ export class BaseEndpoint implements IBaseEndpoint {
 
 				// check method and call controller
 				if (i.handler && i.handler[httpMethod] && typeof i.handler[httpMethod] === "function") {
-					
-					if(req.data && req.data.validationModel && req.data.validationModel==="1")
-						return {data:i.validationModel}
 
 					if (i.validationModel)
-						await this.validateStructure(i.validationModel, req) // throwable
+						await this.validateStructure(i.validationModel, req, i.validationDetails) // throwable
 
 					if (asStream)
 						req = this.createStream(req,this.streamOptions[i.endpoint] ?? {});
@@ -275,13 +274,10 @@ export class BaseEndpoint implements IBaseEndpoint {
 					&& "controller" in i.handler[httpMethod]
 					&& typeof (i.handler[httpMethod] as any).controller === "function") {
 						
-					const vmodel = (i.handler[httpMethod] as any).validationModel;
+					const h = i.handler[httpMethod] as any;
 
-					if(req.data && req.data.validationModel && req.data.validationModel==="1")
-						return {data:vmodel}
-
-					if (vmodel)
-						await this.validateStructure(vmodel, req) // throwable
+					if (h.validationModel)
+						await this.validateStructure(h.validationModel, req, h.validationDetails ?? i.validationDetails) // throwable
 
 					if (asStream)
 						req = this.createStream(req,this.streamOptions[i.endpoint] ?? {});
@@ -315,16 +311,21 @@ export class BaseEndpoint implements IBaseEndpoint {
 		}
 	}
 
-	// throwable
-	protected async validateStructure(structure: any, req: IRequest) {
+	// throwable. Without `details` the client learns only that the request is invalid: field names,
+	// allowed values and types would show a stranger how to build one.
+	protected async validateStructure(structure: any, req: IRequest, details = false) {
 		if (!structure)
 			return;
 		if (typeof structure === "object" && (!req.data || typeof req.data !== "object"))
 			throw { ...DefaultErrors.WRONG_PARAMS, details: "empty or invalid request" }
 
 		const report = await Validator.validateStructure(structure, req.data)
-		if (report)
-			throw { ...DefaultErrors.WRONG_PARAMS, details: report }
+		if (report) {
+			if (details)
+				throw { ...DefaultErrors.WRONG_PARAMS, details: report }
+			logWarn(`${req.endpoint}: invalid request — ${Array.isArray(report) ? report.join("; ") : String(report)}`);
+			throw { ...DefaultErrors.WRONG_PARAMS, details: "invalid request", stack: report }
+		}
 
 		// strict structure
 		Validator.filterStructure(structure, req.data)

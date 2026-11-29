@@ -5,6 +5,8 @@ operations console (metrics, logs, restart) behind 2FA, a deployer with zero-dow
 backups, an outgoing HTTP client with latency metrics, log redaction for payment data, and a WebSocket server
 on the same port.
 
+Documentation: **[bmfk.net](https://bmfk.net)** · config generator: [bmfk.net/configure](https://bmfk.net/configure)
+
 ```bash
 npm install @bmfk/api
 ```
@@ -21,20 +23,23 @@ package has no other entry points.
 3. [Validation models](#validation-models)
 4. [Interceptors (authentication)](#interceptors-authentication)
 5. [API documentation](#api-documentation)
-6. [Outgoing HTTP client](#outgoing-http-client)
-7. [Microservice calls](#microservice-calls)
-8. [Logging and redaction](#logging-and-redaction)
-9. [Signals and requests between services](#signals-and-requests-between-services)
-10. [Monitor console (`sm/*`)](#monitor-console-sm)
-11. [IP blocking](#ip-blocking)
-12. [Authentication](#authentication)
-13. [WebSocket server](#websocket-server)
-14. [Deployer and CLI](#deployer-and-cli)
-15. [Blue-green deployments](#blue-green-deployments)
-16. [Backups and restore](#backups-and-restore)
-17. [Deploy review](#deploy-review)
-18. [Options reference](#options-reference)
-19. [Security](#security)
+6. [Database](#database)
+7. [Outgoing HTTP client](#outgoing-http-client)
+8. [Microservice calls](#microservice-calls)
+9. [Logging and redaction](#logging-and-redaction)
+10. [Signals and requests between services](#signals-and-requests-between-services)
+11. [Monitor console (`sm/*`)](#monitor-console-sm)
+12. [Health alerts](#health-alerts)
+13. [IP blocking](#ip-blocking)
+14. [Authentication](#authentication)
+15. [WebSocket server](#websocket-server)
+16. [Deployer and CLI](#deployer-and-cli)
+17. [Processes: systemd or pm2](#processes-systemd-or-pm2)
+18. [Blue-green deployments](#blue-green-deployments)
+19. [Backups and restore](#backups-and-restore)
+20. [Deploy review](#deploy-review)
+21. [Options reference](#options-reference)
+22. [Security](#security)
 
 ---
 
@@ -65,7 +70,8 @@ Every response has the same envelope:
 { "error": { "code": 401, "message": "Unauthorized", "httpStatus": 401, "details": "…" } }
 ```
 
-Built-in routes: `liveness` and `readiness` (for load balancers and orchestrators), `doc/*` (API documentation),
+Built-in routes: `liveness` and `readiness` (for load balancers and orchestrators; readiness answers `503`
+while the app stops or one of [its checks](#readiness) fails), `doc/*` (API documentation),
 `sm/*` (monitor console) and, if configured, `pckg/*` (deployer).
 
 ---
@@ -115,6 +121,7 @@ Per-endpoint flags:
 | `ignoreInterceptor` | skip authentication for this endpoint |
 | `allowInterceptorError` | run the handler even if the interceptor rejected the request |
 | `validationModel` | validate the request |
+| `validationDetails` | send the validator's report to the client when the request is invalid (forms); without it the client gets only "invalid request" |
 | `resultModel` | describe the response in the API documentation (not checked at runtime) |
 | `asStream` | stream the response |
 | `ignoreInDocumentation` | hide from `doc/*` |
@@ -161,6 +168,13 @@ For a field `X`, options live in `$__X` (an object, or a string used as the desc
 
 The `ValidationModel<typeof model>` type turns a model into a TypeScript type, optional and enum fields
 included. `Validator.validateStructure(model, object)` can be used on its own, outside endpoints.
+
+**What the client sees.** An invalid request gets `400 Wrong params` with `details: "invalid request"`
+and nothing else. The validator's report (missing fields, wrong types, the allowed values) would show a
+stranger how to build a valid request, so it goes to the log, with the request's trace id, and outside
+production also into the response's `error.stack`. A form that shows the user what to fix sets
+`validationDetails: true` on its endpoint, or on one method of it; then `details` is the report:
+`["no field 'email'"]`. Authorized partners see the models in the API documentation.
 
 ---
 
@@ -227,7 +241,62 @@ access: {
 }
 ```
 
+The page signs in only to the API that serves it: a `?host=` parameter, which could send the password and
+code elsewhere, is ignored. It is sent with a Content-Security-Policy (`connect-src 'self'`).
+
 Hide an endpoint with `ignoreInDocumentation`. The built-in `sm/*` and `pckg/*` endpoints are always hidden.
+
+---
+
+## Database
+
+`DBService` connects the app to MySQL through a connection pool; every service then queries it with the
+`REQ_DB` request.
+
+```ts
+import { DBService, REQ_DB, dbField, Initializer } from "@bmfk/api";
+
+const db = new DBService({
+  id: "main", type: "mysql",
+  connection: { host: "…", port: 3306, database: "shop", user: "…", password: "…", connectionLimit: 20, maxQueryTimeout: 30_000 },
+});
+Initializer([logs, db, api, orders]);   // the database before the services that use it
+
+const r = await REQ_DB.request({ query: "SELECT id, email FROM users WHERE id = @id", fields: { id: req.data.id } });
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `connectionLimit` | — | connections in the pool |
+| `queueLimit` | `50` | queries waiting for a connection; more are refused at once |
+| `acquireTimeout` | 30 s | how long a query waits for a free connection, then gets `NO_CONN`; `0` = no limit |
+| `maxQueryTimeout` | none | how long a query may run; then `TIME_OUT`, `KILL QUERY` on the server, the connection dropped |
+| `maxTransactionWaitTime` | 2 min | a transaction left open longer is rolled back |
+| `transactionFailReportDir` | — | a folder for reports of failed transactions |
+| `debug` | `false` | log every query (masked) |
+
+**Set `maxQueryTimeout`** (30–60 s for most APIs): without it, a query on a connection whose network is gone
+waits until the OS gives up on the socket — about 15 minutes on Linux — and holds its connection.
+
+- **Values are always escaped.** `@name` becomes `fields.name` quoted for MySQL, in one pass; an object or array
+  is stored as JSON. Raw SQL only from code: `dbField("NOW()", { system: true })`; a plain
+  `{ value, system: true }` from request data is refused.
+- **Macros:** `@insert` → `(col, …) VALUES (val, …)`, `@fields` / `@values`, `@onupdate` → `col = val , …`
+  (fields without `ignoreInUpdate`), `@onduplicate` (fields with `useInReplace`). Column names are always quoted.
+- **`SELECT` without `LIMIT` gets `LIMIT 100`**; `@NOLIMIT` reads everything.
+- **`throwable: true`** throws `DB_ERROR` / `DB_DUPLICATE_ERROR`; the database's message goes to the log, never to
+  the client. `calculateCount: true` adds `total`; `dbid` picks one of several databases.
+- **Transactions:** `REQ_DB_TBEGIN` (`data.transactionId`), then queries with `transactionID`, then
+  `REQ_DB_TCOMMIT` or `REQ_DB_TROLLBACK` with `trxid`. A failing query with `throwable` or `rollbackOnFail`
+  rolls back itself.
+- **When the database goes away,** broken connections are replaced on the next query and queries work again
+  when it is back, without a restart. A connection failure makes a new pool at most once per 5 s; it serves at
+  once while the old one closes in the background (connections still hanging after 5 s are destroyed).
+  Stopping the service closes the pool after the services started later have finished.
+- **In the monitor** the database panel shows each pool and per minute the queries, failures, times and the five
+  slowest queries — kept **without their values** (`WHERE email = ? AND id = ?`). Logs with `debug` and reports
+  of failed transactions keep values, with sensitive columns and card data masked.
+- `type: "postgres"` (`PostgresAdapter`) is experimental: the timeouts, statistics and alerts above are MySQL's.
 
 ---
 
@@ -338,7 +407,21 @@ Every message is **redacted when it is written**. The objects you pass are never
   secrets in query strings (`?token=…`), and passwords inside connection strings (`mysql://user:***@host`).
 
 The incoming and outgoing request logs shown in the monitor go through the same redaction.
-`LogService.sanitize(text)` and `LogService.sanitizeDeep(value)` are available for your own output.
+SQL kept for diagnostics — the longest queries in the monitor's database panel, transaction failure
+reports, `debug` query logs — is masked too: values of columns with a sensitive name (`password`, `token`,
+`cvv`, `pan`, `card_number`, `exp`, …) in `col = value` and `(cols) VALUES (…)`, and card numbers anywhere.
+`LogService.sanitize(text)`, `LogService.sanitizeDeep(value)` and `LogService.sanitizeSql(sql)` are
+available for your own output.
+
+Under systemd, `logLine(item)` gives a log line with its level for the journal, so `journalctl -p warning`
+and `bmfk ps log --errors` find warnings and errors:
+
+```ts
+import { getDefaultLogOptions, logLine } from "@bmfk/api";
+
+const logOpt = getDefaultLogOptions();
+logOpt.output = item => console.log(logLine(item));   // "<4>2026-11-27 10:00:00 WARN …" under systemd
+```
 
 > Redaction is a safety net, not a policy. Don't log card data on purpose: masking patterns can't
 > recognize every format.
@@ -399,11 +482,12 @@ A web console for operations: `<baseEndPoint>sm/html`, plus a JSON API used by t
 - Metrics: request rate, errors and latency, by hour, day or week; 10 weeks of history kept on disk
   (see [Data folder](#data-folder)).
 - Outgoing HTTP: per-host p50/p95/p99 and active connections.
-- Logs: the application log, incoming and outgoing request logs, and tails of pm2 and nginx log files.
+- Logs: the application log, incoming and outgoing request logs, the process's own output (its systemd
+  journal, or pm2's log files) and nginx log files.
 - Threats: clients that look like they are probing (scanners, `/wp-login.php`, `../`, bursts of 404s).
   This is observation only; nothing is ever blocked.
-- Actions: change the log level, or restart the process via pm2 (the password and 2FA code are asked
-  again).
+- Actions: change the log level, or restart the process under systemd or pm2, with a graceful stop (the
+  password and 2FA code are asked again, then the process name to confirm).
 
 **Access** is configured in `access.monitor`:
 
@@ -437,7 +521,7 @@ monitorAuthDir: "/var/lib/my-service",   // where 2FA enrollments are kept
 - **Sessions** expire after 15 minutes idle and 8 hours at most. 10 failed logins lock the account
   for 30 minutes.
 - **Change access without a restart.** By default (`access: ""`) the service reads
-  `/var/bmfk/<project>/access.json`; while the file doesn't exist, the monitor and the documentation are
+  `~/.bmfk/<project>/access.json` (see [Data folder](#data-folder)); while the file doesn't exist, the monitor and the documentation are
   closed. `access` can also be another path (`access: "/etc/my-service/access.json"`) or an inline object
   of the same shape. `npx bmfk access-config` creates and edits the file from a menu. Run in the project
   folder, it finds the path the code assigns to `access` (a string literal in `src/` or the compiled
@@ -470,7 +554,75 @@ monitorAuthDir: "/var/lib/my-service",   // where 2FA enrollments are kept
 - **Block addresses.** Admins can block an address or a subnet from the threats page, permanently or
   for a number of hours. See [IP blocking](#ip-blocking).
 - **If you set `monitorAuthDir`, keep it outside the deploy folders.** Otherwise a deploy wipes the
-  enrollments and everyone has to enroll again. By default they are in `/var/bmfk/<project>/`.
+  enrollments and everyone has to enroll again. By default they are in `~/.bmfk/<project>/`.
+
+---
+
+## Health alerts
+
+The service watches its own health and raises an alert when something goes wrong: once when the problem
+starts, once when it is over. The app gets every alert as a signal, and the deployer sends them to Telegram
+and the project's emails.
+
+| Alert | Opens when | Resolves when |
+|---|---|---|
+| `cpu` | the process uses 90 % of a core or more, averaged over 5 min | the 5-min average is below that again, for 5 min |
+| `memory` | 90 % or more, averaged over 2 min, of: the V8 heap limit, the process's memory limit (systemd `memory_max`, a container), the server's memory | below again, for 2 min |
+| `traffic` | the last 10 min had half the requests of the 10 min before, or fewer (and those had at least 100) | the last 10 min are back above half of the traffic before the drop |
+| `db-down:<id>` | the newest attempt to reach the database failed, and no query has succeeded for 30 s | a query succeeds, and none fails to connect for 60 s |
+| `db-pool:<id>` | every connection of the pool is busy for 30 s | a connection is free, for 60 s |
+| `db-slow:<id>` | 5 queries took 1000 ms or more within 5 min | no such query within 5 min |
+| `threats` | a client probes the API at the threat monitor's high level | no client at that level, for 10 min |
+
+- **Traffic** is counted after two whole windows since the start, only in the live slot: a blue-green
+  standby gets no traffic on purpose, and a switch starts the count again. Health checks are not counted.
+- **Databases** are those of `DBService` (MySQL), each by its `id`.
+- **Nothing is blocked or restarted.** An alert only tells; what to do is the app's choice.
+
+```ts
+import { S_ALERT, Alerts } from "@bmfk/api";
+
+S_ALERT.subscribe(a => {
+  if (a.kind === "db-down") a.state === "open" ? queue.pause() : queue.resume();
+  if (a.kind === "memory" && a.state === "open") cache.clear();
+});
+
+Alerts.list();   // the alerts open now
+```
+
+Every event has `id`, `kind`, `subject` (the database id), `state` (`"open"` or `"resolved"`), `severity`
+(`"warning"`, or `"critical"` for `memory` and `db-down`), a one-line `text`, the measured `value` and its
+`threshold`, `since` (when the problem started) and `at`. The log gets a line per event: `ALERT open cpu: …`.
+
+**Settings**, every field optional; `false` turns one check off (`traffic: false` for a service that is
+quiet at night), `alerts: false` all of them. A value out of range stops the start with the reason. A
+service with little traffic swings by half on its own: set `minRequests` to what a normal 10 minutes has at
+the quietest hour you still care about.
+
+```ts
+getDefaultOptions({
+  alerts: {
+    cpu: { percent: 90, minutes: 5 },
+    memory: { percent: 90, minutes: 2 },
+    traffic: { windowMinutes: 10, dropPercent: 50, minRequests: 100 },
+    db: { slowQueryMs: 1000, slowQueries: 5, minutes: 5, busySeconds: 30 },
+    threats: true,
+  },
+});
+```
+
+**Notifications.** The deployer reads the alerts of each project it runs (under systemd or pm2) over the
+[control channel](#control-channel) every 15 seconds, so the app needs no address, token or outgoing
+connection for them. It needs `"watchdog": true` in `setup.json`, which `bmfk deployer-init` writes.
+
+- **Where:** the Telegram chat of `setup.json` and the project's `email` list (through `notifier`).
+- **What:** `⚠️ shop — alert: CPU 97% of a core for 5 min (threshold 90%)`, and later
+  `✅ shop — resolved: CPU back to 35%`. A blue-green slot is named: `shop-blue`.
+- **No floods.** One message when an alert opens and one when it resolves. An alert that opens again within
+  15 minutes of the last message about it waits; if it is still open after the 15 minutes, one
+  `alert again` is sent, and if it resolved meanwhile, nothing.
+- **Restarts.** When the app restarts, the alerts its old process had open are reported resolved with
+  "the process restarted"; a crash itself is reported by the [crash reports](#bmfk-ps).
 
 ---
 
@@ -484,7 +636,7 @@ documentation:
 ```
 
 The check runs first, before body parsing, CORS and the interceptor, so a blocked client costs almost
-nothing. The list is `/var/bmfk/<project>/blocked-ips.json` (see [Data folder](#data-folder)), outside
+nothing. The list is `~/.bmfk/<project>/blocked-ips.json` (see [Data folder](#data-folder)), outside
 the code, so deploys and restores never touch it, and shared by both blue-green slots. It is re-read
 on change.
 
@@ -633,7 +785,7 @@ Authorization: Bearer <token>
 Re-enrolling through the API is impossible on purpose. Otherwise anyone who learned the password
 could attach their own authenticator. To reset:
 
-1. Open `/var/bmfk/<project>/monitor-2fa.json` on the server (with `monitorAuthDir` set:
+1. Open `~/.bmfk/<project>/monitor-2fa.json` on the server (with `monitorAuthDir` set:
    `<monitorAuthDir>/monitor-2fa.<projectName>.json`).
 2. Delete the user's entry under `projects.<projectName>.users.<login>`.
 
@@ -735,7 +887,8 @@ How connections are handled:
 ## Deployer and CLI
 
 The deployer is an `APIService` running on the target server with the `deployer` option. It receives a
-build, unpacks it, installs dependencies, writes the configuration and starts the process in pm2.
+build, unpacks it, installs dependencies, writes the configuration and starts the process — as a systemd
+user unit or in pm2, see [Processes](#processes-systemd-or-pm2).
 
 The CLI is `bmfk` (`npx bmfk <command>`).
 
@@ -747,19 +900,28 @@ npm init -y && npm i @bmfk/api
 npx bmfk deployer-init
 ```
 
-It checks Node, pm2 and `/var/bmfk`, asks for the port, the folders, the first deploy users' public keys
-(`npx bmfk deploy-key` prints them on the machine you deploy from), the addresses allowed to deploy and an
-optional Telegram chat. It writes `bin/Main.js`, `ecosystem.config.cjs` for pm2 and `setup.json`
-(mode `600`), and prints the nginx block (with `client_max_body_size` matching the archive limit) and the
-next commands. It asks before replacing anything. What it writes is an ordinary service:
+It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`), asks how to run the deployer,
+the port, the folders, the first deploy users' public keys (`npx bmfk deploy-key` prints them on the machine
+you deploy from), the addresses allowed to deploy and an optional Telegram chat. It writes `bin/Main.js` and
+`setup.json` (mode `600`), and prints the nginx block (with `client_max_body_size` matching the archive
+limit) and the next commands. It asks before replacing anything.
+
+- **On Linux the deployer runs as a systemd user unit** by default, `bmfk-deployer.service`: the wizard
+  writes, enables and starts it, then runs `bmfk ps startup` to check the start at boot. pm2 is not needed
+  then.
+- **With pm2** (on request, or where systemd's user manager isn't reachable) it writes
+  `ecosystem.config.cjs` instead.
+
+What it writes is an ordinary service:
 
 ```ts
 getDefaultOptions({
   port: 9915,
+  host: "127.0.0.1",                              // nginx on this machine proxies to it
   fileLimit: 100 * 1024 * 1024,                   // the largest deploy archive
   deployer: {
-    projects_path: "/var/bmfk/bmfk-deployer/projects",   // one JSON config per project
-    setup_path: "/var/bmfk/bmfk-deployer/setup",         // the folder that holds setup.json
+    projects_path: "/home/deploy/.bmfk/bmfk-deployer/projects",   // one JSON config per project
+    setup_path: "/home/deploy/.bmfk/bmfk-deployer/setup",         // the folder that holds setup.json
   },
 });
 ```
@@ -784,15 +946,19 @@ single hash use `npx bmfk hash-password --deployer`. When sign-in fails, the dep
     { "login": "igor", "password": "scrypt$16384$8$1$…" }          // password: only with require_signature false
   ],
   "require_signature": false,                     // omit it (default): signed requests only
-  "allowed_ips": ["203.0.113.7", "10.8.0.0/24"]   // who may deploy; IPs and CIDR subnets, IPv4/IPv6
+  "allowed_ips": ["203.0.113.7", "10.8.0.0/24"],  // who may deploy; IPs and CIDR subnets, IPv4/IPv6
+  "watchdog": true,                               // crash, readiness and health alerts of the projects
+  "review_url": "https://deployer.example.com/api/review/html"   // optional, for deploy review: https only
 }
 ```
 
 `allowed_ips` is checked before the credentials, for deploy, activate, status, backups and restore.
 
 **Telegram.** With `telegram` in `setup.json` the deployer posts one message per event to a chat: deploy
-done, a failed step (backup, unpack, migrate, pm2, nginx, liveness), switch and rollback, restore, a deploy
-waiting for review and the review's outcome, readiness lost and back. The message names the project, the
+done, a failed step (backup, unpack, migrate, start, nginx, liveness), switch and rollback, restore, a deploy
+waiting for review and the review's outcome, readiness lost and back, crashes of processes under systemd
+and the apps' [health alerts](#health-alerts). Readiness, crashes and alerts need `"watchdog": true` in
+`setup.json` (`deployer-init` writes it). The message names the project, the
 status, the user and the server — never a review link (those are personal) and never config values.
 
 ```jsonc
@@ -814,14 +980,16 @@ rejects the whole change, and the previous setup stays in force.
 A project config (`projects_path/<name>.json`). The easiest way to make one is `npx bmfk project-config`
 in the deployer's folder: it asks for everything below, generates the token, takes config values as
 hidden input, checks the result against the deployer's schema, and saves the project config into the
-deployer's projects folder and a matching `deploy.json`, both with permissions `600`.
+deployer's projects folder and a matching `deploy.json`, both with permissions `600`. The config generator
+on the site, [bmfk.net/configure](https://bmfk.net/configure), makes the same files in the browser.
 
 ```jsonc
 {
   "name": "my-service",
   "destination": "/var/node/my-service",
   "token": "scrypt$16384$8$1$…",   // hash of the project token: npx bmfk project-token
-  "unpack": true, "install": true, "pm2": true,
+  "unpack": true, "install": true,
+  "runner": "systemd",  // or "pm2", or "none" for files only: see Processes
   "backup": true,     // copy the current version aside before each deploy (see Backups)
   "migrate": false,   // run `npm run migrate` before the process starts
   "omitDev": false,   // true: install without devDependencies (npm ci --omit=dev)
@@ -829,8 +997,8 @@ deployer's projects folder and a matching `deploy.json`, both with permissions `
 }
 ```
 
-The `name` becomes the deployed `package.json` name, the data folder `/var/bmfk/<name>` and part of the
-state, backup and secrets file names. So it is restricted: lowercase letters, digits, `.`, `_` and `-`,
+The `name` becomes the deployed `package.json` name, the data folder `~/.bmfk/<name>` and part of the
+state, backup, unit and secrets file names. So it is restricted: lowercase letters, digits, `.`, `_` and `-`,
 starting with a letter or digit, up to 100 characters — for example `api.gateway.example.com`. A
 project config with any other name is ignored, with an error in the deployer's log;
 `bmfk migrate-configs` lists such configs too.
@@ -842,7 +1010,7 @@ passwords into the code, into both blue-green slots and into every backup. Add `
 config to avoid this:
 
 ```jsonc
-"secrets": {}                                   // "secrets_dir" from setup.json, else /var/bmfk/<project>/secrets[-<slot>].json
+"secrets": {}                                   // "secrets_dir" from setup.json, else ~/.bmfk/<project>/secrets[-<slot>].json
 "secrets": { "dir": "/etc/node-secrets" }       // → /etc/node-secrets/<project>[-<slot>].json
 "secrets": { "file": "/etc/node-secrets/my.json" }
 ```
@@ -857,13 +1025,14 @@ DB_PASSWORD: (function(k){ … reads /etc/node-secrets/my-blue.json … })("db_p
 
 - **No code changes.** The application gets exactly the strings it got before, so `parseInt("_{{port}}_")`
   still works. The file is read once per process.
-- **Restarts.** pm2 restarts, `migrate` and cluster workers keep working, because the file stays in place.
+- **Restarts.** Restarts, `migrate` and pm2 cluster workers keep working, because the file stays in place.
 - **Backups and restore.** Backups and archives contain only the file path. A restored version reads
   the current values instead of the ones from its deploy.
 - **Missing key.** If a key is missing from the file, the start fails with a clear error instead of
   running with a placeholder.
-- **Same user.** The secrets file belongs to the deployer's user and is readable only by it. pm2,
-  started by the deployer, runs the app as that same user. A project whose pm2 attributes switch the
+- **Same user.** The secrets file belongs to the deployer's user and is readable only by it. The app runs
+  as that same user, as a systemd user unit or through pm2 started by the deployer. A project whose pm2
+  attributes switch the
   user (`--uid`, `--gid`) is refused before anything changes, since the app couldn't read the file.
   The file is also read back before the app is started.
 - **Start with a blue-green project.** If the new version fails to start, the inactive slot fails and
@@ -891,7 +1060,7 @@ git: it holds credentials.
 
 **`"bundle": true`** ships the app's own code as one file instead of the tsc tree in `./bin`. It needs the
 bundler in the project: `npm i -D esbuild @babel/parser` (they are optional, so servers don't install them). esbuild
-bundles `src/` into the file package.json `"main"` points to (the one pm2 starts, e.g. `bin/Main.js`).
+bundles `src/` into the file package.json `"main"` points to (the one the deployer starts, e.g. `bin/Main.js`).
 Every package stays a plain `require()`, and the server still runs `npm ci` as usual. Everything else in
 `./bin` (html, json, workers) ships as it is, so the slot keeps the same layout and `__dirname` in the
 entry file is still `bin/`. `./bin` itself is not changed.
@@ -928,7 +1097,9 @@ entry file is still `bin/`. `./bin` itself is not changed.
 | Command | What it does |
 |---|---|
 | `bmfk wizards` | list every interactive wizard below with what it does, and run one |
-| `bmfk deployer-init [folder]` | set up a deployer on this server: service, pm2 file, `setup.json`, nginx block |
+| `bmfk deployer-init [folder]` | set up a deployer on this server: service, systemd unit or pm2 file, `setup.json`, nginx block |
+| `bmfk ps …` | the processes under systemd: list, logs, restart, start at boot — see [`bmfk ps`](#bmfk-ps) |
+| `bmfk data move [--yes]` | move the data folders from `/var/bmfk` (1.0/1.1) to `~/.bmfk`, see [Data folder](#data-folder) |
 | `bmfk deploy [config]` | build and upload the project |
 | `bmfk activate [config] [blue\|green]` | switch traffic to a slot (blue-green) |
 | `bmfk status [config]` | active and last deployed slot, recent history |
@@ -943,6 +1114,9 @@ entry file is still `bin/`. `./bin` itself is not changed.
 | `bmfk deploy-key [deploy.json]` | generate a signing key: private key into `deploy.json`, public key for `setup.json` |
 
 To pass a config path through npm, use `--`: `npm run deploy -- deploy/prod.json`.
+
+`host` and `switch_host` in `deploy.json` must be https. Plain http is accepted only to `localhost` /
+`127.0.0.1`, for an SSH tunnel: the request carries the archive and the credentials.
 
 **Safety of the deploy pipeline:**
 
@@ -962,14 +1136,141 @@ To pass a config path through npm, use `--`: `npm run deploy -- deploy/prod.json
 
 ---
 
+## Processes: systemd or pm2
+
+The deployer starts each project after a deploy or a restore. A project config says what runs it:
+
+| `"runner"` | What it does |
+|---|---|
+| `"systemd"` | a systemd user unit of the deployer's user: starts at boot, restarted when it exits, kept in a filesystem sandbox, logs in the journal |
+| `"pm2"` | pm2, as in 1.0 and 1.1 |
+| `"none"` | nothing is started: a static site |
+
+Without `"runner"`, `"pm2": true` means pm2 and `"pm2": false` starts nothing, so older project configs
+keep working. The choice is per project: one deployer can run both.
+
+### systemd
+
+```jsonc
+{
+  "name": "shop",
+  "runner": "systemd",
+  "systemd": {                                   // optional, every field too
+    "memory_max": "1G",                          // killed and started again above it (MemoryMax)
+    "memory_high": "800M",                       // slowed down and pushed to free memory above it; below memory_max
+    "stop_timeout": 15,                          // seconds from SIGTERM to SIGKILL, 1–600; default 15
+    "node_args": ["--max-old-space-size=768"],   // one "--flag" or "--flag=value" per entry
+    "env": { "TZ": "UTC" },                      // extra environment; secrets go to config values, not here
+    "sandbox": true                              // default true, see below
+  }
+}
+```
+
+The deployer writes `bmfk-<project>.service` (`bmfk-<project>-blue.service` and `-green` for blue-green)
+into `~/.config/systemd/user`, enables it and restarts it. A process that is not still running 3 seconds
+later fails the deploy. The unit is written again on every deploy and restore, so a change of the
+`systemd` block applies with the next deploy.
+
+- **Values are never escaped into the unit.** Anything that would need it — spaces, quotes, `%`, `$`,
+  control characters — is refused before anything is written, with the reason in the deploy's answer.
+- **The sandbox:** system and home folders read-only, a private `/tmp`, writable only the deploy folder and
+  the project's data folder, `NoNewPrivileges`. It needs user namespaces; `bmfk ps startup` checks them and
+  warns when AppArmor restricts them. Turn it off (`"sandbox": false`) only where the kernel forbids them.
+- **Same user.** The unit runs as the deployer's user, so it reads the
+  [secrets file](#keeping-secrets-out-of-the-deployed-code) the deployer wrote. No sudo is involved.
+- **Source maps.** A bundled project with a map is started with `--enable-source-maps`, as under pm2.
+
+**Start at boot.** User units start at boot only when the user has *linger*. Once per server, as an
+administrator: `sudo loginctl enable-linger <deployer user>`. `bmfk ps startup` checks everything a start
+at boot needs — linger, a journal kept on disk, the user's systemd reachable, user namespaces — and prints
+the commands that fix what is missing; it never runs sudo itself. `bmfk ps boot-check` lists what starts
+after a reboot. `systemctl --user` and `bmfk ps` need the user's own session: connect as that user over
+SSH, not through `su` or `sudo -u`.
+
+### bmfk ps
+
+`bmfk ps` shows and controls these processes the way `pm2` does. It talks to systemd directly, so it works
+while the deployer is down, and touches only `bmfk-*` units.
+
+| Command | What it does |
+|---|---|
+| `bmfk ps [list]` | id, project, slot, state, pid, uptime, restarts, memory, cpu, port, start at boot; requests and 5xx per minute, event loop delay, heap; then pm2's processes, if any |
+| `bmfk ps watch [-i 2]` | the list, redrawn until Ctrl+C |
+| `bmfk ps log <id\|name\|all> [-f] [-n 100] [--errors] [--since 1h]` | the journal of a process |
+| `bmfk ps show <id\|name>` | unit, paths, state, last exit, peak memory, disk I/O, version, live or standby, log level, readiness checks with reasons, recent log |
+| `bmfk ps start\|stop\|restart <id\|name\|all>` | `stop` also keeps it from starting at boot; `start` undoes that |
+| `bmfk ps loglevel <id\|name\|all> [level]` | show or change the log level, until the next restart |
+| `bmfk ps startup` / `boot-check` | what a start at boot needs / what starts after a reboot |
+
+Ids are kept in the units and don't change between deploys. A project name means both of its slots
+(`shop`), a process name one slot (`shop-blue`).
+
+**Crash reports.** The deployer checks its systemd processes every 10 seconds (with `"watchdog": true` in
+`setup.json`). A crash that systemd
+restarted, a crash loop (systemd gave up) and a recovery go to Telegram and the project's `email`.
+Restarts are reported at most once per process per 5 minutes, with the count; `bmfk ps stop` is not
+reported.
+
+### pm2
+
+```jsonc
+{ "name": "shop", "runner": "pm2", "pm2_attributes": ["--kill-timeout", "12000"] }
+```
+
+pm2 must be installed on the server (`npm i -g pm2`, then `pm2 startup` once, for the start at boot). Give
+the app time to stop gracefully: pm2 kills a process 1.6 seconds after SIGTERM by default,
+`--kill-timeout 12000` waits 12. `bmfk ps list` shows pm2's processes too, but use `pm2 logs` and
+`pm2 restart` for them.
+
+**Moving a project from pm2 to systemd:** set `"runner": "systemd"`, deploy, then remove the old process
+(`pm2 delete <name>`, `pm2 save`), or two copies run.
+
+### Stopping gracefully
+
+On SIGTERM or SIGINT — a deploy, `bmfk ps restart`, `systemctl stop`, `pm2 restart` — the service stops
+taking connections, closes idle ones and lets requests in progress finish for up to `shutdownTimeoutMs`
+(default 10 s). Then the rest are cut and the services' `finishService` run one by one, the last started
+first: a service that uses the database saves its state before the pool closes, and a database pool never
+closes under a running request. Each gets up to 5 s. A closed pool is not reopened. A request on a kept-alive connection during the stop gets `503` with
+`Connection: close`. A second signal exits at once. Keep `shutdownTimeoutMs` below the time the runner
+waits: `stop_timeout` (15 s) under systemd, `--kill-timeout` under pm2.
+
+### Readiness
+
+`GET <baseEndPoint>readiness` answers `200`, or `503` while the app is stopping or one of its checks fails.
+Add checks for what the app can't serve without:
+
+```ts
+const remove = APIService.addReadinessCheck("db", async () => { await db.query("SELECT 1"); return true; });
+```
+
+The answer never says why — the endpoint is public. The reasons go to the log, once per change, and to
+`bmfk ps show`. The deployer reports readiness lost and back to Telegram. Without checks nothing changes.
+
+### Control channel
+
+When the deployer starts an app (under systemd or pm2) it passes a unix socket path in
+`BMFK_CONTROL_SOCKET`: `~/.bmfk/<project>/control[-<slot>].sock`. The app listens on it with mode `600`, so
+only the same user can connect, and no port is opened. The operations are fixed: `ping`, `metrics`,
+`ready`, `refresh-live`, `loglevel` and `alerts`. `bmfk ps` reads its columns from there, the deployer
+reads the [health alerts](#health-alerts), and a blue-green switch
+tells both slots at once, so `onLiveChange` follows within a second. An app started any other way has no
+socket.
+
+Under systemd the app's output goes to the journal: `bmfk ps log`, `journalctl --user -u bmfk-shop.service`,
+and the `journal` source in the monitor. Write log lines with [`logLine`](#logging-and-redaction) so the
+journal knows their levels.
+
+---
+
 ## Blue-green deployments
 
 Blue-green gives you releases without downtime and rollbacks in seconds.
 
 ### The idea
 
-A project has **two slots**, `blue` and `green`. Each slot is its own folder and its own pm2 process on its
-own port. nginx sends traffic to **one** slot at a time.
+A project has **two slots**, `blue` and `green`. Each slot is its own folder and its own process (a
+systemd unit or a pm2 process) on its own port. nginx sends traffic to **one** slot at a time.
 
 ```
                 ┌──────────── nginx ────────────┐
@@ -996,7 +1297,7 @@ Add `bluegreen` and `nginx` blocks to the project config on the deployer:
 {
   "name": "my-service",
   "destination": "/var/node/my-service",      // slots go to …/blue and …/green
-  "token": "scrypt$…", "unpack": true, "install": true, "pm2": true, "backup": true,
+  "token": "scrypt$…", "unpack": true, "install": true, "runner": "systemd", "backup": true,
 
   "config": { "DB_HOST": "…" },               // shared by both slots
 
@@ -1069,7 +1370,9 @@ credentials never reach the application.
   **backward-compatible**: add first, remove in a later release. Neither `activate` nor `restore` rolls
   back the schema.
 - **Moving an existing project to blue-green.** Use ports different from the current one. After the
-  first blue-green deploy, stop the old process (`pm2 delete <name>`, then `pm2 save`). The old process
+  first blue-green deploy, stop the old process (`bmfk ps stop <id>` with the old unit's id from
+  `bmfk ps list` under systemd — a project name would mean the new slots too; `pm2 delete <name>`, then
+  `pm2 save`). The old process
   has no `.bluegreen.json`, so it would consider itself live, and singleton work would run twice.
 
 ---
@@ -1094,7 +1397,7 @@ npx bmfk restore 2026-10-13_10-00-00-my-service-blue --yes   # non-interactive (
 How a restore works:
 
 - It first backs up the current state, so a bad restore can be undone.
-- It swaps the folders atomically and restarts the pm2 process.
+- It swaps the folders atomically and restarts the process (its systemd unit or pm2 process).
 - Restoring the active slot (or a regular project) goes live immediately, and the CLI warns about it.
   Restoring a standby slot changes nothing until you `activate` it.
 
@@ -1149,7 +1452,7 @@ so at startup and refuses that project's uploads until it is fixed.
 3. **The page shows the changes** compared with the last deployed version: version before and
    after, dependency changes in `package.json`, and added, removed and changed files with a
    line-by-line diff.
-4. **Accept** runs the normal deploy (backup, migrations, pm2, nginx) from the stored archive, after
+4. **Accept** runs the normal deploy (backup, migrations, start, nginx) from the stored archive, after
    checking that its SHA-256 still matches what the reviewers saw. For blue-green, the new version
    lands in the inactive slot, and `bmfk activate` still switches traffic. **Decline** deletes the
    archive.
@@ -1200,7 +1503,7 @@ so no restart is needed.
 What has to survive restarts and deploys lives in one folder per project, outside the deployed code:
 
 ```
-/var/bmfk/<project>/
+~/.bmfk/<project>/
   metrics/            metrics history: the current week per minute, 10 weeks in all
   threats.json        what the threat monitor has seen (addresses, user agents, URLs — never bodies)
   blocked-ips.json
@@ -1208,7 +1511,16 @@ What has to survive restarts and deploys lives in one folder per project, outsid
   monitor-2fa.json    monitor 2FA enrollments
   uploads/            uploaded files while their request runs
   secrets[-<slot>].json  config values the deployer keeps out of the code (`"secrets": {}`)
+  control[-<slot>].sock  the deployer's control channel to the app
 ```
+
+- **Where.** `~/.bmfk` of the user the service runs as, so nothing needs sudo and each user's projects
+  stay in that user's home. The order: `BMFK_DATA_DIR` when set; then `/var/bmfk` — the default of 1.0
+  and 1.1 — while it holds a project folder this user can write to (said once at startup); then
+  `~/.bmfk` (`/var/bmfk` for a user without a home folder).
+- **Moving from `/var/bmfk`.** `bmfk data move [--yes]` moves the folders to `~/.bmfk` and leaves a link
+  in place of each, so paths already written into deployed code keep working. Deploy each project once
+  afterwards.
 
 - **The project name is the deployer's.** On every deploy the deployer writes its project name into
   the deployed `package.json` (and `package-lock.json`) `"name"`, and the app takes it from there. One
@@ -1218,9 +1530,8 @@ What has to survive restarts and deploys lives in one folder per project, outsid
 - **One writer.** Only the live process writes metrics and threats: a blue-green standby and pm2 cluster workers
   other than instance 0 count in memory only. A slot that becomes live loads what the other slot wrote,
   so charts continue across deploys.
-- **Rights.** The app creates its folder (`0700`). If it can't create `/var/bmfk` — say, the app runs as
-  an unprivileged user — it says so at startup and falls back to a folder beside the code. Create the
-  root once: `sudo mkdir /var/bmfk && sudo chown <app user> /var/bmfk`.
+- **Rights.** The app creates its folders with mode `0700`. If it can't create the root, it says so at
+  startup and falls back to a folder beside the code; set `BMFK_DATA_DIR` to a folder the app's user owns.
 - `BMFK_DATA_DIR` moves the root. Each file can still be set on its own: `metricsDir` (`false` keeps
   metrics in memory), `blockedIps.file`, `monitorAuthDir` / `monitorAuthFile`.
 
@@ -1237,19 +1548,21 @@ What has to survive restarts and deploys lives in one folder per project, outsid
 | `isProductionEnvironment` | `true` unless `NODE_ENV=development` | production mode |
 | `interceptor` | — | authentication for your endpoints |
 | `preproducer` / `postproducer` | — | hooks before the handler / before the response is sent |
-| `access` | `""` → `/var/bmfk/<project>/access.json` | a path to a JSON file reloaded on change, or `{ monitor, documentation, monitorAllowedIps }` |
-| `monitorAuthDir` / `monitorAuthFile` | `/var/bmfk/<project>/monitor-2fa.json` | where 2FA enrollments are stored |
-| `metricsDir` | `/var/bmfk/<project>/metrics` | metrics history, 10 weeks; `false` → in memory only |
-| `logFiles` | pm2 auto-detected | log files the monitor may tail (for example nginx) |
+| `access` | `""` → `~/.bmfk/<project>/access.json` | a path to a JSON file reloaded on change, or `{ monitor, documentation, monitorAllowedIps }` |
+| `monitorAuthDir` / `monitorAuthFile` | `~/.bmfk/<project>/monitor-2fa.json` | where 2FA enrollments are stored |
+| `metricsDir` | `~/.bmfk/<project>/metrics` | metrics history, 10 weeks; `false` → in memory only |
+| `logFiles` | auto-detected: the systemd journal or pm2's files | log files the monitor may tail (for example nginx) |
 | `threatMonitoring` | `true` | probe and scan detection; observation only |
 | `trustedProxies` | loopback | proxies whose `X-Real-IP` / `X-Forwarded-For` are trusted |
-| `blockedIps` | `/var/bmfk/<project>/blocked-ips.json` | `{ file, message }` for the blocked-address list; `false` turns it off |
+| `blockedIps` | `~/.bmfk/<project>/blocked-ips.json` | `{ file, message }` for the blocked-address list; `false` turns it off |
+| `alerts` | on | [health alerts](#health-alerts): thresholds per check; `false` turns them off |
 | `websocketServer` | — | enables the WebSocket server, see above |
 | `deployer` | — | turns this service into a deployer |
 | `blueGreenWatchMs` | `5000` | how often to check the active slot; `0` disables |
 | `jsonLimit` | `"10mb"` | maximum JSON / form body |
 | `fileTempDir` / `fileLimit` | `<data folder>/uploads` (mode 700) / 10 MB | uploads |
 | `keepAliveTimeout` / `headersTimeout` | 25 s / 26 s | HTTP server timeouts |
+| `shutdownTimeoutMs` | 10 s | on SIGTERM, how long requests in progress may finish, see [Stopping gracefully](#stopping-gracefully) |
 | `appVersion` | — | returned in every response as `version` |
 
 ---

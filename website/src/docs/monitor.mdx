@@ -6,11 +6,11 @@ A web console for operations at `<baseEndPoint>sm/html`, plus the JSON API it us
 |---|---|
 | Process | memory, event-loop delay, open file descriptors and sockets with history (to catch leaks), pm2 identity |
 | System | CPU, RAM, disks, network and load |
-| Metrics | request rate, errors and latency by hour, day or week; 10 weeks kept in `/var/bmfk/<project>/metrics` |
+| Metrics | request rate, errors and latency by hour, day or week; 10 weeks kept in `~/.bmfk/<project>/metrics` |
 | Outgoing HTTP | p50 / p95 / p99 and active connections per host |
-| Logs | the application log, incoming and outgoing request logs, tails of pm2 and nginx log files |
+| Logs | the application log, incoming and outgoing request logs, the process's own output (its systemd journal, or pm2's log files) and nginx log files |
 | Threats | clients that look like they are probing: scanners, `/wp-login.php`, `../`, bursts of 404s |
-| Actions | change the log level; restart the process via pm2 (password and 2FA code asked again) |
+| Actions | change the log level; restart the process under systemd or pm2, with a graceful stop (password and 2FA code asked again, then the process name to confirm) |
 
 Threat detection observes; it never blocks on its own. An admin can [block an address](/docs/ip-blocking)
 from the threats page.
@@ -34,6 +34,8 @@ monitorAuthDir: "/var/lib/my-service",   // where 2FA enrollments are kept
 | `it` | dashboard and logs |
 | `analytic` | dashboard only |
 
+- **A role is required.** A user without a role, or with an unknown one, gets no access (before 1.1.1 such a
+  user got `admin`). The service names such users at startup.
 - **Hashed passwords only.** Generate one with `npx {{cli}} hash-password`. A plain-text password in the config is refused.
 - **2FA is mandatory.** At the first login the console shows a QR code for any authenticator app.
   Re-enrolling through the API is impossible on purpose; see [resetting 2FA](/docs/authentication#3-reset-a-users-2fa-lost-phone).
@@ -41,7 +43,7 @@ monitorAuthDir: "/var/lib/my-service",   // where 2FA enrollments are kept
 
 ## Access in a file
 
-By default (`access: ""`) the service reads `/var/bmfk/<project>/access.json`; while the file doesn't exist,
+By default (`access: ""`) the service reads `~/.bmfk/<project>/access.json` (the [data folder](/docs/options#data-folder)); while the file doesn't exist,
 the monitor and the documentation are closed. `access` can also be another path
 (`access: "/etc/my-service/access.json"`) or an inline object of the same shape. `npx {{cli}} access-config`
 creates and edits the file from a menu, types passwords hidden and stores them as hashes.
@@ -71,5 +73,5 @@ from `127.0.0.1`.
 </Callout>
 
 <Callout kind="note" title="If you set monitorAuthDir, keep it outside the deploy folders">
-Otherwise a deploy wipes the enrollments and everyone has to enroll again. By default they are in `/var/bmfk/<project>/`.
+Otherwise a deploy wipes the enrollments and everyone has to enroll again. By default they are in the [data folder](/docs/options#data-folder), `~/.bmfk/<project>/`.
 </Callout>

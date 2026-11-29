@@ -265,6 +265,19 @@ export class ThreatMonitor {
         };
     }
 
+    /** Clients at the high level now, and the top one (for alerts; cheap, no copies). */
+    static highLevel(): { count: number; top: string | null } {
+        const now = Date.now();
+        let count = 0, top: string | null = null, best = 0;
+        for (const r of ThreatMonitor.records.values()) {
+            const s = ThreatMonitor.decayed(r, now);
+            if (s < ThreatMonitor.LEVEL_HIGH) continue;
+            count++;
+            if (s > best) { best = s; top = r.ip; }
+        }
+        return { count, top };
+    }
+
     /** Test helper / manual reset. */
     static reset() { ThreatMonitor.records.clear(); ThreatMonitor.events = []; ThreatMonitor.dirty = true; }
 }

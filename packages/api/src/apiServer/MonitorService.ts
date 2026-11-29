@@ -26,7 +26,7 @@ export const S_STAT_REGISTRATE_HTTP_REQUEST = new Signal<{url:string}>();
 // knows the url). Carries success/fail + latency, so we can bucket per-host ok/fail counts and
 // per-host p95 into the minute slots (charts: outbound success/fail over time, and p95 over time).
 export const S_STAT_REGISTRATE_HTTP_RESULT = new Signal<{host:string, ok:boolean, ms:number}>();
-export const S_STAT_REGISTRATE_SQL_REQUEST = new Signal<{success:boolean, query:string}>();
+export const S_STAT_REGISTRATE_SQL_REQUEST = new Signal<{success:boolean, query:string, db?:string, ms?:number}>();
 
 export const REQ_STAT = new Req<{range:"week"|"day"|"hour"}, IStat[]>(
 	undefined,
@@ -327,6 +327,7 @@ export class MonitorService extends BaseService {
 		const normalized = query
 			.replace(/'(?:\\.|''|[^'])*'/g, "?")      // single-quoted strings (mysql escapes ' as \' or '')
 			.replace(/"(?:\\.|""|[^"])*"/g, "?")      // double-quoted strings
+			.replace(/\b0x[0-9a-f]+\b/gi, "?")        // hex literals
 			.replace(/\b\d+(?:\.\d+)?\b/g, "?")       // numeric literals
 			.replace(/\(\s*\?(?:\s*,\s*\?)+\s*\)/g, "(?)") // IN (?,?,?) → IN (?)
 			.replace(/\s+/g, " ")

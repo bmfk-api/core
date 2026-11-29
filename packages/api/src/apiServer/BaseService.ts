@@ -7,12 +7,15 @@ export interface IBaseService {
 
 // Watch for process termination (SIGTERM from systemd or a deploy, SIGINT from pm2 or Ctrl+C):
 //   1. drain — stop taking requests and let the ones in progress finish (APIService);
-//   2. finalize — every service's finishService (save state, close pools), all at once;
+//   2. finalize — every service's finishService, one by one in the reverse order of start: a service
+//      started after the database (and using it) saves its state before the pool closes;
 //   3. exit.
 // Services close only after the requests that may still use them are done. A second signal while
 // stopping exits at once.
-const finalize:(()=>Promise<void>)[]=[]
+const finalize:{name:string,fn:()=>Promise<void>}[]=[]
 const drain:(()=>Promise<void>)[]=[]
+// A finishService that takes longer doesn't hold up the others.
+const FINISH_TIMEOUT_MS=5000;
 
 /** Run before the services are finalized on SIGTERM/SIGINT. */
 export function onDrain(fn:()=>Promise<void>){ drain.push(fn); }
@@ -22,7 +25,13 @@ async function shutdown(){
   if(stopping) process.exit(0);
   stopping=true;
   await Promise.all(drain.map(f=>f().catch(()=>{})));
-  await Promise.all(finalize.map(f=>f()));
+  for(const s of [...finalize].reverse()){
+    let timer:NodeJS.Timeout|undefined;
+    const late=new Promise<"late">(r=>{ timer=setTimeout(()=>r("late"),FINISH_TIMEOUT_MS); });
+    const result=await Promise.race([s.fn().catch(e=>{ console.error(`finishService ${s.name} failed`,e); }),late]);
+    clearTimeout(timer);
+    if(result==="late") console.error(`finishService ${s.name}: not done in ${FINISH_TIMEOUT_MS} ms, going on`);
+  }
   process.exit(0);
 }
 process.on('SIGINT', shutdown);
@@ -52,7 +61,7 @@ export class BaseService implements IBaseService {
 
   async init (): Promise<void> {
     console.log("Service: "+this.name+" initialized");
-    finalize.push(this.finishService);
+    finalize.push({name:this.name,fn:this.finishService});
     this.initializedAt = Date.now();
   }
 

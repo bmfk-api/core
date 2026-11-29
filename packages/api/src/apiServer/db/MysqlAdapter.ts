@@ -6,7 +6,7 @@ import fs from 'fs';
 import { logDB, logCrit, logError, logInfo, logWarn, LogService } from "../LogService";
 import DefaultErrors from "../structures/DefaultErrors";
 import path from "path";
-import { S_STAT_REGISTRATE_SQL_REQUEST } from "../MonitorService";
+import { MonitorService, S_STAT_REGISTRATE_SQL_REQUEST } from "../MonitorService";
 import { YYYYMMDDHH } from "../helper/YYYYMMDDHH";
 
 interface ITransaction {
@@ -44,12 +44,22 @@ export class MysqlAdapter implements IDBAdapter {
 
     poolConnections: number = 0;
     acquiredPoolConnections: number = 0;
+    // The DBService id, for alerts and stats; set by DBService.
+    dbid: string | undefined;
+    lastConnectionErrorAt = 0;
+    lastConnectionError: string | null = null;
+    // Set by finish(): the pool is closing for good, failures are expected and never recreate it.
+    private closing = false;
+    private recreating: Promise<boolean> | null = null;
+    private timers: NodeJS.Timeout[] = [];
 
     statFrames: Map<number, IDBStatFrame> = new Map();
 
 
     constructor(options: DBAdapterOptions) {
         this.options = options;
+        if (options?.maxTransactionWaitTime && options.maxTransactionWaitTime > 0)
+            this.maxTransactionWaitTime = options.maxTransactionWaitTime;
     }
 
     escape(value: string): string{
@@ -106,9 +116,10 @@ export class MysqlAdapter implements IDBAdapter {
             if (execTime < slot.minQueryTime) slot.minQueryTime = execTime;
         }
 
-        // top-5 longest queries (masked, then truncated to 100 chars): the monitor shows them
+        // top-5 longest queries, without their values (strings and numbers become ?): the monitor shows
+        // them to the `it` role, and a value can be an email, a name or an id.
         if (slot.longestQueries.length < 5 || execTime > slot.longestQueries[slot.longestQueries.length - 1].execution) {
-            const safe = LogService.sanitizeSql(query);
+            const safe = MonitorService.normalizeQuery(query);
             slot.longestQueries.push({ query: safe.length > 100 ? safe.substring(0, 100) : safe, execution: execTime });
             slot.longestQueries.sort((a, b) => b.execution - a.execution);
             if (slot.longestQueries.length > 5)
@@ -136,7 +147,7 @@ export class MysqlAdapter implements IDBAdapter {
         // setup process exit handlers interrupt (ctrl+c)
         this.serviceStarted = false;
         let poolCreated: boolean = false;
-        while (!poolCreated) {
+        while (!poolCreated && !this.closing) {
             poolCreated = await this.recreatePool();
             if (!poolCreated) {
                 logCrit("MysqlAdapter", "Can't connect to MYSQL! Retrying in 3 seconds...")
@@ -152,8 +163,28 @@ export class MysqlAdapter implements IDBAdapter {
         return {
             lastSuccessQueryTime:new Date(this.lastSuccessQueryTime).toISOString(),
             poolConnections:this.poolConnections,
-            acquiredPoolConnections:this.acquiredPoolConnections
+            acquiredPoolConnections:this.acquiredPoolConnections,
+            lastSuccessAt:this.lastSuccessQueryTime,
+            lastConnectionErrorAt:this.lastConnectionErrorAt,
+            lastConnectionError:this.lastConnectionError
         }
+    }
+
+    // A failure to reach the database (not a failed query): its code, or null.
+    static connectionFailure(e: any): string | null {
+        const code = String(e?.code ?? ""), text = `${e?.message ?? e}`;
+        if (/^(ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|PROTOCOL_\w+|ER_ACCESS_DENIED_ERROR|ER_CON_COUNT_ERROR|NO_POOL)$/.test(code))
+            return code;
+        const m = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|PROTOCOL_[A-Z_]+/.exec(text);
+        return m ? m[0] : text.includes("closed state") ? "CLOSED" : null;
+    }
+
+    private markConnectionFailure(e: any): boolean {
+        const code = MysqlAdapter.connectionFailure(e);
+        if (!code) return false;
+        this.lastConnectionErrorAt = Date.now();
+        this.lastConnectionError = code;
+        return true;
     }
 
     isCleanupRunning = false;
@@ -161,7 +192,7 @@ export class MysqlAdapter implements IDBAdapter {
 
 
         // Handle hanging transactions
-        setInterval(async () => {
+        this.timers.push(setInterval(async () => {
             if( this.isCleanupRunning){
                 logError("MysqlAdapter", "Cleanup already running, skipping this iteration")
                 return;
@@ -199,13 +230,13 @@ export class MysqlAdapter implements IDBAdapter {
                 this.isCleanupRunning = false;
             }
 
-        }, 1000 * 30)   
+        }, 1000 * 30))
 
 
         
 
 
-        setInterval(() => {
+        this.timers.push(setInterval(() => {
             if (!this.failReportFileStream)
                 return;
 
@@ -215,11 +246,41 @@ export class MysqlAdapter implements IDBAdapter {
                 this.failReportFileStream = null;
             }
 
-        }, 1000 * 60 * 5)
+        }, 1000 * 60 * 5))
+        for (const t of this.timers) t.unref();
     }
 
-    /** Create connection pool */
-    async recreatePool(): Promise<boolean> {
+    /** Create connection pool. Calls made while one is being created share it; at most one per POOL_RETRY_MS. */
+    recreatePool(): Promise<boolean> {
+        if (this.closing) return Promise.resolve(false);
+        if (!this.recreating && this.pool && Date.now() - this.poolCreatedAt < MysqlAdapter.POOL_RETRY_MS) return Promise.resolve(false);
+        this.recreating ??= this.createPool().finally(() => { this.recreating = null; });
+        return this.recreating;
+    }
+
+    static POOL_RETRY_MS = 5000;
+    // How long a pool being closed may wait for its connections; then they are destroyed.
+    static POOL_END_MS = 5000;
+    private poolCreatedAt = 0;
+
+    /**
+     * Closes a pool. A connection stuck behind a query that never answers (the network to the
+     * database is gone) would hold end() until the OS gives up on the socket, many minutes later:
+     * after POOL_END_MS it is destroyed instead.
+     */
+    static endPool(pool: mysql.Pool, ms = MysqlAdapter.POOL_END_MS): Promise<void> {
+        pool.removeAllListeners();
+        return new Promise<void>(resolve => {
+            const timer = setTimeout(() => {
+                try { for (const c of (pool as any).pool?._allConnections?.toArray?.() ?? []) c.destroy(); } catch { }
+                resolve();
+            }, ms);
+            timer.unref();
+            pool.end().catch(e => logWarn("MysqlAdapter", "Closing the old pool: " + e)).finally(() => { clearTimeout(timer); resolve(); });
+        });
+    }
+
+    private async createPool(): Promise<boolean> {
 
         const opt = {
             host: this.options.host
@@ -239,11 +300,10 @@ export class MysqlAdapter implements IDBAdapter {
 
         logDB("${MysqlAdapter.js}", "Connecting to mysql: \n " + JSON.stringify({ ...opt, password: "****" }, null, "\t"))
 
+        // The old pool closes in the background: waiting for it here would keep every query on a
+        // closed pool for as long as one of its connections hangs.
         if (this.pool) {
-            this.pool.removeAllListeners();
-            try { await this.pool.end(); } catch (e) {
-                logCrit("MysqlAdapter", "Can't close MYSQL pool! " + e)
-            }
+            void MysqlAdapter.endPool(this.pool);
             this.pool = null;
         }
 
@@ -260,6 +320,7 @@ export class MysqlAdapter implements IDBAdapter {
 
         try {
             this.pool = mysql.createPool(opt);
+            this.poolCreatedAt = Date.now();
         } catch (e) {
             logCrit("MysqlAdapter", "Can't connect to MYSQL! " + e)
             return false;
@@ -523,7 +584,19 @@ export class MysqlAdapter implements IDBAdapter {
     async getConnection(transactionId?: number): Promise<mysql.PoolConnection | IDBError> {
 
         // Check pool
+        if (this.closing && !(transactionId && transactionId > 0)) {
+            return {
+                code: "POOL_CLOSED",
+                errno: 100002,
+                fatal: true,
+                sql: "",
+                name: "POOL_CLOSED",
+                message: "The database pool is closed: the service is stopping",
+                isDuplicateError: false
+            }
+        }
         if (!this.pool) {
+            this.markConnectionFailure({ code: "NO_POOL" });
             logError("${MysqlAdapter.js}", "No pool created, can't execute query")
             return {
                 code: "NO_POOL",
@@ -544,7 +617,7 @@ export class MysqlAdapter implements IDBAdapter {
                 if (this.options.debug)
                     logDB("Execute query on transaction: ", conn?.threadId)
             } else
-                conn = await this.pool.getConnection();
+                conn = await this.acquire(this.pool);
 
 
             if (conn)
@@ -552,7 +625,7 @@ export class MysqlAdapter implements IDBAdapter {
 
         } catch (e) {
             // recreate pool, connection error
-            if (`${e}`.indexOf('ECONNREFUSED') !== -1 || `${e}`.indexOf("PROTOCOL_")!==-1 || `${e}`.includes("closed state")){
+            if (!this.closing && this.markConnectionFailure(e) && (`${e}`.indexOf('ECONNREFUSED') !== -1 || `${e}`.indexOf("PROTOCOL_")!==-1 || `${e}`.includes("closed state"))){
                 logError("Connection looks dead, recreating pool 2")
                 this.recreatePool();
             }
@@ -568,6 +641,20 @@ export class MysqlAdapter implements IDBAdapter {
             message: "Mysql pool cant get connection",
             isDuplicateError: false
         }
+    }
+
+    // pool.getConnection() waits for a free connection without a limit: when every connection hangs,
+    // so would every request.
+    private acquire(pool: mysql.Pool): Promise<mysql.PoolConnection> {
+        const ms = this.options.acquireTimeout ?? 30_000;
+        if (!(ms > 0)) return pool.getConnection();
+        return new Promise((resolve, reject) => {
+            let late = false;
+            const timer = setTimeout(() => { late = true; reject(new Error(`ACQUIRE_TIMEOUT: no free database connection in ${ms} ms`)); }, ms);
+            pool.getConnection().then(
+                c => { clearTimeout(timer); if (late) c.release(); else resolve(c); },
+                e => { clearTimeout(timer); if (!late) reject(e); });
+        });
     }
 
     withTimeout<T>(promise: Promise<T>, ms: number,query:string): Promise<T> {
@@ -678,7 +765,7 @@ export class MysqlAdapter implements IDBAdapter {
 
             const finishedAt = Date.now();
             if (!isPing) {
-                S_STAT_REGISTRATE_SQL_REQUEST.invoke({success:true, query})
+                S_STAT_REGISTRATE_SQL_REQUEST.invoke({success:true, query, db:this.dbid, ms:finishedAt - executionStartTime})
                 this.collectStat(query, finishedAt - executionStartTime, false);
             }
 
@@ -695,7 +782,7 @@ export class MysqlAdapter implements IDBAdapter {
         } catch (e) {
 
             if (!isPing) {
-                S_STAT_REGISTRATE_SQL_REQUEST.invoke({success:false, query})
+                S_STAT_REGISTRATE_SQL_REQUEST.invoke({success:false, query, db:this.dbid, ms:Date.now() - executionStartTime})
                 this.collectStat(query, Date.now() - executionStartTime, true);
             }
 
@@ -723,12 +810,13 @@ export class MysqlAdapter implements IDBAdapter {
             }
 
             const error = this.createMysqlQueryError(e);
+            if (!this.closing) this.markConnectionFailure(e);
 
              if(trx)
                 trx.queries.push({sql:LogService.sanitizeSql(query),status:error.code})
 
             // recreate pool, connection error
-            if (`${e}`.indexOf('ECONNREFUSED') !== -1 || `${e}`.indexOf("PROTOCOL_")!==-1 || error.message.includes("closed state")){
+            if (!this.closing && (`${e}`.indexOf('ECONNREFUSED') !== -1 || `${e}`.indexOf("PROTOCOL_")!==-1 || error.message.includes("closed state"))){
                 logError("Connection looks dead, recreating pool 1")
                 this.recreatePool();
             }
@@ -987,7 +1075,8 @@ export class MysqlAdapter implements IDBAdapter {
         }
         try {
             logDB("Rollback started", trx.conn.threadId)
-            await trx.conn.rollback();
+            // A connection that hangs would hold the cleanup timer, and everything after it, forever.
+            await this.withTimeout(trx.conn.rollback(), 10_000, "ROLLBACK");
             trx.conn.removeAllListeners();
             trx.conn.release();
             logDB("Rollback connection released", trx.conn.threadId)
@@ -1033,17 +1122,18 @@ export class MysqlAdapter implements IDBAdapter {
 
     async finish() {
         logInfo("Finishing mysql service");
+        this.closing = true;
+        for (const t of this.timers) clearInterval(t);
+        this.timers = [];
+        // A pool being created now would be left open: wait for it, then close it with the rest.
+        await this.recreating?.catch(() => false);
 
         for (const trx of [...this.transactions])
             await this.rollbackTransaction(trx);
 
-        if (this.pool) {
-            try {
-                await this.pool.end();
-            } catch (e) {
-                logCrit("MysqlAdapter", "Can't close MYSQL pool!");
-            }
-        }
+        const pool = this.pool;
+        this.pool = null;
+        if (pool) await MysqlAdapter.endPool(pool);
 
         if (this.failReportFileStream)
             this.failReportFileStream.end();

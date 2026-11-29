@@ -1,5 +1,7 @@
 # bmfk — Backend Modular Framework Kit
 
+Site and documentation: **[bmfk.net](https://bmfk.net)**.
+
 | Folder | What |
 |---|---|
 | [`packages/api`](packages/api) | `@bmfk/api` — the framework |

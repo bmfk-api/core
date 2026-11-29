@@ -1,0 +1,74 @@
+The service watches its own health and raises an alert when something goes wrong: once when the problem starts,
+once when it is over. The app gets every alert as a signal, and the [deployer](/docs/deployer) sends them to
+Telegram and the project's emails.
+
+## What is watched
+
+| Alert | Opens when | Resolves when |
+|---|---|---|
+| `cpu` | the process uses 90 % of a core or more, averaged over 5 min | the 5-min average is below that again, for 5 min |
+| `memory` | 90 % or more, averaged over 2 min, of: the V8 heap limit, the process's memory limit (systemd `memory_max`, a container), the server's memory | below again, for 2 min |
+| `traffic` | the last 10 min had half the requests of the 10 min before, or fewer (and those had at least 100) | the last 10 min are back above half of the traffic before the drop |
+| `db-down:<id>` | the newest attempt to reach the database failed, and no query has succeeded for 30 s | a query succeeds, and none fails to connect for 60 s |
+| `db-pool:<id>` | every connection of the pool is busy for 30 s | a connection is free, for 60 s |
+| `db-slow:<id>` | 5 queries took 1000 ms or more within 5 min | no such query within 5 min |
+| `threats` | a client probes the API at the [threat monitor](/docs/monitor)'s high level | no client at that level, for 10 min |
+
+- **Traffic** is counted after two whole windows since the start, only in the live slot: a [blue-green](/docs/blue-green)
+  standby gets no traffic on purpose, and a switch starts the count again. Health checks are not counted.
+- **Databases** are those of `DBService` (MySQL), each by its `id`.
+- **Nothing is blocked or restarted.** An alert only tells; what to do is the app's choice.
+
+## In the app
+
+```ts
+import { S_ALERT, Alerts } from "{{pkg}}";
+
+S_ALERT.subscribe(a => {
+  if (a.kind === "db-down") a.state === "open" ? queue.pause() : queue.resume();
+  if (a.kind === "memory" && a.state === "open") cache.clear();
+});
+
+Alerts.list();   // the alerts open now
+```
+
+Every event has `id`, `kind`, `subject` (the database id), `state` (`"open"` or `"resolved"`), `severity`
+(`"warning"`, or `"critical"` for `memory` and `db-down`), a one-line `text`, the measured `value` and its
+`threshold`, `since` (when the problem started) and `at`. The log gets a line per event: `ALERT open cpu: …`.
+
+## Settings
+
+```ts
+getDefaultOptions({
+  alerts: {
+    cpu: { percent: 90, minutes: 5 },
+    memory: { percent: 90, minutes: 2 },
+    traffic: { windowMinutes: 10, dropPercent: 50, minRequests: 100 },
+    db: { slowQueryMs: 1000, slowQueries: 5, minutes: 5, busySeconds: 30 },
+    threats: true,
+  },
+});
+```
+
+Each field is optional; `false` turns one check off (`traffic: false` for a service that is quiet at night), and
+`alerts: false` all of them. A value out of range stops the start with the reason.
+
+<Callout kind="note" title="minRequests">
+A service with little traffic swings by half on its own. Set `minRequests` to what a normal 10 minutes has at the
+quietest hour you still care about.
+</Callout>
+
+## Notifications from the deployer
+
+The deployer reads the alerts of each project it runs (under systemd or pm2) over the
+[control channel](/docs/processes#control-channel) every 15 seconds, so the app needs no address, token or
+outgoing connection for them. It needs `"watchdog": true` in `setup.json`, which `{{cli}} deployer-init` writes.
+
+- **Where:** the Telegram chat of `setup.json` and the project's `email` list (through `notifier`).
+- **What:** `⚠️ shop — alert: CPU 97% of a core for 5 min (threshold 90%)`, and later
+  `✅ shop — resolved: CPU back to 35%`. A blue-green slot is named: `shop-blue`.
+- **No floods.** One message when an alert opens and one when it resolves. An alert that opens again within
+  15 minutes of the last message about it waits; if it is still open after the 15 minutes, one
+  `alert again` is sent, and if it resolved meanwhile, nothing.
+- **Restarts.** When the app restarts, the alerts its old process had open are reported resolved with
+  "the process restarted"; a crash itself is reported by the [crash reports](/docs/processes#crash-reports).

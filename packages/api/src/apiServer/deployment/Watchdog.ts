@@ -7,6 +7,10 @@ import { unitStates } from "./Ps";
 import { realSystemctl } from "./SystemdRunner";
 import { UnitWatch } from "./UnitWatch";
 import { logWarn } from "../LogService";
+import { runnerKind } from "./ProcessRunner";
+import { AlertRelay } from "./AlertRelay";
+import { controlCall, controlSocketPath } from "../control/Control";
+import type { IAlertFeed } from "../alerts/Alerts";
 
 export class Watchdog extends BaseService {
 
@@ -38,6 +42,14 @@ export class Watchdog extends BaseService {
             }
         }, 10000)
 
+        // The apps' health alerts, read over their control sockets (pm2 and systemd alike).
+        let polling = false;
+        setInterval(async () => {
+            if(polling) return;
+            polling = true;
+            try{ await this.pollAlerts(); }finally{ polling = false; }
+        }, 15000).unref();
+
         // Processes under systemd: crash, crash-loop and recovery alerts (see UnitWatch.ts).
         if(process.platform === "linux"){
             const watch = new UnitWatch();
@@ -68,6 +80,29 @@ export class Watchdog extends BaseService {
         }
     }
 
+
+    alerts = new AlertRelay();
+
+    async pollAlerts(call: typeof controlCall = controlCall){
+        const targets = [...this.config.values()].flatMap(cfg => {
+            const kind = runnerKind(cfg as any);
+            if(typeof kind !== "string" || kind === "none") return [];
+            return (cfg.bluegreen ? ["blue", "green"] as const : [null]).flatMap(slot => {
+                const socket = controlSocketPath(cfg.name, slot);
+                return socket ? [{ cfg, socket, proc: slot ? `${cfg.name}-${slot}` : cfg.name }] : [];
+            });
+        });
+        await Promise.all(targets.map(async t => {
+            let feed: IAlertFeed;
+            // Not running, or started without the channel: nothing to read.
+            try{ feed = await call<IAlertFeed>(t.socket, "alerts", this.alerts.cursor(t.proc)); }catch{ return; }
+            for(const m of this.alerts.take(t.proc, feed)){
+                this.onStatus(m.proc, m.status);
+                for(const email of t.cfg.email ?? [])
+                    if(email) this.notifier?.notifyEmailStatus(email, m.status, m.proc, "watchdog");
+            }
+        }));
+    }
 
     async checkReadiness(config:IConfig){
         if(!config.readiness)

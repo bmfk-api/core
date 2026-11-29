@@ -60,13 +60,82 @@ export async function scryptHash(scrypt: TScrypt, secret: string, salt: Uint8Arr
     return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${toBase64(salt)}$${toBase64(key)}`;
 }
 
+// ---- the "systemd" block of a project config ("runner": "systemd") ----
+
+export interface IUnitSettings {
+    // Extra node flags, one per entry: ["--max-old-space-size=512"].
+    node_args?: string[];
+    // Extra environment of the process.
+    env?: Record<string, string>;
+    // Memory limits: above memory_high the app is slowed down and pushed to free memory (MemoryHigh);
+    // at memory_max it is killed and systemd starts it again (MemoryMax). "512M", "2G".
+    memory_high?: string;
+    memory_max?: string;
+    // Seconds between SIGTERM and SIGKILL on stop/restart. Default 15.
+    stop_timeout?: number;
+    // Filesystem sandbox (read-only system and home, private /tmp; the deploy and data folders stay
+    // writable). Default true. Needs user namespaces; turn off only where the kernel forbids them.
+    sandbox?: boolean;
+}
+
+const NODE_ARG = /^--[a-z0-9][a-z0-9-]*(=[A-Za-z0-9._:\/,+=@-]*)?$/;
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const ENV_VALUE = /^[^\x00-\x1f\x7f"\\%$]*$/;
+const MEMORY = /^[1-9][0-9]*[KMGT]?$/;
+// Set by the deployer itself; a project can't override them.
+const RESERVED_ENV = new Set(["BMFK_UNIT", "BMFK_RUNNER", "BMFK_CONTROL_SOCKET"]);
+
+// "512M" → bytes; null when not a size.
+export function memoryBytes(v: unknown): number | null {
+    if (typeof v !== "string" || !MEMORY.test(v)) return null;
+    const unit = v.slice(-1), mul = { K: 1024, M: 1024 ** 2, G: 1024 ** 3, T: 1024 ** 4 }[unit];
+    return mul ? Number(v.slice(0, -1)) * mul : Number(v);
+}
+
+// Problems with the "systemd" block of a project config, worded for the operator. Empty = fine.
+export function settingsProblems(s: unknown): string[] {
+    if (s === undefined || s === null) return [];
+    if (typeof s !== "object" || Array.isArray(s)) return ['"systemd" must be an object'];
+    const o = s as Record<string, unknown>, out: string[] = [];
+    const known = new Set(["node_args", "env", "memory_high", "memory_max", "stop_timeout", "sandbox"]);
+    for (const k of Object.keys(o)) if (!known.has(k)) out.push(`systemd.${k} is not a known setting`);
+    if (o.node_args !== undefined) {
+        if (!Array.isArray(o.node_args)) out.push("systemd.node_args must be a list of flags");
+        else for (const a of o.node_args)
+            if (typeof a !== "string" || (a !== "" && !NODE_ARG.test(a)))
+                out.push(`systemd.node_args: ${JSON.stringify(a)} is not allowed — one "--flag" or "--flag=value" per entry, no spaces or quotes`);
+    }
+    if (o.env !== undefined) {
+        if (typeof o.env !== "object" || o.env === null || Array.isArray(o.env)) out.push("systemd.env must be an object");
+        else for (const [k, v] of Object.entries(o.env)) {
+            if (!ENV_KEY.test(k)) out.push(`systemd.env: "${k}" is not a valid variable name`);
+            else if (RESERVED_ENV.has(k)) out.push(`systemd.env: ${k} is set by the deployer`);
+            if (typeof v !== "string" || !ENV_VALUE.test(v))
+                out.push(`systemd.env.${k}: must be text without quotes, backslashes, "%", "$" or control characters`);
+        }
+    }
+    for (const k of ["memory_high", "memory_max"] as const)
+        if (o[k] !== undefined && (typeof o[k] !== "string" || !MEMORY.test(o[k] as string)))
+            out.push(`systemd.${k}: ${JSON.stringify(o[k])} — a size such as "512M" or "2G"`);
+    const high = memoryBytes(o.memory_high), max = memoryBytes(o.memory_max);
+    if (high !== null && max !== null && high >= max)
+        out.push(`systemd.memory_high (${o.memory_high}) must be below memory_max (${o.memory_max})`);
+    if (o.stop_timeout !== undefined && (typeof o.stop_timeout !== "number" || !Number.isInteger(o.stop_timeout) || o.stop_timeout < 1 || o.stop_timeout > 600))
+        out.push("systemd.stop_timeout: whole seconds, 1–600");
+    if (o.sandbox !== undefined && typeof o.sandbox !== "boolean")
+        out.push("systemd.sandbox: true or false");
+    return out;
+}
+
 // ---- project: the config for the deployer and the deploy.json for the machine that deploys ----
 
 export interface IProjectAnswers {
     name: string;
     description?: string;
     destination: string;
-    kind: "service" | "static";             // a Node service under pm2, or files only (a site)
+    kind: "service" | "static";             // a Node service, or files only (a site)
+    runner?: "systemd" | "pm2";             // what runs a service; default pm2
+    systemd?: IUnitSettings;                // with runner systemd; empty fields are left out
     omitDev?: boolean;
     migrate?: boolean;
     backup?: boolean;
@@ -85,6 +154,9 @@ export interface IProjectAnswers {
 export function buildProject(a: IProjectAnswers, s: { token: string, tokenHash: string, privateKey: string })
     : { project: Record<string, unknown>, deploy: Record<string, unknown> } {
     const service = a.kind === "service";
+    const runner = service ? a.runner ?? "pm2" : "none";
+    const systemd = runner === "systemd" ? Object.fromEntries(Object.entries(a.systemd ?? {}).filter(([, v]) =>
+        v !== undefined && v !== "" && !(Array.isArray(v) && !v.length) && !(typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length))) : null;
     const config: Record<string, string> = {};
     for (const k of a.configKeys ?? []) config[k] = "";
     const project: Record<string, unknown> = {
@@ -97,9 +169,11 @@ export function buildProject(a: IProjectAnswers, s: { token: string, tokenHash: 
         backup: a.backup ?? true,
         install: service,
         migrate: service && !!a.migrate,
-        pm2: service,
+        runner,
+        pm2: runner === "pm2",
+        ...(systemd && Object.keys(systemd).length ? { systemd } : {}),
         ...(service && a.omitDev ? { omitDev: true } : {}),
-        ...(service && a.pm2Attributes?.length ? { pm2_attributes: a.pm2Attributes } : {}),
+        ...(runner === "pm2" && a.pm2Attributes?.length ? { pm2_attributes: a.pm2Attributes } : {}),
         ...(a.email?.length ? { email: a.email } : {}),
         ...(a.liveness ? { liveness: a.liveness } : {}),
         config,
@@ -168,10 +242,11 @@ export function addDocumentationUser(doc: TDoc, u: { login: string, passwordHash
 /** "10.0.0.0/8, 203.0.113.7" → a list; the server checks each entry when it loads the file. */
 export const listOf = (text: string) => text.split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
 
-/** A file written in one paste into a shell, private to its owner. */
+/** A file written in one paste into a shell, private to its owner. A path starting with ~/ is in the home folder of whoever pastes it. */
 export function shellWrite(file: string, content: string): string {
     let marker = "BMFK_EOF";
     while (content.includes(marker)) marker += "_";
+    const q = (p: string) => p === "~" ? `"$HOME"` : p.startsWith("~/") ? `"$HOME"/'${p.slice(2)}'` : `'${p}'`;
     const dir = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
-    return `${dir ? `mkdir -p '${dir}' && ` : ""}umask 077 && cat > '${file}' <<'${marker}'\n${content}\n${marker}\nchmod 600 '${file}'`;
+    return `${dir ? `mkdir -p ${q(dir)} && ` : ""}umask 077 && cat > ${q(file)} <<'${marker}'\n${content}\n${marker}\nchmod 600 ${q(file)}`;
 }

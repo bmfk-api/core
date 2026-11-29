@@ -16,7 +16,7 @@ npx {{cli}} restore 2026-10-13_10-00-00-my-service-blue --yes   # non-interactiv
 ## How a restore works
 
 1. The current state is backed up first, so a bad restore can be undone.
-2. The folders are swapped atomically, and the pm2 process restarts.
+2. The folders are swapped atomically, and the process restarts (its systemd unit or pm2 process).
 3. Restoring the active slot, or a regular project, goes live immediately; the CLI warns about it. Restoring a
    standby slot changes nothing until you `activate` it.
 

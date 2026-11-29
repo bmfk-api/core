@@ -17,6 +17,7 @@ export const groups: DocGroup[] = [
     { slug: "websocket", title: "WebSocket server", description: "WebSockets on the HTTP port with authorization, origin checks and limits." },
   ] },
   { title: "Services", items: [
+    { slug: "database", title: "Database", description: "MySQL through REQ_DB: escaped values, macros, transactions, timeouts and recovery." },
     { slug: "http-client", title: "Outgoing HTTP", description: "A pooled HTTP client that never throws and reports latency per host." },
     { slug: "microservices", title: "Microservice calls", description: "Signed calls between services: per-caller keys, signed answers, operations that run once." },
     { slug: "logging", title: "Logging and redaction", description: "Logs with card data and secrets masked at write time." },
@@ -24,11 +25,13 @@ export const groups: DocGroup[] = [
   ] },
   { title: "Operations", items: [
     { slug: "monitor", title: "Monitor console", description: "Metrics, logs, threats and restarts behind mandatory 2FA." },
+    { slug: "alerts", title: "Health alerts", description: "CPU, memory, a traffic drop, the database and threats: a signal in the app, a message from the deployer." },
     { slug: "authentication", title: "Authentication", description: "How each built-in console signs users in, and how to manage them." },
     { slug: "ip-blocking", title: "IP blocking", description: "Blocking addresses and subnets before any request processing." },
   ] },
   { title: "Deployment", items: [
     { slug: "deployer", title: "Deployer and CLI", description: "Signed deploys, project configs, secrets files, bundling and the CLI." },
+    { slug: "processes", title: "Processes: systemd or pm2", description: "How deployed apps run: systemd user units or pm2, bmfk ps, start at boot, graceful stop and readiness." },
     { slug: "blue-green", title: "Blue-green", description: "Zero-downtime releases and rollbacks in seconds." },
     { slug: "backups", title: "Backups and restore", description: "Complete copies before every deploy, restored atomically." },
     { slug: "deploy-review", title: "Deploy review", description: "Four-eyes approval with a diff before anything reaches production." },

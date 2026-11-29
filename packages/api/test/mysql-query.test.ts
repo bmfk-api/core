@@ -56,3 +56,64 @@ test("a dbField() survives REQ_DB, and the caller's fields are left as they were
     assert.equal(res.data[0].query, "UPDATE t SET `name` = 'bob' , `updated` = NOW()");
     assert.equal(JSON.stringify(fields), before);
 });
+
+test("pool: one recreation at a time, and none once the adapter is finishing", async () => {
+    const a = adapter();
+    let created = 0;
+    (a as any).createPool = async () => { created++; await new Promise(r => setTimeout(r, 20)); return true; };
+    assert.deepEqual(await Promise.all([a.recreatePool(), a.recreatePool(), a.recreatePool()]), [true, true, true]);
+    assert.equal(created, 1);
+
+    await a.finish();
+    assert.equal(await a.recreatePool(), false);
+    assert.equal(created, 1);
+    // A query after the stop: a plain error, no reconnect, not counted as the database being down.
+    const res = await a.query({ query: "SELECT 2" });
+    assert.equal(res.error?.code, "POOL_CLOSED");
+    assert.equal(created, 1);
+    assert.equal(a.lastConnectionErrorAt, 0);
+});
+
+// A pool and its connections, without a database.
+function fakePool(o: { hangEnd?: boolean, hangGet?: boolean } = {}) {
+    const conn = { threadId: 1, destroyed: false, released: 0, query: async () => [[{ ok: 1 }]], removeAllListeners() { }, release() { this.released++; }, destroy() { this.destroyed = true; } };
+    return {
+        conn,
+        on() { return this; }, removeAllListeners() { },
+        end: () => o.hangEnd ? new Promise(() => { }) : Promise.resolve(),
+        getConnection: () => o.hangGet ? new Promise(() => { }) : Promise.resolve(conn),
+        pool: { _allConnections: { toArray: () => [conn] } },
+    };
+}
+
+test("pool: a new pool serves at once, while the old one's hung connections are destroyed in the background", async () => {
+    const mysql = require("mysql2/promise");
+    const create = mysql.createPool, endMs = MysqlAdapter.POOL_END_MS;
+    const old = fakePool({ hangEnd: true }), fresh = fakePool();
+    let made = 0;
+    mysql.createPool = () => { made++; return fresh; };
+    MysqlAdapter.POOL_END_MS = 30;
+    try {
+        const a = adapter();
+        a.pool = old as any;
+        const t = Date.now();
+        assert.equal(await a.recreatePool(), true);
+        assert.ok(Date.now() - t < 1000, "did not wait for the old pool");
+        assert.equal(a.pool, fresh as any);
+        // Right after: no second pool, whatever fails meanwhile.
+        assert.equal(await a.recreatePool(), false);
+        assert.equal(made, 1);
+        await new Promise(r => setTimeout(r, 60));
+        assert.equal(old.conn.destroyed, true);
+        assert.equal(fresh.conn.destroyed, false);
+    } finally { mysql.createPool = create; MysqlAdapter.POOL_END_MS = endMs; }
+});
+
+test("pool: a query that can't get a connection gives up after acquireTimeout", async () => {
+    const a = new MysqlAdapter({ acquireTimeout: 50 } as any);
+    a.pool = fakePool({ hangGet: true }) as any;
+    const t = Date.now();
+    const res = await a.query({ query: "SELECT 3" });
+    assert.equal(res.error?.code, "NO_CONN");
+    assert.ok(Date.now() - t < 1000);
+});

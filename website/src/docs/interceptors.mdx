@@ -56,7 +56,8 @@ Authorization: Signature kid="partner-1", ts="1763560000000", nonce="…", sig="
 ```
 
 - **What is signed.** The method, path, timestamp, nonce, every field and the sha256 of every uploaded file:
-  a request can’t be pointed at another path or carry other fields.
+  a request can’t be pointed at another path or carry other fields. One file per form field: a field with
+  several files is refused. File names and MIME types are not signed — don’t trust them.
 - **Window.** A request is accepted up to 5 minutes after it was signed and 1 minute before (clock skew).
 - **Replay.** A nonce is accepted once per key.
 - **Keys.** Base64 DER: the public key as SPKI, the private key as PKCS#8. The server never needs the private key.
@@ -64,3 +65,31 @@ Authorization: Signature kid="partner-1", ts="1763560000000", nonce="…", sig="
 <Callout kind="note">
 The deployer and [microservice calls](/docs/microservices) use the same signature scheme.
 </Callout>
+
+### InterceptorPayAuth
+
+For partners that sign with a shared HMAC key. A key is hex, at least 16 bytes
+(`crypto.randomBytes(32).toString("hex")`); anything else fails at startup.
+
+```ts
+import { InterceptorPayAuth } from "{{pkg}}";
+
+// server: keys by key id
+const interceptor = new InterceptorPayAuth([{ kid: "partner-1", key: process.env.PARTNER_1_KEY! }]);
+// handlers then read req.interceptorResult: the key entry without "key"
+```
+
+```ts
+// client
+const { authorization, b64 } = InterceptorPayAuth.sign({ key, kid: "partner-1", method: "POST", url, data: body });
+await fetch(url, { method: "POST", headers: { authorization, "content-type": "application/json" }, body: JSON.stringify({ b64 }) });
+```
+
+- **Version 2** (`PayAuth v=2, …`) signs, one per line, `bmfk-payauth-v2`, the method, the path, the key id,
+  the timestamp in milliseconds, the nonce and `b64`, so a request is bound to its endpoint and key. If a proxy
+  rewrites the path, sign the path the server sees.
+- **Version 1** (`b64 + ts + nonce`) is still accepted for existing clients, and a key that signs with it is
+  logged. Turn it off per key once the client has moved: `{ kid, key, v1: false }`.
+- **Replay.** Nonces and signatures are remembered for the whole window across every endpoint, so an accepted
+  request can’t be sent again anywhere.
+- **The key never reaches the handler or the log.** The result is the key entry without `key`.

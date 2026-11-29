@@ -1,6 +1,10 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { IUnitSettings, memoryBytes, settingsProblems } from "./ConfigRules";
+
+export { memoryBytes, settingsProblems };
+export type { IUnitSettings };
 
 // systemd user units for deployed projects: one per project, or one per blue-green slot,
 // named bmfk-<project>[-<slot>].service in ~/.config/systemd/user. Written by the deployer
@@ -12,22 +16,6 @@ import path from "path";
 // "$", control characters) is refused before a unit is written.
 
 export const UNIT_PREFIX = "bmfk-";
-
-export interface IUnitSettings {
-    // Extra node flags, one per entry: ["--max-old-space-size=512"].
-    node_args?: string[];
-    // Extra environment of the process.
-    env?: Record<string, string>;
-    // Memory limits: above memory_high the app is slowed down and pushed to free memory (MemoryHigh);
-    // at memory_max it is killed and systemd starts it again (MemoryMax). "512M", "2G".
-    memory_high?: string;
-    memory_max?: string;
-    // Seconds between SIGTERM and SIGKILL on stop/restart. Default 15.
-    stop_timeout?: number;
-    // Filesystem sandbox (read-only system and home, private /tmp; the deploy and data folders stay
-    // writable). Default true. Needs user namespaces; turn off only where the kernel forbids them.
-    sandbox?: boolean;
-}
 
 export interface IUnitSpec {
     id: number;
@@ -60,19 +48,6 @@ export interface IUnitInfo {
 
 const SAFE_PATH = /^\/[A-Za-z0-9._\/@+-]*$/;
 const UNIT_NAME = /^[a-z0-9][a-z0-9._-]{0,120}$/;
-const NODE_ARG = /^--[a-z0-9][a-z0-9-]*(=[A-Za-z0-9._:\/,+=@-]*)?$/;
-const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const ENV_VALUE = /^[^\x00-\x1f\x7f"\\%$]*$/;
-const MEMORY = /^[1-9][0-9]*[KMGT]?$/;
-// Set by the deployer itself; a project can't override them.
-const RESERVED_ENV = new Set(["BMFK_UNIT", "BMFK_RUNNER", "BMFK_CONTROL_SOCKET"]);
-
-// "512M" → bytes; null when not a size.
-export function memoryBytes(v: unknown): number | null {
-    if (typeof v !== "string" || !MEMORY.test(v)) return null;
-    const unit = v.slice(-1), mul = { K: 1024, M: 1024 ** 2, G: 1024 ** 3, T: 1024 ** 4 }[unit];
-    return mul ? Number(v.slice(0, -1)) * mul : Number(v);
-}
 
 export function unitName(name: string): string {
     return UNIT_PREFIX + name + ".service";
@@ -83,41 +58,6 @@ export function userUnitDir(): string {
         ? process.env.XDG_CONFIG_HOME
         : path.join(os.homedir(), ".config");
     return path.join(base, "systemd", "user");
-}
-
-// Problems with the "systemd" block of a project config, worded for the operator. Empty = fine.
-export function settingsProblems(s: unknown): string[] {
-    if (s === undefined || s === null) return [];
-    if (typeof s !== "object" || Array.isArray(s)) return ['"systemd" must be an object'];
-    const o = s as Record<string, unknown>, out: string[] = [];
-    const known = new Set(["node_args", "env", "memory_high", "memory_max", "stop_timeout", "sandbox"]);
-    for (const k of Object.keys(o)) if (!known.has(k)) out.push(`systemd.${k} is not a known setting`);
-    if (o.node_args !== undefined) {
-        if (!Array.isArray(o.node_args)) out.push("systemd.node_args must be a list of flags");
-        else for (const a of o.node_args)
-            if (typeof a !== "string" || (a !== "" && !NODE_ARG.test(a)))
-                out.push(`systemd.node_args: ${JSON.stringify(a)} is not allowed — one "--flag" or "--flag=value" per entry, no spaces or quotes`);
-    }
-    if (o.env !== undefined) {
-        if (typeof o.env !== "object" || o.env === null || Array.isArray(o.env)) out.push("systemd.env must be an object");
-        else for (const [k, v] of Object.entries(o.env)) {
-            if (!ENV_KEY.test(k)) out.push(`systemd.env: "${k}" is not a valid variable name`);
-            else if (RESERVED_ENV.has(k)) out.push(`systemd.env: ${k} is set by the deployer`);
-            if (typeof v !== "string" || !ENV_VALUE.test(v))
-                out.push(`systemd.env.${k}: must be text without quotes, backslashes, "%", "$" or control characters`);
-        }
-    }
-    for (const k of ["memory_high", "memory_max"] as const)
-        if (o[k] !== undefined && (typeof o[k] !== "string" || !MEMORY.test(o[k] as string)))
-            out.push(`systemd.${k}: ${JSON.stringify(o[k])} — a size such as "512M" or "2G"`);
-    const high = memoryBytes(o.memory_high), max = memoryBytes(o.memory_max);
-    if (high !== null && max !== null && high >= max)
-        out.push(`systemd.memory_high (${o.memory_high}) must be below memory_max (${o.memory_max})`);
-    if (o.stop_timeout !== undefined && (typeof o.stop_timeout !== "number" || !Number.isInteger(o.stop_timeout) || o.stop_timeout < 1 || o.stop_timeout > 600))
-        out.push("systemd.stop_timeout: whole seconds, 1–600");
-    if (o.sandbox !== undefined && typeof o.sandbox !== "boolean")
-        out.push("systemd.sandbox: true or false");
-    return out;
 }
 
 function specProblems(spec: IUnitSpec): string[] {
