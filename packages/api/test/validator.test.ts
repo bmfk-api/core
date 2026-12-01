@@ -106,3 +106,12 @@ test("keys found only on Object.prototype are not model fields: filterStructure 
     assert.deepEqual(Object.keys(body), ["name", "addr"]);
     assert.deepEqual(Object.keys(body.addr), ["city"]);
 });
+
+test("a boolean field takes \"true\" and \"false\" as strings, and refuses other strings without throwing", async () => {
+    for (const [v, want] of [["true", true], [" TRUE ", true], ["false", false], [1, true], [0, false]] as const) {
+        const body: any = { paused: v };
+        assert.equal(await Validator.validateStructure({ paused: true }, body), undefined, String(v));
+        assert.equal(body.paused, want);
+    }
+    assert.ok(await Validator.validateStructure({ paused: true }, { paused: "yes" }));
+});

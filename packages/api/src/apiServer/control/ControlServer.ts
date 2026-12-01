@@ -6,13 +6,14 @@ import net from "net";
 import path from "path";
 import { monitorEventLoopDelay, performance } from "perf_hooks";
 import v8 from "v8";
-import { CONTROL_OPS, CONTROL_PROTOCOL, CONTROL_SOCKET_ENV, ControlOp, IControlMetrics, IControlPing, LOG_LEVEL_NAMES, MAX_LINE, MAX_SOCKET_PATH, lineReader } from "./Control";
+import { CONTROL_OPS, CONTROL_PROTOCOL, CONTROL_SOCKET_ENV, ControlOp, IControlMetrics, IControlPing, IControlSso, LOG_LEVEL_NAMES, MAX_LINE, MAX_SOCKET_PATH, lineReader } from "./Control";
 import { runReadinessChecks } from "./ReadinessChecks";
 import { LOG_LEVEL, REQ_CURRENT_LOG_LEVEL, S_LOG_CHANGE_LEVEL, logInfo, logWarn } from "../LogService";
 import { getBlueGreenActiveState, getBlueGreenStateSync } from "../deployment/BlueGreenState";
 import { S_STAT_REGISTRATE_REQUEST } from "../MonitorService";
 import { AppData } from "../helper/AppDataPath";
 import { Alerts } from "../alerts/Alerts";
+import { MonitorAuth } from "../monitor/MonitorAuth";
 
 const LEVELS: Record<string, LOG_LEVEL> = {
     all: LOG_LEVEL.ALL, api: LOG_LEVEL.API, info: LOG_LEVEL.INFO, db: LOG_LEVEL.DB,
@@ -27,6 +28,8 @@ export interface IControlContext {
     version: string;
     inFlight: () => number;
     connections: () => Promise<number | null>;
+    // The monitor page's path, e.g. "/api/sm/html" (for sso).
+    monitorPath?: string;
 }
 
 // Requests per second over the last minute, in a ring.
@@ -190,6 +193,20 @@ export class ControlServer {
                 // The deployer's poll: events after `since` of the process it saw last (`boot`).
                 const since = Number.isInteger(args?.since) && args.since >= 0 ? args.since : 0;
                 return Alerts.feed(since, typeof args?.boot === "string" ? args.boot : undefined);
+            }
+            case "sso": {
+                // The deployer's hub opens this monitor for one of its operators, with the role it chose.
+                const login = typeof args?.login === "string" ? args.login : "";
+                if (!/^[A-Za-z0-9._@-]{1,64}$/.test(login)) throw new Error("login: 1-64 of A-Z a-z 0-9 . _ @ -");
+                if (!MonitorAuth.isRole(args?.role)) throw new Error("role must be admin, it or analytic");
+                if (!this.ctx.monitorPath) throw new Error("no monitor here");
+                const r: IControlSso = { ticket: MonitorAuth.issueSsoTicket(login, args.role), path: this.ctx.monitorPath, expiresInMs: MonitorAuth.SSO_TICKET_TTL_MS };
+                logInfo(`Monitor: the deployer issued a sign-in for "${login}" (${args.role})`);
+                return r;
+            }
+            case "sso-end": {
+                const login = typeof args?.login === "string" ? args.login : "";
+                return { ended: login ? MonitorAuth.endSsoSessions(login) : 0 };
             }
         }
     }

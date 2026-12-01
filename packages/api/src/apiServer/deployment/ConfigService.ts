@@ -9,6 +9,7 @@ import { logError, logWarn } from "../LogService";
 import DefaultErrors from "../structures/DefaultErrors";
 import { PasswordHash } from "../helper/PasswordHash";
 import { projectNameProblem } from "./ConfigRules";
+import { DeployLog } from "./DeployLog";
 
 //["--cron-restart", "10 0 * * *"]
 
@@ -133,6 +134,18 @@ const _TConfig={
     },
     $__nginx_optional:true,
 
+    // The monitor page the deployer's hub opens, e.g. "https://shop.example.com/api/sm/html".
+    // Absent: https://<nginx.domain> with the app's own monitor path.
+    monitor_url:"",
+    $__monitor_url_optional:true,
+    // Who may deploy, switch and restore this project: logins from the deployer's setup.json "users".
+    // Absent or empty: every deployer user.
+    users:[""],
+    $__users_optional:true,
+    // Addresses that may deploy, switch and restore this project (IPs and CIDR subnets), checked on top
+    // of setup.json allowed_ips. Absent or empty: setup.json alone decides.
+    allowed_ips:[""],
+    $__allowed_ips_optional:true,
     // Deploys wait for approval: the archive is held and each reviewer (defined in the deployer's
     // setup.json) gets a link by email. "any" — one accept is enough; "all" — everyone must accept.
     // One decline rejects the deploy. A new upload replaces the pending one and voids old links.
@@ -264,6 +277,7 @@ export class ConfigService extends BaseService{
                 if (hash !== this._lastConfigHash) {
                     this._lastConfigHash = hash;
                     this.configurations = temp;
+                    DeployLog.current?.trackProjects(temp as any);
                     S_CONFIG_UPDATED.invoke()
                     logWarn("Configurations updated")
                     const plain = Array.from(temp.values()).filter((c:any)=>c?.name && !PasswordHash.isHash(c.token)).map((c:any)=>c.name);

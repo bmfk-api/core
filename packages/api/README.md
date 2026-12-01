@@ -38,8 +38,9 @@ package has no other entry points.
 18. [Blue-green deployments](#blue-green-deployments)
 19. [Backups and restore](#backups-and-restore)
 20. [Deploy review](#deploy-review)
-21. [Options reference](#options-reference)
-22. [Security](#security)
+21. [Deployer hub](#deployer-hub)
+22. [Options reference](#options-reference)
+23. [Security](#security)
 
 ---
 
@@ -556,6 +557,38 @@ monitorAuthDir: "/var/lib/my-service",   // where 2FA enrollments are kept
 - **If you set `monitorAuthDir`, keep it outside the deploy folders.** Otherwise a deploy wipes the
   enrollments and everyone has to enroll again. By default they are in `~/.bmfk/<project>/`.
 
+**On a phone.** The monitor installs as an app (PWA): *Add to Home Screen* in Safari, *Install app* in
+Chrome; on a computer too. On a narrow screen, or with `?view=mobile`, it shows the essentials without
+logs: version, uptime and slot, open [health alerts](#health-alerts), requests and server errors per minute,
+latency p95, CPU, memory, event loop delay, database pools, and the last hour of each. `?view=full` opens
+the whole console. Only the page itself is cached for an offline start; API answers never are.
+
+**On a TV.** `<baseEndPoint>sm/html?view=tv` shows the alerts at all times and turns through *Now*,
+*Traffic* and *Resources* every 15 s. The TV is paired instead of signing in: it shows a code and a QR code;
+an admin scans the QR with a signed-in phone, or enters the code under *Settings → Devices*. The TV then
+holds a token of its own:
+
+- dashboard only (what the `analytic` role sees), for 30 days; revoked at once under *Settings → Devices*,
+  and invalid as soon as the admin who approved it loses the `admin` role;
+- kept on the server as a hash in `monitor-devices.json` (data folder); a code is valid for 10 minutes and
+  works once; `monitorAllowedIps` applies.
+
+**Face ID and Touch ID.** A passkey (Face ID, Touch ID, Windows Hello, a phone's screen lock) can replace the
+2FA code at sign-in; the login and password are still asked. Add one under *Settings → Face ID / passkeys*
+while signed in, with a fresh 2FA code (an open session alone can't add a second factor). The authenticator
+app keeps working. Passkeys need the monitor on https (or `localhost`) and the page's address to match the
+`Host` header (behind nginx: `proxy_set_header Host $host;`). The server keeps public keys only, in
+`monitor-passkeys.json`; remove a lost device's passkey there or in Settings.
+
+**Other services.** *Settings → Hosts* (and *Other services* on the sign-in screen) keeps a list of other
+services' monitors in this browser. Opening one goes to that service's own monitor page, with its own users
+and 2FA.
+
+**From the deployer's hub.** Operators of the [deployer hub](#deployer-hub) open the monitor without signing in
+again: a one-time ticket from the app's control socket gives a session `deployer:<login>` with the role the
+deployer's `operators` set, for at most 1 hour, even when the app has no monitor users. Such a session can't
+add passkeys, pair a TV or restart the process.
+
 ---
 
 ## Health alerts
@@ -672,10 +705,11 @@ The library protects four things, each in its own way:
 | What | Who uses it | How they sign in |
 |---|---|---|
 | Your API endpoints | your users and clients | your [interceptor](#interceptors-authentication) |
-| Monitor (`sm/*`) | your operations team | password + mandatory TOTP 2FA, then a session token |
+| Monitor (`sm/*`) | your operations team | password + mandatory TOTP 2FA (or a passkey in its place), then a session token; a paired TV gets a dashboard-only token |
 | Documentation (`doc/*`) | developers and partners | login and password (a static token) |
 | Deployer (`pckg/*`) | CI and developers | deployer user + project token |
 | Deploy review (`review/*`) | reviewers | personal emailed link + login, password and TOTP 2FA |
+| Deployer hub (`hub/*`) | operators | login, password and TOTP 2FA (the reviewers' enrollment) or a passkey |
 
 The library doesn't manage the users of your application. That's the job of your interceptor and
 database. The rest of this section is about the built-in consoles.
@@ -948,7 +982,10 @@ single hash use `npx bmfk hash-password --deployer`. When sign-in fails, the dep
   "require_signature": false,                     // omit it (default): signed requests only
   "allowed_ips": ["203.0.113.7", "10.8.0.0/24"],  // who may deploy; IPs and CIDR subnets, IPv4/IPv6
   "watchdog": true,                               // crash, readiness and health alerts of the projects
-  "review_url": "https://deployer.example.com/api/review/html"   // optional, for deploy review: https only
+  "review_url": "https://deployer.example.com/api/review/html",  // optional, for deploy review: https only
+  "operators": [                                  // optional: the deployer hub
+    { "login": "igor", "password": "scrypt$16384$8$1$…", "projects": { "*": "admin" } }
+  ]
 }
 ```
 
@@ -993,15 +1030,30 @@ on the site, [bmfk.net/configure](https://bmfk.net/configure), makes the same fi
   "backup": true,     // copy the current version aside before each deploy (see Backups)
   "migrate": false,   // run `npm run migrate` before the process starts
   "omitDev": false,   // true: install without devDependencies (npm ci --omit=dev)
-  "config": { "DB_HOST": "…" }   // substituted into the shipped config placeholders _{{DB_HOST}}_
+  "config": { "DB_HOST": "…" },  // substituted into the shipped config placeholders _{{DB_HOST}}_
+  "users": ["ci"],                // optional: only these deployer users may deploy, switch and restore it
+  "allowed_ips": ["10.8.0.0/24"]  // optional: only from these addresses, on top of setup.json allowed_ips
 }
 ```
+
+Requests for the project from other users or addresses get `403`, with the reason in the log. Unknown logins
+and address lists that don't parse are reported at start; a broken address list refuses everything.
 
 The `name` becomes the deployed `package.json` name, the data folder `~/.bmfk/<name>` and part of the
 state, backup, unit and secrets file names. So it is restricted: lowercase letters, digits, `.`, `_` and `-`,
 starting with a letter or digit, up to 100 characters — for example `api.gateway.example.com`. A
 project config with any other name is ignored, with an error in the deployer's log;
 `bmfk migrate-configs` lists such configs too.
+
+#### Deploy journal
+
+Every deploy, upload for review, review decision, switch, rollback and restore is written down — who, from
+which address, when, the outcome or the error, the slot, the deployed version, the archive's SHA-256 and the
+duration — and every project config change: added, removed, and the names of the changed settings and config
+keys (never values). One JSON line per event in `<projects_path>/.audit/deploys-YYYY-MM.jsonl` (mode `600`),
+append-only; months older than the last three are gzipped and kept. Read it with `bmfk history` (`--all`,
+`-n 100`), on the **Deploys** page of the deployer's monitor (roles `it`, `admin`) or in the
+[hub](#deployer-hub). Ship `.audit/` to a central log store as well (PCI DSS 10.3.3).
 
 #### Keeping secrets out of the deployed code
 
@@ -1103,6 +1155,7 @@ entry file is still `bin/`. `./bin` itself is not changed.
 | `bmfk deploy [config]` | build and upload the project |
 | `bmfk activate [config] [blue\|green]` | switch traffic to a slot (blue-green) |
 | `bmfk status [config]` | active and last deployed slot, recent history |
+| `bmfk history [config] [--all] [-n N]` | the deploy journal: who deployed, switched, restored what and when |
 | `bmfk backups [config]` | list backups |
 | `bmfk restore [config] [backup] [--yes]` | restore a backup |
 | `bmfk hash-password [--deployer]` | hash a password for the monitor or `setup.json` |
@@ -1110,7 +1163,7 @@ entry file is still `bin/`. `./bin` itself is not changed.
 | `bmfk project-config` | build a project config for the deployer step by step (plus a `deploy.json` skeleton) |
 | `bmfk access-config [file]` | create or edit `access.json`: monitor and documentation users, roles, passwords, allowed addresses |
 | `bmfk migrate-configs [folder] [--yes]` | hash the secrets of old `setup.json`, project configs and `access.json` files in place |
-| `bmfk setup-config [file\|folder]` | edit the deployer's `setup.json`: add, rename or remove users, change passwords, reviewers, allowed IPs |
+| `bmfk setup-config [file\|folder]` | edit the deployer's `setup.json`: add, rename or remove users, change passwords, reviewers, hub operators, allowed IPs |
 | `bmfk deploy-key [deploy.json]` | generate a signing key: private key into `deploy.json`, public key for `setup.json` |
 
 To pass a config path through npm, use `--`: `npm run deploy -- deploy/prod.json`.
@@ -1490,10 +1543,46 @@ All review data lives in `<projects_path>/.review/`, with permissions `600`:
 | `<project>.history.jsonl` | every upload, decision and result, with IP addresses and the archive SHA-256 |
 | `<project>.pending.*` | the archive waiting for review and its state |
 | `<project>.last.tgz` | the raw archive of the last successful deploy, the "before" of the next diff |
-| `reviewers-2fa.json` | reviewers' 2FA enrollments |
+| `reviewers-2fa.json` | reviewers' 2FA enrollments, shared with hub operators of the same login |
 
 To reset a reviewer's 2FA, delete their entry from `reviewers-2fa.json`. It is read at every sign-in,
 so no restart is needed.
+
+---
+
+## Deployer hub
+
+A page on the deployer, `<baseEndPoint>hub/html` (behind `hub_allowed_ips` from `setup.json` when set — e.g.
+the VPN — else `allowed_ips`): every project it runs, with
+status (OK, warning, critical, down), each process or blue-green slot — version, uptime, requests and 5xx per
+minute, event loop p99, heap, memory — and open health alerts, refreshed every 15 s, trouble first. The
+figures come over the apps' control sockets; no network connection to the apps.
+
+Who may use it is a list of its own in `setup.json`:
+
+```jsonc
+"operators": [
+  { "login": "igor", "password": "scrypt$16384$8$1$…", "projects": { "*": "admin" } },
+  { "login": "ann",  "password": "scrypt$16384$8$1$…", "projects": { "shop": "it", "blog": "analytic" } }
+]
+```
+
+- **`projects`**: project name, or `"*"` for every project → the role in that project's monitor (`admin`,
+  `it`, `analytic`). Projects not listed are not shown.
+- **Sign-in:** login, password (a hash) and a TOTP code, enrolled at the first sign-in. The 2FA file is the
+  reviewers' (`.review/reviewers-2fa.json`): a reviewer with the same login uses the same code. Lockout after 10
+  failures; sessions end after 15 min idle or 8 h; an operator removed from `setup.json` is signed out at once.
+- **Face ID / Touch ID:** add a passkey in the hub with a fresh code; then login + password + passkey instead of
+  the code. Needs https (or localhost). Kept in `<projects_path>/.hub/passkeys.json`.
+- **Open monitor:** the deployer asks the app over its control socket for a one-time ticket (60 s) and opens
+  `<monitor>#sso=<ticket>`. The fragment never reaches a server log; the monitor takes it out of the address
+  bar and opens a session `deployer:<login>` with the operator's role, for at most 1 hour. Signing out of the
+  hub ends these sessions.
+- **Where the monitor is:** `monitor_url` in the project config (https only), else `https://<nginx.domain>`
+  with the app's monitor path.
+
+`bmfk setup-config` adds, changes and removes operators. **History** (in the header, or on a project's card)
+shows the [deploy journal](#deploy-journal) of the operator's projects.
 
 ---
 
@@ -1509,6 +1598,8 @@ What has to survive restarts and deploys lives in one folder per project, outsid
   blocked-ips.json
   access.json         monitor and documentation users (option `access: ""`, the default)
   monitor-2fa.json    monitor 2FA enrollments
+  monitor-passkeys.json  monitor passkeys (public keys)
+  monitor-devices.json   paired displays (token hashes)
   uploads/            uploaded files while their request runs
   secrets[-<slot>].json  config values the deployer keeps out of the code (`"secrets": {}`)
   control[-<slot>].sock  the deployer's control channel to the app

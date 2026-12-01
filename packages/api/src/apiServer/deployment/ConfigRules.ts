@@ -146,6 +146,9 @@ export interface IProjectAnswers {
     secrets?: boolean;                      // keep config values in a secrets file outside the code
     bluegreen?: { bluePort: string, greenPort: string, onSwitch: string[] };
     nginx?: { configDir: string, domain?: string };
+    monitorUrl?: string;                    // the monitor page the deployer's hub opens
+    users?: string[];                       // deployer users who may deploy it; empty = every user
+    allowedIps?: string[];                  // addresses that may deploy it, on top of setup.json allowed_ips
     review?: { reviewers: string[], mode: "any" | "all", ttlHours: number };
     host: string;                           // deployer upload URL, …/pckg/add
     login: string;                          // deployer user in setup.json
@@ -182,6 +185,9 @@ export function buildProject(a: IProjectAnswers, s: { token: string, tokenHash: 
             ...(a.bluegreen.onSwitch.length ? { on_switch: a.bluegreen.onSwitch } : {}),
         } } : {}),
         ...(a.nginx ? { nginx: { config_dir: a.nginx.configDir, ...(a.nginx.domain ? { domain: a.nginx.domain } : {}) } } : {}),
+        ...(service && a.monitorUrl ? { monitor_url: a.monitorUrl } : {}),
+        ...(a.users?.length ? { users: a.users } : {}),
+        ...(a.allowedIps?.length ? { allowed_ips: a.allowedIps } : {}),
         ...(service && a.secrets && a.configKeys?.length ? { secrets: {} } : {}),
         ...(a.review ? { review: a.review } : {}),
     };
@@ -226,6 +232,32 @@ export function addDeployerUser(doc: TDoc, u: { login: string, publicKey: string
 export function addReviewer(doc: TDoc, r: { login: string, passwordHash: string, email: string }) {
     const problem = deployerLoginProblem(r.login) ?? (/^[^\s@]+@[^\s@]+$/.test(r.email) ? null : "a valid email is needed for the review links");
     return problem ? { error: problem } : withEntry(doc, "reviewers", { login: r.login, password: r.passwordHash, email: r.email });
+}
+
+/** "shop:admin, *:analytic" → { shop: "admin", "*": "analytic" }, or what is wrong. */
+export function operatorProjects(text: string): { projects?: Record<string, TMonitorRoleName>, error?: string } {
+    const projects: Record<string, TMonitorRoleName> = {};
+    for (const item of listOf(text)) {
+        const [name, role] = item.split(":");
+        if (name !== "*" && projectNameProblem(name)) return { error: `"${name}" is not a project name` };
+        if (!role || !(role in MONITOR_ROLES)) return { error: `"${item}": project:role, the role admin, it or analytic` };
+        projects[name] = role as TMonitorRoleName;
+    }
+    return Object.keys(projects).length ? { projects } : { error: "at least one project:role (or *:role for every project)" };
+}
+
+/** An operator of the deployer's hub. The same login as a reviewer shares the reviewer's 2FA. */
+export function addOperator(doc: TDoc, o: { login: string, passwordHash: string, projects: Record<string, TMonitorRoleName> }) {
+    const problem = deployerLoginProblem(o.login);
+    return problem ? { error: problem } : withEntry(doc, "operators", { login: o.login, password: o.passwordHash, projects: o.projects });
+}
+
+/** The monitor address the hub opens: https (http only on this machine). */
+export function monitorUrlProblem(url: string): string | null {
+    let u: URL;
+    try { u = new URL(url); } catch { return "not a URL"; }
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+    return u.protocol === "https:" || (u.protocol === "http:" && local) ? null : "must be https";
 }
 
 export function addMonitorUser(doc: TDoc, u: { login: string, passwordHash: string, role: TMonitorRoleName }) {

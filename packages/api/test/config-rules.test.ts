@@ -7,8 +7,9 @@ import path from "path";
 import { execFileSync } from "child_process";
 import {
     buildProject, scryptHash, TScrypt, addDeployerUser, addReviewer, addMonitorUser, addDocumentationUser,
-    parseDoc, shellWrite, MIN_PASSWORD_LENGTH, projectNameProblem, settingsProblems,
+    parseDoc, shellWrite, MIN_PASSWORD_LENGTH, projectNameProblem, settingsProblems, addOperator, operatorProjects, monitorUrlProblem,
 } from "../src/apiServer/deployment/ConfigRules";
+import { operatorProblems } from "../src/apiServer/hub/HubAuth";
 import { runnerKind } from "../src/apiServer/deployment/ProcessRunner";
 import { PasswordHash } from "../src/apiServer/helper/PasswordHash";
 import { Validator } from "../src/apiServer/helper/Validator";
@@ -47,7 +48,8 @@ test("a built project config passes the deployer's schema; its deploy.json passe
         { ...base, kind: "service" as const, omitDev: true, migrate: true, configKeys: ["DB_PASS", "API_KEY"], secrets: true, email: ["ops@example.com"],
           liveness: "http://127.0.0.1:8055/api/liveness", pm2Attributes: ["--max-memory-restart", "300M"],
           bluegreen: { bluePort: "8055", greenPort: "8056", onSwitch: ["/usr/sbin/nginx", "-s", "reload"] },
-          nginx: { configDir: "/etc/nginx/node-projects", domain: "shop.example.com" }, review: { reviewers: ["lead"], mode: "all" as const, ttlHours: 24 } },
+          nginx: { configDir: "/etc/nginx/node-projects", domain: "shop.example.com" }, review: { reviewers: ["lead"], mode: "all" as const, ttlHours: 24 },
+          monitorUrl: "https://shop.example.com/api/sm/html", users: ["ci"], allowedIps: ["10.8.0.0/24"] },
         { ...base, kind: "service" as const, runner: "systemd" as const },
         { ...base, kind: "service" as const, runner: "systemd" as const, configKeys: ["DB_PASS"], secrets: true,
           systemd: { node_args: ["--max-old-space-size=512"], env: { TZ: "UTC" }, memory_high: "400M", memory_max: "512M", stop_timeout: 20, sandbox: false },
@@ -76,6 +78,16 @@ test("setup.json with users and reviewers passes the deployer's schema", async (
     assert.match(String(addDeployerUser(doc, { login: "ci", publicKey: "x" }).error), /already/);
     assert.match(String(addReviewer(doc, { login: "cto", passwordHash: "x", email: "nope" }).error), /email/);
     assert.equal(await Validator.validateStructure(SETUP_MODEL, structuredClone(doc)), undefined);
+    // Hub operators: the reviewer's login (and hash) may be reused.
+    const projects = operatorProjects("shop:admin, *:analytic");
+    assert.deepEqual(projects.projects, { shop: "admin", "*": "analytic" });
+    assert.match(String(operatorProjects("shop:root").error), /role/);
+    assert.match(String(operatorProjects("").error), /at least one/);
+    doc = addOperator(doc, { login: "lead", passwordHash: doc.reviewers[0].password, projects: projects.projects! }).doc;
+    assert.equal(await Validator.validateStructure(SETUP_MODEL, structuredClone(doc)), undefined);
+    assert.deepEqual(operatorProblems(doc.operators), []);
+    assert.equal(monitorUrlProblem("https://shop.example.com/api/sm/html"), null);
+    assert.ok(monitorUrlProblem("http://shop.example.com/api/sm/html"));
     // An existing file keeps what it had.
     const existing = parseDoc(JSON.stringify({ users: [{ login: "old", publicKey: "k" }], allowed_ips: ["10.0.0.0/8"] })).doc!;
     const next = addDeployerUser(existing, { login: "ci", publicKey: "k2" }).doc!;

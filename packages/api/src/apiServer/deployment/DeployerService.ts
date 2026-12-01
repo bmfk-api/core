@@ -25,6 +25,8 @@ import { BLUEGREEN_FILE } from "./BlueGreenState";
 import { BackupManager, MAX_BACKUPS } from "./BackupManager";
 import { PasswordHash } from "../helper/PasswordHash";
 import { IPendingReview, ReviewStore } from "./ReviewStore";
+import { operatorProblems } from "../hub/HubAuth";
+import { DeployLog, IDeployEvent } from "./DeployLog";
 import { SecretsInjector } from "./SecretsInjector";
 import { IProcessRunner, Pm2Runner, runnerKind } from "./ProcessRunner";
 import { SystemdRunner } from "./SystemdRunner";
@@ -95,6 +97,22 @@ const _TSetup={
     review_url:"",
     $__review_url_optional:true,
 
+    // Operators of the hub (<baseEndPoint>hub/html): every project's status and its monitor in one
+    // click. The password is a hash from `npx bmfk hash-password`; 2FA (shared with a reviewer of the
+    // same login) is enrolled at the first sign-in, Face ID / Touch ID can then replace the code.
+    // projects: project name (or "*" for every project) → monitor role: "admin", "it" or "analytic".
+    operators:[{
+        login:"",
+        password:"",
+        projects:{},
+    }] as const,
+    $__operators_optional:true,
+
+    // Addresses the hub is served to and used from (IPs and CIDR subnets), e.g. the office and the VPN.
+    // Set: the hub answers only these, whatever allowed_ips says. Absent or empty: allowed_ips decides.
+    hub_allowed_ips:[""],
+    $__hub_allowed_ips_optional:true,
+
     // Default directory for project secrets files (projects opt in with "secrets" in their config).
     secrets_dir:"",
     $__secrets_dir_optional:true
@@ -122,6 +140,8 @@ export const REQ_DEPLOYMENT_BACKUPS=new Req<{auth?:string,authLogin?:string,ip?:
 // The public key of a deployer user (for signed requests), or null.
 export const REQ_DEPLOYER_PUBLIC_KEY=new Req<string,string|null>(undefined,"REQ_DEPLOYER_PUBLIC_KEY")
 export const REQ_DEPLOYMENT_RESTORE=new Req<{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name:string,token:string,backup:string},any>(undefined,"REQ_DEPLOYER_RESTORE")
+// The deploy journal (DeployLog): deployer user auth, like status.
+export const REQ_DEPLOYMENT_HISTORY=new Req<{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name?:string,before?:number,limit?:number},any>(undefined,"REQ_DEPLOYER_HISTORY")
 
 export class DeployerService extends BaseService{
     // State files are parsed on every pckg/slot query — keep history bounded so they don't grow forever.
@@ -143,6 +163,7 @@ export class DeployerService extends BaseService{
     }
     busy=new Map<string,boolean>();
     reviews!:ReviewStore;
+    deployLog!:DeployLog;
     // What starts deployed projects, by the project's "runner". Replaced in tests.
     runners: { pm2: IProcessRunner, systemd: IProcessRunner } = { pm2: new Pm2Runner(), systemd: new SystemdRunner() };
 
@@ -173,6 +194,9 @@ export class DeployerService extends BaseService{
 
     async init():Promise<void>{
         this.reviews = new ReviewStore(this.options.projects_path);
+        this.deployLog = new DeployLog(path.join(this.options.projects_path, ".audit"));
+        DeployLog.current = this.deployLog;
+        this.deployLog.compact();
         const sweep = () => { for (const p of this.reviews.sweep()) logWarn(`Review of "${p}" expired — the uploaded archive was removed`); };
         sweep();
         setInterval(sweep, 10 * 60 * 1000).unref();
@@ -212,6 +236,7 @@ export class DeployerService extends BaseService{
         REQ_DEPLOYMENT_SLOT.listener=async data=>this.slotState(data);
         REQ_DEPLOYMENT_BACKUPS.listener=async data=>this.listBackups(data);
         REQ_DEPLOYMENT_RESTORE.listener=async data=>this.restoreBackup(data);
+        REQ_DEPLOYMENT_HISTORY.listener=async data=>this.history(data);
         REQ_DEPLOYER_PUBLIC_KEY.listener=async login=>(this.setup?.users ?? []).find(u => u.login === login)?.publicKey || null;
 
         // Review settings span setup.json and the project configs: re-check whenever either changes.
@@ -226,7 +251,17 @@ export class DeployerService extends BaseService{
             const plain = (this.setup?.reviewers ?? []).filter(r => r?.login && !PasswordHash.isHash(r.password)).map(r => r.login);
             if(plain.length)
                 logError(`Deployer: reviewer password stored as plain text for ${plain.map(l=>'"'+l+'"').join(", ")} — these reviewers can't sign in; store a hash: npx bmfk hash-password`);
+            for(const problem of operatorProblems(this.setup?.operators as any))
+                logError(`Deployer: hub operators — ${problem}`);
             const configurations = await REQ_DEPLOYMENT_CONFIG.request();
+            const known = new Set((this.setup?.users ?? []).map(u => u?.login));
+            for(const c of configurations.values()){
+                const unknown = ((c as any).users ?? []).filter((u: string) => u && !known.has(u));
+                if(unknown.length) logError(`Deployer: "${c.name}" lists users not in setup.json: ${unknown.join(", ")} — they can't deploy it`);
+                const ips = ((c as any).allowed_ips ?? []).filter(Boolean);
+                const built = ips.length ? IpAllowList.build(ips) : null;
+                if(built?.error) logError(`Deployer: allowed_ips of "${c.name}" is not valid (${built.error}) — every deploy, switch and restore of it is refused until it is fixed`);
+            }
             for(const c of configurations.values()){
                 if(!c?.review) continue;
                 const problem = this._reviewSetup(c).error;
@@ -271,6 +306,11 @@ export class DeployerService extends BaseService{
         const ips = DeployerService.buildAllowList(parsed.allowed_ips);
         if (ips.error) {
             logError("Setup validation failed: allowed_ips — " + ips.error);
+            return null;
+        }
+        const hubIps = DeployerService.buildAllowList(parsed.hub_allowed_ips);
+        if (hubIps.error) {
+            logError("Setup validation failed: hub_allowed_ips — " + hubIps.error);
             return null;
         }
         return parsed as TDeployerSetup;
@@ -339,6 +379,8 @@ export class DeployerService extends BaseService{
             logError("Deploy rejected: wrong token and/or name")
             return {error:{code:12,message:"Wrong token and/or name.",httpStatus:400}}
         }
+        const deployRefused = this._refusedForProject(found, user.login, data.ip, "Deploy");
+        if(deployRefused) return deployRefused;
 
         if(this.busy.get(found.name))
             return {error:{code:13,message:"Deployment already in progress.",httpStatus:400}}
@@ -347,13 +389,54 @@ export class DeployerService extends BaseService{
         if(found.review)
             return await this._queueForReview(found, user, data.files.file as UploadedFile, data.ip);
 
-        return await this._deploy(found, user, configurations, data.name, { file: data.files.file as UploadedFile });
+        return await this._deploy(found, user, configurations, data.name, { file: data.files.file as UploadedFile }, data.ip);
+    }
+
+    // A deploy, written to the journal whatever its outcome.
+    private async _deploy(found:IConfig, user:IDeployerUser, configurations:Map<string,IConfig>, name:string,
+        source:{ file?: UploadedFile, archivePath?: string }, ip?:string|null){
+        const started = Date.now();
+        const archive = await DeployerService._archiveDigest(source);
+        const record = (result:"ok"|"failed", extra:Partial<IDeployEvent>) => this.deployLog?.add({
+            project: found.name, action: "deploy", result, user: user.login, ip: ip ?? null,
+            sha256: archive?.sha256 ?? null, size: archive?.size ?? null, durationMs: Date.now() - started, ...extra,
+        });
+        const failure = (e:any) => LogService.sanitize(String(e?.message ?? e) + (e?.details ? ` (${typeof e.details === "string" ? e.details : JSON.stringify(e.details)})` : "")).slice(0, 500);
+        try{
+            const res:any = await this._deployRun(found, user, configurations, name, source);
+            if(res?.error) record("failed", { detail: failure(res.error) });
+            else{
+                const slot = res?.data?.slot ?? null;
+                const dir = slot ? path.join(path.resolve(found.destination), slot) : path.resolve(found.destination);
+                let version: string | null = null;
+                try{ version = String(JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")).version ?? "") || null; }catch{ /* a site, or no package.json */ }
+                record("ok", { slot, live: res?.data?.activeThisDeploy ?? true, version });
+            }
+            return res;
+        }catch(e:any){
+            record("failed", { detail: failure(e) });
+            throw e;
+        }
+    }
+
+    private static async _archiveDigest(source:{ file?: UploadedFile, archivePath?: string }): Promise<{ sha256: string, size: number } | null> {
+        try{
+            const file = source.archivePath ?? (source.file as any)?.tempFilePath;
+            if(file){
+                const h = crypto.createHash("sha256");
+                let size = 0;
+                for await (const chunk of fs.createReadStream(file)) { h.update(chunk as Buffer); size += (chunk as Buffer).length; }
+                return { sha256: h.digest("hex"), size };
+            }
+            const data = (source.file as any)?.data as Buffer | undefined;
+            return data?.length ? { sha256: crypto.createHash("sha256").update(data).digest("hex"), size: data.length } : null;
+        }catch{ return null; }
     }
 
     // Runs a deploy end to end: backup, copy, unpack, config, migrate, pm2, nginx, state. The
     // archive comes either straight from the upload or from a file (an approved pending review).
     // Callers have already verified the deployer user and the project token.
-    private async _deploy(found:IConfig, user:IDeployerUser, configurations:Map<string,IConfig>, name:string,
+    private async _deployRun(found:IConfig, user:IDeployerUser, configurations:Map<string,IConfig>, name:string,
         source:{ file?: UploadedFile, archivePath?: string }){
 
         if(this.busy.get(found.name))
@@ -807,6 +890,8 @@ export class DeployerService extends BaseService{
             logInfo(`Deploy of "${realName}" by ${user.login} is waiting for review (${pending.mode}: ${Object.keys(pending.reviewers).join(", ")})${replaced ? " — replaced the previous pending upload" : ""}`);
             // No link here: review links are personal and go to each reviewer by mail.
             this.telegram(realName, `waiting for review (${Object.keys(pending.reviewers).join(", ")})`, user.login);
+            this.deployLog?.add({ project: realName, action: "upload", result: "waiting", user: user.login, ip: ip ?? null,
+                sha256: pending.sha256, size: pending.size, detail: `review ${pending.mode}: ${Object.keys(pending.reviewers).join(", ")}` });
             return {data:{
                 ok: true,
                 project: realName,
@@ -846,6 +931,8 @@ export class DeployerService extends BaseService{
 
         mine.decision = decision; mine.at = Date.now(); mine.ip = ip;
         this.reviews.journal(project, decision, { reviewer, ip, sha256 });
+        this.deployLog?.add({ project, action: "review", result: decision === "accept" ? "accepted" : "declined", user: reviewer, ip,
+            sha256, detail: `upload by ${pending.uploadedBy}` });
         const emails = (await REQ_DEPLOYMENT_CONFIG.request()).get(project)?.email ?? [];
 
         if(decision === "decline"){
@@ -917,7 +1004,7 @@ export class DeployerService extends BaseService{
         const actor = { login: `${pending.uploadedBy} (approved by ${approvers.join(", ")})`, password: "" } as IDeployerUser;
         try{
             release();
-            const res:any = await this._deploy(found, actor, configurations, project, { archivePath: this.reviews.archivePath(project) });
+            const res:any = await this._deploy(found, actor, configurations, project, { archivePath: this.reviews.archivePath(project) }, null);
             if(res?.error){
                 finish("failed", { message: res.error.message + (res.error.details ? ` (${res.error.details})` : "") });
                 return;
@@ -971,6 +1058,8 @@ export class DeployerService extends BaseService{
             logError("Switch rejected: wrong token and/or name")
             return {error:{code:41,message:"Wrong token and/or name.",httpStatus:400}}
         }
+        const switchRefused = this._refusedForProject(found, user.login, data.ip, "Switch");
+        if(switchRefused) return switchRefused;
         if(!found.bluegreen || !found.bluegreen.blue_config || !found.bluegreen.green_config){
             return {error:{code:42,message:"Project has no blue-green configuration.",httpStatus:400}}
         }
@@ -1061,6 +1150,8 @@ export class DeployerService extends BaseService{
 
             const status = hookError ? "switch-hook-failed" : action === "rollback" ? `rolled-back-to-${target}` : `switched-to-${target}`;
             this.telegram(found.name, status, user.login);
+            this.deployLog?.add({ project: found.name, action, result: "ok", user: user.login, ip: data.ip ?? null, slot: target, live: true,
+                detail: hookError ? `live switched; the on_switch hook failed: ${LogService.sanitize(hookError).slice(0, 300)}` : `from ${previousActive}` });
             if(found.email && found.email.length > 0){
                 for(const email of found.email){
                     this.notifier?.notifyEmailStatus(email, status, found.name, user.login);
@@ -1113,6 +1204,16 @@ export class DeployerService extends BaseService{
         }
 
         return {data: results}
+    }
+
+    // The deploy journal, newest first: who deployed, switched, restored what and when.
+    async history(data:{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name?:string,before?:number,limit?:number}){
+        const auth = await this._checkUserAuth(data.auth, data.authLogin, data.ip, data.sig);
+        if (!auth.user) {
+            return {error:{code:50,message:auth.error ?? "Unauthorized.",httpStatus:auth.status ?? 401}}
+        }
+        const before = Number(data.before) > 0 ? Number(data.before) : undefined;
+        return {data: this.deployLog.list({ project: data.name || undefined, before, limit: Number(data.limit) || 50 })}
     }
 
     private static _isBlueGreen(found: IConfig): boolean {
@@ -1179,6 +1280,8 @@ export class DeployerService extends BaseService{
             logError("Restore rejected: wrong token and/or name")
             return {error:{code:41,message:"Wrong token and/or name.",httpStatus:400}}
         }
+        const restoreRefused = this._refusedForProject(found, user.login, data.ip, "Restore");
+        if(restoreRefused) return restoreRefused;
         if(this.busy.get(found.name))
             return {error:{code:43,message:"Deployment in progress, try again shortly.",httpStatus:409}}
 
@@ -1245,6 +1348,9 @@ export class DeployerService extends BaseService{
 
             logInfo(`Restored ${realName}${slot ? "/" + slot : ""} from ${data.backup} by ${user.login}`);
             this.telegram(found.name, pm2Error ? "error-restore-" + (runner?.kind ?? "pm2") : `restored from ${data.backup}`, user.login);
+            this.deployLog?.add({ project: realName, action: "restore", result: pm2Error ? "failed" : "ok", user: user.login, ip: data.ip ?? null,
+                slot: slot ?? null, live: !isBG || slot === state?.active, version: backup.meta.appVersion ?? null,
+                detail: `from ${data.backup}` + (pm2Error ? ` — files restored, the process didn't start: ${LogService.sanitize(String(pm2Error.details ?? pm2Error.message)).slice(0, 300)}` : "") });
             if(found.email && found.email.length > 0){
                 for(let email of found.email)
                     this.notifier?.notifyEmailStatus(email, pm2Error ? "error-restore-" + (runner?.kind ?? "pm2") : "restored", found.name, user.login)
@@ -1266,6 +1372,8 @@ export class DeployerService extends BaseService{
             }}
         }catch(e:any){
             logError("Restore failed: " + (e?.message ?? e));
+            this.deployLog?.add({ project: realName, action: "restore", result: "failed", user: user.login, ip: data.ip ?? null,
+                detail: `from ${data.backup}: ${LogService.sanitize(String(e?.message ?? e)).slice(0, 300)}` });
             return {error:{code:56,message:"Restore failed.",details:String(e?.message ?? e),httpStatus:500}}
         }finally{
             this.busy.set(realName, false);
@@ -1374,13 +1482,42 @@ export class DeployerService extends BaseService{
         return this._ipAllowed(ip);
     }
 
+    // The hub (hub/*): its own list when hub_allowed_ips is set, else allowed_ips.
+    isHubIpAllowed(ip: string | undefined): boolean {
+        const own = IpAllowList.build(this.setup?.hub_allowed_ips);
+        return own.list ? IpAllowList.allows(own.list, ip) : this._ipAllowed(ip);
+    }
+
     private _ipAllowed(ip: string | undefined): boolean {
         return IpAllowList.allows(IpAllowList.build(this.setup?.allowed_ips).list, ip);
+    }
+
+    // The project's own limits on who and from where ("users", "allowed_ips" in its config), or why
+    // this request is refused. A broken list refuses everything: it must not silently open the project.
+    static projectAccessProblem(found: IConfig, login: string, ip: string | undefined): string | null {
+        const users = ((found as any).users ?? []).filter((u: unknown) => typeof u === "string" && u);
+        if (users.length && !users.includes(login)) return `user "${login}" is not in the users of "${found.name}"`;
+        const ips = ((found as any).allowed_ips ?? []).filter((x: unknown) => typeof x === "string" && x);
+        if (ips.length) {
+            const built = IpAllowList.build(ips);
+            if (built.error) return `allowed_ips of "${found.name}" is not valid: ${built.error}`;
+            if (!ip || !IpAllowList.allows(built.list, ip)) return `${ip ?? "an unknown address"} is not in the allowed_ips of "${found.name}"`;
+        }
+        return null;
+    }
+
+    private _refusedForProject(found: IConfig, login: string, ip: string | undefined, what: string) {
+        const problem = DeployerService.projectAccessProblem(found, login, ip);
+        if (!problem) return null;
+        logWarn(`${what} of "${found.name}" refused: ${problem}`);
+        return {error:{code:71,message:"Not allowed for this project.",httpStatus:403}};
     }
 
     private _warnPlaintextUsers(){
         if (!DeployerService.buildAllowList(this.setup?.allowed_ips).list)
             logWarn("Deployer: allowed_ips is not set in setup.json — deploys are accepted from any address");
+        if ((this.setup?.operators ?? []).length && !DeployerService.buildAllowList(this.setup?.hub_allowed_ips).list && !DeployerService.buildAllowList(this.setup?.allowed_ips).list)
+            logWarn("Deployer: neither hub_allowed_ips nor allowed_ips is set in setup.json — the hub is served to any address");
         const users = this.setup?.users ?? [];
         const plain = users.filter(u => u?.login && !u.publicKey && u.password && !PasswordHash.isHash(u.password)).map(u => u.login);
         const keyless = users.filter(u => u?.login && !u.publicKey && !u.password).map(u => u.login);

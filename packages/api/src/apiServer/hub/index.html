@@ -1,0 +1,1448 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0b0d12">
+<meta name="color-scheme" content="dark">
+<title>{{title}}</title>
+<style>
+:root {
+  --bg: #0b0d12; --surface: #13161e; --surface-2: #191d27; --surface-3: #212633; --line: rgba(255,255,255,.06);
+  --text: #e9ebf1; --muted: #8a92a6; --faint: #5d6477;
+  --accent: #6366f1; --accent-hover: #7477f5; --accent-soft: rgba(99,102,241,.16);
+  --ok: #34d399; --ok-soft: rgba(52,211,153,.12); --warn: #fbbf24; --warn-soft: rgba(251,191,36,.12);
+  --bad: #f87171; --bad-soft: rgba(248,113,113,.12); --blue: #60a5fa; --green: #34d399;
+  --radius: 12px;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body { font: 14px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif; min-height: 100vh; }
+button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; padding: 0; }
+button:disabled { opacity: .5; cursor: default; }
+input, select { font: inherit; color: var(--text); background: var(--surface-2); border: 1px solid transparent; border-radius: 8px; padding: 8px 10px; width: 100%; outline: none; }
+input:focus, select:focus { border-color: rgba(255,255,255,.18); }
+button, input, select, a { outline: none; }
+/* Keyboard focus only, and quiet. */
+:focus-visible { outline: 1px solid rgba(255,255,255,.28); outline-offset: 1px; }
+input:focus-visible, select:focus-visible { outline: none; }
+select { width: auto; padding: 5px 28px 5px 10px; font-size: 12px; appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a92a6' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 9px center; }
+/* iOS zooms into fields with text under 16px. */
+@media (pointer: coarse) { input { font-size: 16px; } }
+svg.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.hidden { display: none !important; }
+.muted { color: var(--muted); }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 3px 8px; border-radius: 6px; font-weight: 600; font-size: 12px; line-height: 1.35; }
+.btn svg.i { width: 12px; height: 12px; }
+.btn-primary { background: var(--accent); color: #fff; }
+.btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+.btn-ghost { background: var(--surface-3); }
+.btn-ghost:hover:not(:disabled) { background: #2a3040; }
+.btn-block { width: 100%; padding: 6px 10px; }
+.msg { margin-top: 10px; padding: 8px 10px; border-radius: 8px; font-size: 13px; display: none; }
+.msg.show { display: block; }
+.msg.err { background: var(--bad-soft); color: var(--bad); }
+.msg.ok { background: var(--ok-soft); color: var(--ok); }
+
+/* ---- sign-in ---- */
+.auth { max-width: 360px; margin: 0 auto; padding: max(40px, env(safe-area-inset-top)) 16px 32px; }
+.brand { display: flex; align-items: center; gap: 10px; margin-bottom: 20px; }
+.logo { width: 34px; height: 34px; border-radius: 10px; background: var(--accent); display: grid; place-items: center; color: #fff; }
+.brand h1 { margin: 0; font-size: 19px; }
+.brand p { margin: 0; color: var(--muted); font-size: 12px; }
+.panel { background: var(--surface); border-radius: var(--radius); padding: 16px; }
+label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+label:first-child { margin-top: 0; }
+.hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+.or { display: flex; align-items: center; gap: 10px; color: var(--faint); font-size: 11px; margin: 12px 0 10px; }
+.or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.qr { width: 200px; height: 200px; background: #fff; padding: 8px; border-radius: 12px; margin: 14px auto; }
+.qr svg { width: 100%; height: 100%; display: block; }
+.secret { font-family: ui-monospace, Menlo, monospace; letter-spacing: .06em; word-break: break-all; text-align: center; color: var(--muted); font-size: 13px; }
+
+/* ---- app shell ---- */
+.top { position: sticky; top: 0; z-index: 10; background: rgba(11,13,18,.82); backdrop-filter: saturate(160%) blur(16px); -webkit-backdrop-filter: saturate(160%) blur(16px);
+  padding: max(10px, env(safe-area-inset-top)) 14px 10px; }
+.top-in { max-width: 1240px; margin: 0 auto; }
+.top-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.top h1 { margin: 0; font-size: 20px; letter-spacing: -.01em; }
+.status { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); margin-top: 1px; min-height: 16px; white-space: nowrap; flex-wrap: wrap; }
+.dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: none; }
+.dot.off { background: var(--bad); }
+.offline { display: inline-flex; align-items: center; gap: 5px; padding: 1px 3px 1px 7px; border-radius: 999px; background: var(--bad-soft); color: var(--bad); font-size: 11px; }
+.offline button { padding: 0 6px; border-radius: 999px; background: rgba(248,113,113,.2); font-weight: 600; }
+.user { display: flex; align-items: center; gap: 6px; padding: 3px 8px 3px 3px; border-radius: 999px; background: var(--surface); }
+.user:hover { background: var(--surface-2); }
+.avatar { position: relative; width: 26px; height: 26px; border-radius: 50%; background: var(--surface-3); display: grid; place-items: center; font-size: 10px; font-weight: 700; flex: none; }
+.avatar.big { width: 38px; height: 38px; font-size: 13px; }
+.avatar::after { content: ""; position: absolute; right: -1px; bottom: -1px; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); border: 2px solid var(--bg); }
+.user-name { font-size: 13px; font-weight: 600; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tabs { display: flex; gap: 2px; padding: 2px; margin-top: 8px; background: var(--surface); border-radius: 8px; }
+.tab { flex: 1; display: flex; align-items: center; justify-content: center; gap: 4px; padding: 4px; border-radius: 6px; color: var(--muted); font-weight: 600; font-size: 12px; }
+.tab svg.i { width: 12px; height: 12px; }
+.tab[aria-selected="true"] { background: var(--accent); color: #fff; }
+
+.content { max-width: 1240px; margin: 0 auto; padding: 4px 14px calc(32px + env(safe-area-inset-bottom)); }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0 8px; }
+.section-head h2 { margin: 0; font-size: 16px; }
+.summary { font-size: 12px; color: var(--muted); }
+.summary b { font-weight: 600; }
+.wide-split { display: block; }
+
+/* ---- projects ---- */
+.list { display: flex; flex-direction: column; gap: 6px; }
+.card { background: var(--surface); border-radius: var(--radius); overflow: hidden; }
+.card-head { width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 11px; text-align: left; }
+.card-head:hover { background: rgba(255,255,255,.015); }
+.ico { width: 30px; height: 30px; border-radius: 8px; background: var(--surface-3); display: grid; place-items: center; color: var(--muted); flex: none; }
+.ico svg.i { width: 15px; height: 15px; }
+.ico.h-critical, .ico.h-down { color: var(--bad); } .ico.h-warning { color: var(--warn); } .ico.h-ok { color: var(--ok); }
+.p-text { flex: 1; min-width: 0; }
+.p-name { font-weight: 700; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-desc { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-ver { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.b-ok { background: var(--ok-soft); color: var(--ok); }
+.b-warning { background: var(--warn-soft); color: var(--warn); }
+.b-critical, .b-down { background: var(--bad-soft); color: var(--bad); }
+.b-unknown { background: var(--surface-3); color: var(--muted); }
+.chev { color: var(--faint); transition: transform .2s; }
+.card.open .chev { transform: rotate(90deg); }
+.card-body { padding: 0 11px 11px; display: none; }
+.card.open .card-body { display: block; }
+.inst { background: var(--surface-2); border-radius: 9px; padding: 7px 10px; }
+.inst + .inst { margin-top: 5px; }
+.inst-head { display: flex; align-items: center; gap: 6px; font-size: 13px; flex-wrap: wrap; }
+.slot-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
+.slot-blue { background: var(--blue); } .slot-green { background: var(--green); } .slot-single { background: var(--accent); }
+.inst-name { font-weight: 600; }
+.live { font-size: 10px; font-weight: 700; color: var(--ok); background: var(--ok-soft); padding: 0 6px; border-radius: 999px; }
+.inst-meta { color: var(--muted); font-size: 12px; }
+.inst-down { color: var(--bad); font-size: 12px; }
+.metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px 8px; margin-top: 5px; }
+.metric span { display: block; font-size: 10px; color: var(--faint); text-transform: lowercase; }
+.metric b { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.metric b.bad { color: var(--bad); }
+.alerts { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+.alert { display: flex; align-items: flex-start; gap: 6px; font-size: 12px; padding: 5px 8px; border-radius: 7px; }
+.alert svg.i { width: 13px; height: 13px; margin-top: 1px; }
+.a-warning { background: var(--warn-soft); color: var(--warn); }
+.a-critical { background: var(--bad-soft); color: var(--bad); }
+.note { color: var(--muted); font-size: 12px; padding: 2px; }
+.actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.actions .role { margin-left: auto; color: var(--faint); font-size: 11px; }
+.empty { text-align: center; color: var(--muted); padding: 32px 16px; font-size: 13px; }
+.skeleton { height: 50px; border-radius: var(--radius); background: linear-gradient(90deg, var(--surface) 0%, var(--surface-2) 50%, var(--surface) 100%); background-size: 200% 100%; animation: sk 1.2s infinite; }
+@keyframes sk { to { background-position: -200% 0; } }
+
+/* ---- history ---- */
+.timeline { list-style: none; margin: 0; padding: 12px 12px 0; background: var(--surface); border-radius: var(--radius); }
+.timeline:empty { display: none; }
+.ev { position: relative; padding: 0 0 12px 20px; }
+.ev::before { content: ""; position: absolute; left: 3px; top: 12px; bottom: 0; width: 1px; background: var(--line); }
+.ev:last-child::before { display: none; }
+.ev-dot { position: absolute; left: 0; top: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.d-ok, .d-accepted { background: var(--ok); } .d-failed, .d-declined { background: var(--bad); } .d-waiting { background: var(--warn); }
+.ev-when { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ev-line { font-size: 13px; margin-top: 1px; overflow-wrap: anywhere; }
+.ev-line b { font-weight: 700; }
+.r-ok, .r-accepted { color: var(--ok); font-weight: 700; } .r-failed, .r-declined { color: var(--bad); font-weight: 700; } .r-waiting { color: var(--warn); font-weight: 700; }
+.ev-detail { font-size: 12px; color: var(--muted); margin-top: 1px; overflow-wrap: anywhere; }
+.more { display: flex; justify-content: center; margin-top: 4px; }
+
+/* ---- bottom sheet ---- */
+.scrim { position: fixed; inset: 0; z-index: 40; background: rgba(0,0,0,.5); opacity: 0; transition: opacity .2s; }
+.scrim.show { opacity: 1; }
+.sheet { position: fixed; z-index: 41; left: 0; right: 0; bottom: 0; margin: 0 auto; max-width: 520px; max-height: 88vh; overflow: auto;
+  background: var(--surface); border-radius: 16px 16px 0 0; padding: 6px 14px calc(14px + env(safe-area-inset-bottom));
+  transform: translateY(105%); transition: transform .25s cubic-bezier(.2,.8,.2,1); touch-action: pan-x; }
+.sheet.show { transform: translateY(0); }
+.sheet.dragging { transition: none; }
+.grab { width: 36px; height: 4px; border-radius: 2px; background: var(--surface-3); margin: 4px auto 10px; }
+.sheet-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.sheet-head .who { flex: 1; min-width: 0; }
+.sheet-head .who b { display: block; font-size: 15px; }
+.rows { background: var(--surface-2); border-radius: 10px; overflow: hidden; }
+.srow { width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 12px; text-align: left; font-size: 13px; }
+.srow + .srow, .srow + .keys, .keys + .srow { border-top: 1px solid var(--line); }
+.srow .lbl { flex: 1; }
+.srow .val { color: var(--muted); font-size: 12px; }
+.srow.danger { color: var(--bad); }
+.keys { padding: 2px 12px 12px; }
+.key { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; }
+.key + .key { border-top: 1px solid var(--line); }
+.key div { flex: 1; min-width: 0; }
+.key small { display: block; color: var(--muted); font-size: 11px; }
+.key button { color: var(--bad); font-size: 12px; font-weight: 600; }
+.add-key { display: grid; grid-template-columns: 1fr 100px; gap: 6px; margin-top: 8px; }
+.add-key input { background: var(--surface-3); }
+.top-actions { display: flex; align-items: center; gap: 6px; }
+.icon-btn { width: 32px; height: 32px; border-radius: 50%; background: var(--surface); display: grid; place-items: center; color: var(--text); }
+.icon-btn:hover { background: var(--surface-2); }
+.sheet.tall { max-width: 640px; max-height: 92vh; }
+.sheet-title { margin-bottom: 10px; }
+.sheet-title b { display: block; font-size: 15px; }
+.sheet-title .muted { font-size: 12px; }
+.form label { margin: 8px 0 3px; }
+.form input, .form select { background: var(--surface-2); }
+.form select { width: 100%; padding: 8px 28px 8px 10px; font-size: 14px; }
+.f2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
+.opt { color: var(--faint); font-size: 11px; }
+.f-err { color: var(--bad); font-size: 11px; min-height: 0; }
+.f-err:empty { display: none; }
+.check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; margin: 8px 0 0; }
+.check input { width: auto; accent-color: var(--accent); }
+code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: var(--surface-3); padding: 0 4px; border-radius: 4px; }
+.out { background: var(--surface-2); border-radius: 10px; padding: 10px; margin-bottom: 8px; }
+.out-head { display: flex; align-items: flex-start; gap: 6px; }
+.out-head div { flex: 1; min-width: 0; }
+.out-head b { display: block; font-size: 13px; }
+.out-head small { display: block; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.out pre { margin: 8px 0 0; padding: 8px; background: var(--bg); border-radius: 8px; font: 11px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all; max-height: 220px; overflow: auto; user-select: text; }
+@media (max-width: 420px) { .f2 { grid-template-columns: 1fr; } }
+.sec { background: var(--surface-2); border-radius: 10px; padding: 10px 12px 12px; margin-bottom: 8px; }
+.sec h3 { margin: 0 0 2px; font-size: 13px; font-weight: 700; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.sec h3 .check { font-size: 13px; font-weight: 700; }
+.sec input, .sec select { background: var(--surface-3); }
+.f-hint { color: var(--faint); font-size: 11px; margin-top: 3px; }
+.ed-rows { display: flex; flex-direction: column; gap: 4px; }
+.ed-row { display: flex; gap: 4px; align-items: center; }
+.ed-row input { flex: 1; min-width: 0; }
+.kv-row input.k { flex: 0 0 38%; font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+.rm { width: 26px; height: 26px; flex: none; border-radius: 6px; color: var(--muted); background: var(--surface-3); font-size: 15px; line-height: 1; }
+.rm:hover { color: var(--bad); }
+.add { margin-top: 5px; color: var(--accent-hover); font-size: 12px; font-weight: 600; padding: 2px 0; }
+.notes { margin: 4px 0 8px; padding-left: 18px; color: var(--warn); font-size: 12px; }
+.notes:empty { display: none; }
+.add-key .btn { grid-column: 1 / -1; }
+
+@media (max-width: 560px) {
+  .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .p-ver { display: none; }
+  .section-head { flex-wrap: wrap; }
+  #v-projects .summary { flex-basis: 100%; margin-top: -6px; }
+}
+@media (max-width: 380px) {
+  .user-name { display: none; }
+  .user { padding-right: 8px; }
+  .card-head { gap: 10px; padding: 12px; }
+  .ico { display: none; }
+}
+@media (min-width: 1100px) {
+  .top { padding-left: 28px; padding-right: 28px; }
+  .content { padding-left: 28px; padding-right: 28px; }
+  .wide .tabs { display: none; }
+  .wide .wide-split { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 24px; align-items: start; }
+  .wide #v-history { display: block !important; position: sticky; top: 72px; max-height: calc(100vh - 88px); overflow: auto; }
+  .wide #v-projects { display: block !important; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+.toast { position: fixed; z-index: 50; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translate(-50%, 20px); opacity: 0; pointer-events: none;
+  max-width: min(480px, calc(100% - 32px)); padding: 8px 12px; border-radius: 10px; background: var(--surface-3); color: var(--text); font-size: 13px; box-shadow: 0 8px 30px rgba(0,0,0,.4); transition: opacity .2s, transform .2s; }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast.err { color: var(--bad); }
+</style>
+</head>
+<body>
+<!-- sign in -->
+<div class="auth hidden" id="v-login">
+  <div class="brand">
+    <div class="logo"><svg class="i" viewBox="0 0 24 24"><path d="m12 2 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg></div>
+    <div><h1>Hub</h1><p>Every project and its monitor</p></div>
+  </div>
+  <form class="panel" id="f-login" autocomplete="on">
+    <label for="login">Login</label>
+    <input id="login" name="username" autocomplete="username webauthn" autocapitalize="none" required>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <label for="totp">2FA code</label>
+    <input id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="123456">
+    <div class="hint">Empty on your first sign-in — you'll set up 2FA next. A reviewer of this deployer uses the same code.</div>
+    <button class="btn btn-primary btn-block" type="submit" id="b-login" style="margin-top:16px">Sign in</button>
+    <div class="hidden" id="passkey-box">
+      <div class="or">or instead of the code</div>
+      <button class="btn btn-ghost btn-block" type="button" id="b-passkey">
+        <svg class="i" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M9 9v1M15 9v1M12 9v4h-1M9.5 15.5a3.5 3.5 0 0 0 5 0"/></svg>
+        Face ID / Touch ID
+      </button>
+    </div>
+    <div class="msg err" id="login-msg"></div>
+  </form>
+</div>
+
+<!-- 2FA enrollment -->
+<div class="auth hidden" id="v-enroll">
+  <div class="brand"><div class="logo"><svg class="i" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+    <div><h1>Set up 2FA</h1><p>Google Authenticator, 1Password, Authy…</p></div></div>
+  <form class="panel" id="f-enroll">
+    <div class="hint" style="margin:0;text-align:center">Scan with your authenticator app</div>
+    <div class="qr" id="qr"></div>
+    <p class="secret" id="secret"></p>
+    <label for="enroll-code">Code from the app</label>
+    <input id="enroll-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required placeholder="123456">
+    <button class="btn btn-primary btn-block" type="submit" id="b-enroll" style="margin-top:16px">Confirm</button>
+    <div class="msg err" id="enroll-msg"></div>
+  </form>
+</div>
+
+<!-- the hub -->
+<div class="hidden" id="v-hub">
+  <header class="top">
+    <div class="top-in">
+      <div class="top-row">
+        <div>
+          <h1>Hub</h1>
+          <div class="status"><span class="dot" id="st-dot"></span><span id="st-text">Loading…</span>
+            <span class="offline hidden" id="st-off">Connection lost <button type="button" id="b-retry">Retry</button></span></div>
+        </div>
+        <div class="top-actions">
+        <button class="icon-btn" type="button" id="b-cred" aria-label="Users and secrets" title="Users, passwords, tokens, keys">
+          <svg class="i" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M17 6l3 3M14 9l2 2"/></svg>
+        </button>
+        <button class="icon-btn" type="button" id="b-new" aria-label="New project" title="New project">
+          <svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <button class="user" type="button" id="b-user" aria-haspopup="dialog">
+          <span class="avatar" id="u-avatar"></span><span class="user-name" id="u-name"></span>
+          <svg class="i" viewBox="0 0 24 24" style="width:14px;height:14px;color:var(--muted)"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        </div>
+      </div>
+      <div class="tabs" role="tablist">
+        <button class="tab" role="tab" id="t-projects" aria-selected="true">
+          <svg class="i" viewBox="0 0 24 24"><path d="m12 2 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg>Projects</button>
+        <button class="tab" role="tab" id="t-history" aria-selected="false">
+          <svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>History</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="content">
+    <div class="wide-split">
+      <section id="v-projects">
+        <div class="section-head"><h2>Projects</h2><span class="summary" id="summary"></span></div>
+        <div class="list" id="projects"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
+        <div class="empty hidden" id="none">No projects for you here.<br>Your projects are listed under “operators” in the deployer's setup.json.</div>
+      </section>
+      <section id="v-history" class="hidden">
+        <div class="section-head"><h2>Deploy journal</h2><select id="h-project" aria-label="Project"><option value="">All my projects</option></select></div>
+        <ul class="timeline" id="h-rows"></ul>
+        <div class="empty hidden" id="h-none">Nothing yet.</div>
+        <div class="more"><button class="btn btn-ghost hidden" type="button" id="h-more">Older</button></div>
+        <div class="msg err" id="h-msg"></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- account sheet -->
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="scrim hidden" id="scrim"></div>
+<div class="sheet hidden" id="sheet" role="dialog" aria-modal="true" aria-label="Account">
+  <div class="grab"></div>
+  <div class="sheet-head">
+    <span class="avatar big" id="s-avatar"></span>
+    <div class="who"><b id="s-name"></b><span class="muted" style="font-size:13px">Operator of this deployer</span></div>
+  </div>
+  <div class="rows">
+    <button class="srow" type="button" id="b-keys">
+      <svg class="i" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M9 9v1M15 9v1M12 9v4h-1M9.5 15.5a3.5 3.5 0 0 0 5 0"/></svg>
+      <span class="lbl">Face ID / Touch ID</span><span class="val" id="k-count"></span>
+      <svg class="i chev" viewBox="0 0 24 24" id="k-chev"><path d="m9 6 6 6-6 6"/></svg>
+    </button>
+    <div class="keys hidden" id="keys">
+      <div class="hint" style="margin:0 0 6px">Sign in with your face or finger instead of the 2FA code. Adding a device needs a fresh code.</div>
+      <div id="key-list"></div>
+      <form class="add-key" id="f-key">
+        <input id="key-name" placeholder="Name, e.g. iPhone" maxlength="60">
+        <input id="key-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required placeholder="2FA code">
+        <button class="btn btn-primary" type="submit" id="b-key">Add this device</button>
+      </form>
+      <div class="msg" id="key-msg"></div>
+    </div>
+    <button class="srow danger" type="button" id="b-logout">
+      <svg class="i" viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l-5-5 5-5M5 12h12"/></svg>
+      <span class="lbl">Sign out</span>
+    </button>
+  </div>
+</div>
+
+<!-- users, passwords, tokens, keys: entries to paste; nothing is stored -->
+<div class="sheet tall hidden" id="sheet-cred" role="dialog" aria-modal="true" aria-label="Users and secrets">
+  <div class="grab"></div>
+  <div class="sheet-title"><b>Users and secrets</b><span class="muted">A login, a strong password and the entry to paste where it belongs. Nothing is stored; passwords are shown once.</span></div>
+  <form id="f-cred" class="form" autocomplete="off">
+    <section class="sec">
+      <label for="c-kind" style="margin-top:0">What</label>
+      <select id="c-kind">
+        <option value="deployer">Deployer user — signs deploys (setup.json users)</option>
+        <option value="reviewer">Deploy reviewer (setup.json reviewers)</option>
+        <option value="operator">Hub operator (setup.json operators)</option>
+        <option value="monitor">Monitor user (access.json monitor)</option>
+        <option value="documentation">API documentation user (access.json documentation)</option>
+        <option value="token">Project token (project config)</option>
+        <option value="ms">Microservice signing key</option>
+      </select>
+      <div class="f-hint" id="c-about"></div>
+      <div class="c-login">
+        <label for="c-login">Login</label><input id="c-login" autocapitalize="none" spellcheck="false"><div class="f-err" id="c-e-login"></div>
+      </div>
+      <div class="c-pass">
+        <label for="c-pass">Password <span class="opt">12+ characters; generated, or type your own</span></label>
+        <div class="ed-row"><input id="c-pass" spellcheck="false" autocomplete="off" style="font-family:ui-monospace,Menlo,monospace;font-size:12px"><button class="btn btn-ghost" type="button" id="c-regen">New</button></div>
+        <div class="f-err" id="c-e-password"></div>
+      </div>
+      <div class="c-only" data-for="reviewer">
+        <label for="c-email">Email <span class="opt">the review links go here</span></label><input id="c-email" type="email" spellcheck="false"><div class="f-err" id="c-e-email"></div>
+      </div>
+      <div class="c-only" data-for="monitor">
+        <label for="c-role">Role</label>
+        <select id="c-role"><option value="analytic">analytic — dashboard only</option><option value="it">it — dashboard and logs</option><option value="admin">admin — everything</option></select>
+        <div class="f-err" id="c-e-role"></div>
+      </div>
+      <div class="c-only" data-for="operator">
+        <label>Projects and monitor roles <span class="opt">* — every project; role admin, it or analytic</span></label>
+        <div class="kv" id="kv-c-projects" data-add="Add project" data-k="project or *" data-v="analytic"></div>
+        <div class="f-err" id="c-e-projects"></div>
+      </div>
+      <div class="c-only" data-for="documentation">
+        <label>Endpoints it may see <span class="opt">empty — all</span></label>
+        <div class="lst" id="l-c-endpoints" data-add="Add endpoint" data-ph="orders"></div>
+      </div>
+    </section>
+    <button class="btn btn-primary btn-block" type="submit" id="b-cred-go" style="margin-top:4px">Make</button>
+    <div class="msg err" id="c-msg"></div>
+  </form>
+  <div class="hidden" id="c-result">
+    <div id="c-out"></div>
+    <button class="btn btn-ghost" type="button" id="b-cred-back" style="margin-top:6px">Make another</button>
+  </div>
+</div>
+
+<!-- new project: text to copy, nothing is written on the deployer -->
+<div class="sheet tall hidden" id="sheet-new" role="dialog" aria-modal="true" aria-label="New project">
+  <div class="grab"></div>
+  <div class="sheet-title"><b>New project</b><span class="muted">The config to paste on the server and the deploy.json for your machine. Nothing is written on the deployer.</span></div>
+  <form id="f-new" class="form" autocomplete="off">
+    <section class="sec">
+      <h3>Project</h3>
+      <div class="f2">
+        <div><label for="np-name">Name</label><input id="np-name" placeholder="api.shop" autocapitalize="none" spellcheck="false">
+          <div class="f-hint">lowercase, digits, . _ - · becomes the folder name and package name</div><div class="f-err" id="e-name"></div></div>
+        <div><label for="np-desc">Description</label><input id="np-desc" placeholder="Shop API"></div>
+      </div>
+      <div class="f2">
+        <div><label for="np-kind">What is deployed</label><select id="np-kind"><option value="service">Node service</option><option value="static">Static site (dist/)</option></select></div>
+        <div class="svc"><label for="np-runner">Runs under</label><select id="np-runner"><option value="systemd">systemd (recommended)</option><option value="pm2">pm2</option></select></div>
+      </div>
+      <label for="np-dest">Folder on the server</label><input id="np-dest" placeholder="/var/node/<name>" spellcheck="false">
+      <div class="f-hint">cleaned on every deploy — a folder of its own</div><div class="f-err" id="e-destination"></div>
+    </section>
+
+    <section class="sec">
+      <h3>Config <span class="opt">substituted for _{{KEY}}_ in the shipped code</span></h3>
+      <div class="kv" id="kv-config" data-add="Add pair" data-k="KEY" data-v="value"></div>
+      <div class="f-hint">Values stay in this browser: the deployer only checks the keys. Leave a value empty to fill it in on the server.</div>
+      <div class="f-err" id="e-config"></div>
+      <div class="svc">
+        <label for="np-secrets">Where the values go</label>
+        <select id="np-secrets">
+          <option value="default">A secrets file outside the code (recommended)</option>
+          <option value="dir">A secrets file in a folder…</option>
+          <option value="file">A secrets file at a path…</option>
+          <option value="off">Into the code (no secrets file)</option>
+        </select>
+        <input id="np-secrets-path" class="hidden" placeholder="/etc/node-secrets" spellcheck="false" style="margin-top:6px">
+        <div class="f-err" id="e-secrets"></div>
+      </div>
+    </section>
+
+    <section class="sec svc">
+      <h3>Process</h3>
+      <div class="sd">
+        <div class="f2">
+          <div><label for="np-mem-max">Memory limit <span class="opt">optional</span></label><input id="np-mem-max" placeholder="1G"><div class="f-hint">killed and restarted above it</div></div>
+          <div><label for="np-mem-high">Soft limit <span class="opt">optional</span></label><input id="np-mem-high" placeholder="800M"><div class="f-hint">slowed down above it</div></div>
+        </div>
+        <label for="np-stop">Stop timeout, seconds</label><input id="np-stop" value="15" inputmode="numeric">
+        <label>Node flags <span class="opt">one per line</span></label>
+        <div class="lst" id="l-node-args" data-add="Add flag" data-ph="--max-old-space-size=768"></div>
+        <label>Environment</label>
+        <div class="kv" id="kv-env" data-add="Add variable" data-k="NAME" data-v="value"></div>
+        <label class="check"><input type="checkbox" id="np-sandbox" checked> Sandbox: system and home read-only, private /tmp</label>
+        <div class="f-err" id="e-systemd"></div>
+      </div>
+      <div class="pm hidden">
+        <label>pm2 flags</label>
+        <div class="lst" id="l-pm2" data-add="Add flag" data-ph="--kill-timeout 12000"></div>
+      </div>
+    </section>
+
+    <section class="sec">
+      <h3>Deploy steps</h3>
+      <label class="check"><input type="checkbox" id="np-backup" checked> Back up the current version before each deploy</label>
+      <div class="svc">
+        <label class="check"><input type="checkbox" id="np-install" checked> Install dependencies (<code>npm ci</code>)</label>
+        <label class="check"><input type="checkbox" id="np-omitdev"> Without devDependencies</label>
+        <label class="check"><input type="checkbox" id="np-migrate"> Run <code>npm run migrate</code> before the start</label>
+      </div>
+      <label class="check"><input type="checkbox" id="np-keepfiles"> Don't clean the folder before unpacking</label>
+      <label class="check"><input type="checkbox" id="np-unpack" checked> Unpack the archive <span class="opt">off — only the .tgz is put in the folder</span></label>
+      <div class="f2">
+        <div><label for="np-chmod">chmod <span class="opt">optional</span></label><input id="np-chmod" placeholder="750" inputmode="numeric"><div class="f-err" id="e-chmod"></div></div>
+        <div></div>
+      </div>
+    </section>
+
+    <section class="sec svc">
+      <h3><label class="check" style="margin:0"><input type="checkbox" id="np-bg"> Blue-green</label></h3>
+      <div class="f-hint">Two slots; the new version starts beside the live one, traffic switches with <code>bmfk activate</code>.</div>
+      <div class="hidden" id="np-bg-box">
+        <label>Blue slot config</label>
+        <div class="kv" id="kv-blue" data-add="Add pair" data-k="PORT" data-v="8055"></div>
+        <label>Green slot config</label>
+        <div class="kv" id="kv-green" data-add="Add pair" data-k="PORT" data-v="8056"></div>
+        <div class="pm hidden">
+          <label>Blue pm2 flags</label><div class="lst" id="l-blue-pm2" data-add="Add flag" data-ph="--instances 2"></div>
+          <label>Green pm2 flags</label><div class="lst" id="l-green-pm2" data-add="Add flag" data-ph="--instances 2"></div>
+        </div>
+        <label for="np-onswitch">Command after a switch</label><input id="np-onswitch" value="/usr/sbin/nginx -s reload" spellcheck="false">
+        <div class="f-err" id="e-bluegreen"></div>
+      </div>
+    </section>
+
+    <section class="sec">
+      <h3><label class="check" style="margin:0"><input type="checkbox" id="np-nginx"> nginx</label></h3>
+      <div class="f-hint">The deployer writes the upstream and seeds a server block on the first deploy.</div>
+      <div class="hidden" id="np-nginx-box">
+        <div class="f2">
+          <div><label for="np-domain">Domain</label><input id="np-domain" placeholder="shop.example.com" spellcheck="false"></div>
+          <div><label for="np-nginx-dir">Config folder</label><input id="np-nginx-dir" value="/etc/nginx/node-projects" spellcheck="false"></div>
+        </div>
+        <label for="np-upstream">Upstream name <span class="opt">optional, default &lt;name&gt;_backend</span></label><input id="np-upstream" spellcheck="false">
+        <div class="f-err" id="e-nginx"></div>
+      </div>
+    </section>
+
+    <section class="sec">
+      <h3>Health and monitor</h3>
+      <div class="f2 svc">
+        <div><label for="np-liveness">Liveness URL <span class="opt">optional</span></label><input id="np-liveness" placeholder="http://127.0.0.1:8055/api/liveness" spellcheck="false"><div class="f-err" id="e-liveness"></div></div>
+        <div><label for="np-readiness">Readiness URL <span class="opt">optional</span></label><input id="np-readiness" placeholder="http://127.0.0.1:8055/api/readiness" spellcheck="false"><div class="f-err" id="e-readiness"></div></div>
+      </div>
+      <label for="np-monitor">Monitor URL <span class="opt">optional — what the hub opens; default https://&lt;domain&gt;</span></label>
+      <input id="np-monitor" placeholder="https://shop.example.com/api/sm/html" spellcheck="false"><div class="f-err" id="e-monitorUrl"></div>
+    </section>
+
+    <section class="sec">
+      <h3><label class="check" style="margin:0"><input type="checkbox" id="np-review"> Deploy review</label></h3>
+      <div class="f-hint">Uploads wait for reviewers from setup.json; one decline rejects.</div>
+      <div class="hidden" id="np-review-box">
+        <label>Reviewers</label>
+        <div class="lst" id="l-reviewers" data-add="Add reviewer" data-ph="reviewer login" data-list="dl-reviewers"></div>
+        <div class="f2">
+          <div><label for="np-mode">Approval</label><select id="np-mode"><option value="any">Any one reviewer</option><option value="all">Every reviewer</option></select></div>
+          <div><label for="np-ttl">Links live, hours</label><input id="np-ttl" value="24" inputmode="numeric"></div>
+        </div>
+        <div class="f-err" id="e-review"></div>
+      </div>
+    </section>
+
+    <section class="sec">
+      <h3>Notifications <span class="opt">deploys, failures, alerts</span></h3>
+      <label>Emails</label>
+      <div class="lst" id="l-emails" data-add="Add email" data-ph="ops@example.com" data-type="email"></div>
+      <div class="f-err" id="e-emails"></div>
+      <label>Phones <span class="opt">SMS through the notifier</span></label>
+      <div class="lst" id="l-phones" data-add="Add phone" data-ph="+37120000000" data-type="tel"></div>
+      <div class="f-err" id="e-phones"></div>
+    </section>
+
+    <section class="sec">
+      <h3>Who deploys</h3>
+      <div class="f2">
+        <div><label for="np-login">Deployer user</label><input id="np-login" value="ci" list="dl-users" autocapitalize="none" spellcheck="false"><div class="f-err" id="e-login"></div></div>
+        <div><label for="np-key">Signing key</label><select id="np-key"><option value="new">Make a new key here</option><option value="existing">I have a key</option></select></div>
+      </div>
+      <label for="np-host">Upload URL</label><input id="np-host" spellcheck="false"><div class="f-err" id="e-host"></div>
+      <label>Who may deploy this project <span class="opt">empty — every deployer user</span></label>
+      <div class="lst" id="l-users" data-add="Add user" data-ph="deployer login" data-list="dl-users"></div>
+      <div class="f-err" id="e-users"></div>
+      <label>From which addresses <span class="opt">on top of setup.json allowed_ips; empty — those only</span></label>
+      <div class="lst" id="l-ips" data-add="Add address" data-ph="203.0.113.7 or 10.8.0.0/24"></div>
+      <div class="f-hint">Deploys, switches and restores of this project from anyone else are refused.</div>
+      <div class="f-err" id="e-allowedIps"></div>
+    </section>
+    <datalist id="dl-reviewers"></datalist><datalist id="dl-users"></datalist>
+
+    <div class="f-err" id="e-form"></div>
+    <button class="btn btn-primary btn-block" type="submit" id="b-new-go" style="margin-top:12px">Make the files</button>
+    <div class="msg err" id="np-msg"></div>
+  </form>
+  <div class="hidden" id="np-result">
+    <div id="np-out"></div>
+    <ul class="notes" id="np-notes"></ul>
+    <div class="hint">Deploy with <code>npx bmfk deploy</code>.</div>
+    <button class="btn btn-ghost" type="button" id="b-new-back" style="margin-top:10px">Back to the form</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var HOST = "{{host}}";
+
+  // ---- QR (byte mode, ECC M) ----
+  function qrMatrix(text, forcedMask) {
+    var ECC = [-1,10,16,26,18,24,16,18,22,22,26,30,22,22,24,24,28,28,26,26,26,26,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28];
+    var BLOCKS = [-1,1,1,1,2,2,4,4,4,5,5,5,8,9,9,10,10,11,13,14,16,17,17,18,20,21,23,25,26,28,29,31,33,35,37,38,40,43,45,47,49];
+    var bytes = Array.from(new TextEncoder().encode(text));
+    function rawModules(v) { var r = (16 * v + 128) * v + 64; if (v >= 2) { var n = Math.floor(v / 7) + 2; r -= (25 * n - 10) * n - 55; if (v >= 7) r -= 36; } return r; }
+    function dataCodewords(v) { return Math.floor(rawModules(v) / 8) - ECC[v] * BLOCKS[v]; }
+    var ver = 1;
+    for (; ver <= 40; ver++) if (4 + (ver < 10 ? 8 : 16) + bytes.length * 8 <= dataCodewords(ver) * 8) break;
+    if (ver > 40) throw new Error("text too long for a QR code");
+    var size = ver * 4 + 17;
+
+    // data bits
+    var bits = [];
+    function put(val, len) { for (var i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); }
+    put(4, 4); put(bytes.length, ver < 10 ? 8 : 16); bytes.forEach(function (b) { put(b, 8); });
+    var cap = dataCodewords(ver) * 8;
+    put(0, Math.min(4, cap - bits.length));
+    put(0, (8 - bits.length % 8) % 8);
+    for (var pad = 0xEC; bits.length < cap; pad ^= 0xEC ^ 0x11) put(pad, 8);
+    var data = [];
+    for (var i = 0; i < bits.length; i += 8) { var b = 0; for (var j = 0; j < 8; j++) b = (b << 1) | bits[i + j]; data.push(b); }
+
+    // Reed–Solomon over GF(256), polynomial 0x11D
+    function mul(x, y) { var z = 0; for (var i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11D); z ^= ((y >>> i) & 1) * x; } return z & 0xFF; }
+    function divisor(deg) { var r = []; for (var i = 0; i < deg - 1; i++) r.push(0); r.push(1); var root = 1;
+      for (var i = 0; i < deg; i++) { for (var j = 0; j < r.length; j++) { r[j] = mul(r[j], root); if (j + 1 < r.length) r[j] ^= r[j + 1]; } root = mul(root, 2); } return r; }
+    function remainder(d, div) { var r = div.map(function () { return 0; });
+      d.forEach(function (b) { var f = b ^ r.shift(); r.push(0); div.forEach(function (c, i) { r[i] ^= mul(c, f); }); }); return r; }
+    var nb = BLOCKS[ver], el = ECC[ver], raw = Math.floor(rawModules(ver) / 8);
+    var nShort = nb - raw % nb, shortLen = Math.floor(raw / nb), div = divisor(el), blocks = [];
+    for (var i = 0, k = 0; i < nb; i++) {
+      var dat = data.slice(k, k + shortLen - el + (i < nShort ? 0 : 1)); k += dat.length;
+      var ecc = remainder(dat, div); if (i < nShort) dat.push(0); blocks.push(dat.concat(ecc));
+    }
+    var words = [];
+    for (var i = 0; i < blocks[0].length; i++) for (var j = 0; j < blocks.length; j++)
+      if (i !== shortLen - el || j >= nShort) words.push(blocks[j][i]);
+
+    // function patterns
+    var m = [], fn = [];
+    for (var y = 0; y < size; y++) { m.push(new Array(size).fill(false)); fn.push(new Array(size).fill(false)); }
+    function set(x, y, dark) { m[y][x] = dark; fn[y][x] = true; }
+    for (var i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+    function finder(cx, cy) { for (var dy = -4; dy <= 4; dy++) for (var dx = -4; dx <= 4; dx++) {
+      var d = Math.max(Math.abs(dx), Math.abs(dy)), x = cx + dx, y = cy + dy;
+      if (x >= 0 && x < size && y >= 0 && y < size) set(x, y, d !== 2 && d !== 4); } }
+    finder(3, 3); finder(size - 4, 3); finder(3, size - 4);
+    var align = [];
+    if (ver > 1) { var na = Math.floor(ver / 7) + 2, step = Math.floor((ver * 8 + na * 3 + 5) / (na * 4 - 4)) * 2;
+      align = [6]; for (var p = size - 7; align.length < na; p -= step) align.splice(1, 0, p); }
+    for (var i = 0; i < align.length; i++) for (var j = 0; j < align.length; j++) {
+      if ((i === 0 && j === 0) || (i === 0 && j === align.length - 1) || (i === align.length - 1 && j === 0)) continue;
+      for (var dy = -2; dy <= 2; dy++) for (var dx = -2; dx <= 2; dx++) set(align[i] + dx, align[j] + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+    }
+    function format(mask) {
+      var d = (0 << 3) | mask, r = d;            // error correction M = 00
+      for (var i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537);
+      var b = ((d << 10) | r) ^ 0x5412, bit = function (i) { return ((b >>> i) & 1) !== 0; };
+      for (var i = 0; i <= 5; i++) set(8, i, bit(i));
+      set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8));
+      for (var i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+      for (var i = 0; i < 8; i++) set(size - 1 - i, 8, bit(i));
+      for (var i = 8; i < 15; i++) set(8, size - 15 + i, bit(i));
+      set(8, size - 8, true);
+    }
+    format(0);
+    if (ver >= 7) { var r = ver; for (var i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11) * 0x1F25);
+      var vb = (ver << 12) | r;
+      for (var i = 0; i < 18; i++) { var bit = ((vb >>> i) & 1) !== 0, a = size - 11 + i % 3, c = Math.floor(i / 3); set(a, c, bit); set(c, a, bit); } }
+
+    // data placement (zigzag)
+    var bi = 0;
+    for (var right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (var vert = 0; vert < size; vert++) for (var j = 0; j < 2; j++) {
+        var x = right - j, up = ((right + 1) & 2) === 0, y = up ? size - 1 - vert : vert;
+        if (!fn[y][x] && bi < words.length * 8) { m[y][x] = ((words[bi >>> 3] >>> (7 - (bi & 7))) & 1) !== 0; bi++; }
+      }
+    }
+
+    function applyMask(k) { for (var y = 0; y < size; y++) for (var x = 0; x < size; x++) {
+      var inv;
+      switch (k) { case 0: inv = (x + y) % 2 === 0; break; case 1: inv = y % 2 === 0; break; case 2: inv = x % 3 === 0; break;
+        case 3: inv = (x + y) % 3 === 0; break; case 4: inv = (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0; break;
+        case 5: inv = x * y % 2 + x * y % 3 === 0; break; case 6: inv = (x * y % 2 + x * y % 3) % 2 === 0; break;
+        default: inv = ((x + y) % 2 + x * y % 3) % 2 === 0; }
+      if (!fn[y][x] && inv) m[y][x] = !m[y][x]; } }
+    function penalty() {
+      var score = 0;
+      function addHist(len, h) { if (h[0] === 0) len += size; h.pop(); h.unshift(len); }
+      function count(h) { var n = h[1], core = n > 0 && h[2] === n && h[3] === n * 3 && h[4] === n && h[5] === n;
+        return (core && h[0] >= n * 4 && h[6] >= n ? 1 : 0) + (core && h[6] >= n * 4 && h[0] >= n ? 1 : 0); }
+      function terminate(color, len, h) { if (color) { addHist(len, h); len = 0; } len += size; addHist(len, h); return count(h); }
+      for (var pass = 0; pass < 2; pass++) for (var a = 0; a < size; a++) {
+        var color = false, run = 0, h = [0, 0, 0, 0, 0, 0, 0];
+        for (var b = 0; b < size; b++) {
+          var cell = pass === 0 ? m[a][b] : m[b][a];
+          if (cell === color) { run++; if (run === 5) score += 3; else if (run > 5) score++; }
+          else { addHist(run, h); if (!color) score += count(h) * 40; color = cell; run = 1; }
+        }
+        score += terminate(color, run, h) * 40;
+      }
+      for (var y = 0; y < size - 1; y++) for (var x = 0; x < size - 1; x++) {
+        var c = m[y][x]; if (c === m[y][x + 1] && c === m[y + 1][x] && c === m[y + 1][x + 1]) score += 3; }
+      var dark = 0; m.forEach(function (row) { row.forEach(function (c) { if (c) dark++; }); });
+      var total = size * size;
+      score += (Math.ceil(Math.abs(dark * 20 - total * 10) / total) - 1) * 10;
+      return score;
+    }
+    var best = forcedMask, min = Infinity;
+    if (best === undefined) for (var k = 0; k < 8; k++) { applyMask(k); format(k); var p = penalty(); if (p < min) { min = p; best = k; } applyMask(k); }
+    applyMask(best); format(best);
+    return { size: size, version: ver, mask: best, modules: m };
+  }
+
+  function qrSvg(text) {
+    var q = qrMatrix(text), b = 4, n = q.size + b * 2, d = "";
+    for (var y = 0; y < q.size; y++) for (var x = 0; x < q.size; x++) if (q.modules[y][x]) d += "M" + (x + b) + " " + (y + b) + "h1v1h-1z";
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + n + " " + n + '" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><path d="' + d + '" fill="#000"/></svg>';
+  }
+
+  // ---- passkeys: base64url in and out, as the server expects ----
+  function toB64u(buf) { var s = "", b = new Uint8Array(buf); for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
+  function fromB64u(s) { s = s.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "="; var r = atob(s), b = new Uint8Array(r.length); for (var i = 0; i < r.length; i++) b[i] = r.charCodeAt(i); return b; }
+  function passkeyError(e) {
+    if (e && e.name === "NotAllowedError") return "Cancelled, or the passkey timed out.";
+    if (e && e.name === "InvalidStateError") return "This device already has a passkey for this login.";
+    if (e && e.name === "SecurityError") return "Passkeys need the deployer on https.";
+    return (e && e.message) || String(e);
+  }
+
+
+  // ---- state ----
+  // The session lives in this tab only (sessionStorage): a reload keeps it, closing the tab ends it.
+  var session = sessionStorage.getItem("hub.session"), me = "", enrollmentToken = null, timer = null, loginChallenge = null;
+  var projects = null, expanded = {}, tab = "projects", histEvents = [], histLoaded = false, keyOptions = null;
+  try { expanded = JSON.parse(sessionStorage.getItem("hub.open") || "{}") || {}; } catch (e) { expanded = {}; }
+
+  var ICON = {
+    cube: '<path d="m21 7.5-9-5-9 5v9l9 5 9-5v-9Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/>',
+    alert: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/>',
+    chev: '<path d="m9 6 6 6-6 6"/>',
+    ext: '<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'
+  };
+
+  function $(id) { return document.getElementById(id); }
+  function show(id) { ["v-login", "v-enroll", "v-hub"].forEach(function (v) { $(v).classList.toggle("hidden", v !== id); }); }
+  function text(id, value) { $(id).textContent = value == null ? "" : String(value); }
+  function msg(id, kind, value) { var e = $(id); e.className = "msg " + (value ? "show " + kind : ""); e.textContent = value || ""; }
+  function el(tag, cls, value) { var e = document.createElement(tag); if (cls) e.className = cls; if (value != null) e.textContent = String(value); return e; }
+  function icon(name, cls) { var s = document.createElementNS("http://www.w3.org/2000/svg", "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("class", "i" + (cls ? " " + cls : "")); s.innerHTML = ICON[name]; return s; }
+  function setSession(token) { session = token; if (token) sessionStorage.setItem("hub.session", token); else sessionStorage.removeItem("hub.session"); }
+  var toastTimer = null;
+  function toast(value, isError) {
+    var t = $("toast"); t.textContent = value; t.className = "toast show" + (isError ? " err" : "");
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.className = "toast"; }, 5000);
+  }
+  function initials(s) { var p = String(s || "?").split(/[\s._@-]+/).filter(Boolean); return ((p[0] || "?")[0] + (p[1] ? p[1][0] : (p[0] || "")[1] || "")).toUpperCase(); }
+
+  function api(endpoint, body) {
+    var headers = { "Content-Type": "application/json" };
+    if (session) headers.Authorization = "Bearer " + session;
+    return fetch(HOST + endpoint, { method: "POST", headers: headers, body: JSON.stringify(body || {}), credentials: "omit", cache: "no-store" })
+      .catch(function () { var e = new Error("No connection to the deployer"); e.offline = true; throw e; })
+      .then(function (r) {
+        return r.json().catch(function () { var e = new Error("Unexpected response (HTTP " + r.status + ")"); e.offline = r.status >= 500; throw e; });
+      })
+      .then(function (j) {
+        if (j && j.error) {
+          var e = new Error(j.error.details || j.error.message || "Request failed"); e.status = j.error.httpStatus;
+          if (e.status === 401 && session && endpoint !== "login") signedOut(e.message);
+          throw e;
+        }
+        return j ? j.data : null;
+      });
+  }
+
+  function signedOut(reason) {
+    setSession(null);
+    if (timer) { clearInterval(timer); timer = null; }
+    closeSheet();
+    projects = null; histEvents = []; histLoaded = false;
+    showLogin();
+    if (reason) msg("login-msg", "err", reason);
+  }
+
+  // ---- sign in ----
+  function passkeysPossible() {
+    if (!window.isSecureContext || !window.PublicKeyCredential) return Promise.resolve(false);
+    return PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(function () { return false; });
+  }
+
+  // Fetched ahead: Safari wants navigator.credentials.get right in the tap, not after a request.
+  function prefetchChallenge() {
+    loginChallenge = null;
+    api("passkey/challenge").then(function (c) { loginChallenge = c; $("passkey-box").classList.remove("hidden"); })
+      .catch(function () { $("passkey-box").classList.add("hidden"); });
+  }
+
+  function showLogin() {
+    show("v-login");
+    ($("login").value ? $("password") : $("login")).focus();
+    passkeysPossible().then(function (ok) { if (ok) prefetchChallenge(); });
+  }
+
+  function afterLogin(d) {
+    $("password").value = ""; $("totp").value = "";
+    if (d.enrollmentRequired) {
+      enrollmentToken = d.enrollmentToken;
+      $("qr").innerHTML = qrSvg(d.otpauthUri);   // generated locally from data we trust; no user text
+      text("secret", d.secret.replace(/(.{4})/g, "$1 ").trim());
+      show("v-enroll");
+      $("enroll-code").focus();
+      return;
+    }
+    setSession(d.token);
+    openHub();
+  }
+
+  $("f-login").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    msg("login-msg");
+    $("b-login").disabled = true;
+    api("login", { login: $("login").value.trim(), password: $("password").value, totp: $("totp").value.trim() || undefined })
+      .then(afterLogin)
+      .catch(function (e) { msg("login-msg", "err", e.message); })
+      .then(function () { $("b-login").disabled = false; });
+  });
+
+  $("b-passkey").addEventListener("click", function () {
+    msg("login-msg");
+    var login = $("login").value.trim(), password = $("password").value;
+    if (!login || !password) return msg("login-msg", "err", "Enter your login and password, then use Face ID / Touch ID instead of the code.");
+    var c = loginChallenge;
+    if (!c) return msg("login-msg", "err", "Not ready yet — try again in a moment.");
+    loginChallenge = null;
+    $("b-passkey").disabled = true;
+    navigator.credentials.get({ publicKey: { challenge: fromB64u(c.challenge), rpId: c.rpId, userVerification: "required", timeout: c.timeout } })
+      .then(function (cred) {
+        if (!cred) throw new Error("No passkey was chosen");
+        var r = cred.response;
+        return api("login", { login: login, password: password, passkey: {
+          id: cred.id, authenticatorData: toB64u(r.authenticatorData), clientDataJSON: toB64u(r.clientDataJSON), signature: toB64u(r.signature) } });
+      })
+      .then(afterLogin)
+      .catch(function (e) { msg("login-msg", "err", passkeyError(e)); prefetchChallenge(); })
+      .then(function () { $("b-passkey").disabled = false; });
+  });
+
+  $("f-enroll").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    msg("enroll-msg");
+    $("b-enroll").disabled = true;
+    api("enroll2fa", { enrollmentToken: enrollmentToken, totp: $("enroll-code").value.trim() })
+      .then(function (d) { enrollmentToken = null; $("qr").innerHTML = ""; text("secret", ""); $("enroll-code").value = ""; setSession(d.token); openHub(); })
+      .catch(function (e) { msg("enroll-msg", "err", e.message); })
+      .then(function () { $("b-enroll").disabled = false; });
+  });
+
+  // ---- layout: tabs on a phone, side by side on a wide screen ----
+  var wideQuery = window.matchMedia("(min-width: 1100px)");
+  function applyLayout() {
+    document.body.classList.toggle("wide", wideQuery.matches);
+    if (wideQuery.matches && !histLoaded && session) loadHistory(false);
+  }
+  (wideQuery.addEventListener ? wideQuery.addEventListener("change", applyLayout) : wideQuery.addListener(applyLayout));
+
+  function selectTab(name) {
+    tab = name;
+    $("t-projects").setAttribute("aria-selected", String(name === "projects"));
+    $("t-history").setAttribute("aria-selected", String(name === "history"));
+    $("v-projects").classList.toggle("hidden", name !== "projects");
+    $("v-history").classList.toggle("hidden", name !== "history");
+    if (name === "history" && !histLoaded) loadHistory(false);
+    if (!wideQuery.matches) window.scrollTo({ top: 0 });
+  }
+  $("t-projects").addEventListener("click", function () { selectTab("projects"); });
+  $("t-history").addEventListener("click", function () { selectTab("history"); });
+
+  // ---- status line: fresh, or the connection is lost (the last figures stay on screen) ----
+  var lastOk = 0;
+  function setOnline(ok, reason) {
+    $("st-dot").classList.toggle("off", !ok);
+    $("st-off").classList.toggle("hidden", ok);
+    if (!ok) $("st-off").title = reason || "";
+    text("st-text", lastOk ? "Updated " + new Date(lastOk).toLocaleTimeString() : ok ? "Loading…" : "");
+  }
+  $("b-retry").addEventListener("click", function () { loadProjects(true); if (histLoaded) loadHistory(false); });
+
+  // ---- projects ----
+  var HEALTH = { ok: "OK", warning: "Warning", critical: "Critical", down: "Down", unknown: "No status" };
+  var ROLE = { admin: "admin", it: "logs", analytic: "dashboard" };
+  var ORDER = { down: 0, critical: 1, warning: 2, ok: 3, unknown: 4 };
+
+  function uptime(s) { if (s == null) return ""; if (s < 3600) return Math.max(1, Math.round(s / 60)) + " min"; if (s < 86400) return (s / 3600).toFixed(1) + " h"; return Math.floor(s / 86400) + " d"; }
+  function mb(n) { return n == null ? "—" : Math.round(n / 1048576) + " MB"; }
+  function metric(grid, label, value, bad) { var m = el("div", "metric"); m.append(el("span", null, label), el("b", bad ? "bad" : null, value == null ? "—" : value)); grid.append(m); }
+
+  function instance(p, x) {
+    var box = el("div", "inst"), head = el("div", "inst-head");
+    head.append(el("span", "slot-dot " + (x.slot ? "slot-" + x.slot : "slot-single")), el("span", "inst-name", x.slot || "process"));
+    if (x.slot && x.slot === p.active) head.append(el("span", "live", "Live"));
+    if (x.up) head.append(el("span", "inst-meta", "up " + uptime(x.uptimeSec) + (x.version ? " · v" + x.version : "")));
+    else head.append(el("span", "inst-down", "not answering"));
+    box.append(head);
+    if (x.up) {
+      var grid = el("div", "metrics");
+      metric(grid, "req/min", x.requestsPerMin);
+      metric(grid, "5xx/min", x.errorsPerMin, x.errorsPerMin > 0);
+      metric(grid, "loop p99", x.loopDelayP99Ms == null ? null : x.loopDelayP99Ms + " ms");
+      metric(grid, "memory", mb(x.rss));
+      metric(grid, "heap", x.heapPct == null ? null : x.heapPct + "%", x.heapPct >= 90);
+      box.append(grid);
+    }
+    if (x.alerts.length) {
+      var alerts = el("div", "alerts");
+      x.alerts.forEach(function (a) { var r = el("div", "alert a-" + a.severity); r.append(icon("alert"), el("span", null, a.text)); alerts.append(r); });
+      box.append(alerts);
+    }
+    return box;
+  }
+
+  function renderProject(p) {
+    var card = el("article", "card" + (expanded[p.name] ? " open" : ""));
+    var head = el("button", "card-head");
+    head.type = "button";
+    head.setAttribute("aria-expanded", String(!!expanded[p.name]));
+    var ico = el("span", "ico h-" + p.health); ico.append(icon("cube"));
+    var t = el("span", "p-text"); t.append(el("div", "p-name", p.name), el("div", "p-desc", p.description || (p.bluegreen ? "blue-green" : p.runner)));
+    var live = p.processes.filter(function (x) { return x.up && (!p.bluegreen || x.slot === p.active); })[0];
+    head.append(ico, t);
+    if (live && live.version) head.append(el("span", "p-ver", "v" + live.version));
+    head.append(el("span", "badge b-" + p.health, HEALTH[p.health] || p.health), icon("chev", "chev"));
+    head.addEventListener("click", function () {
+      expanded[p.name] = !expanded[p.name];
+      if (!expanded[p.name]) delete expanded[p.name];
+      sessionStorage.setItem("hub.open", JSON.stringify(expanded));
+      card.classList.toggle("open", !!expanded[p.name]);
+      head.setAttribute("aria-expanded", String(!!expanded[p.name]));
+    });
+
+    var body = el("div", "card-body");
+    if (!p.processes.length) body.append(el("div", "note", p.runner === "none" ? "The deployer doesn't run this project." : "The runner setting of this project is not valid."));
+    p.processes.forEach(function (x) { body.append(instance(p, x)); });
+
+    var actions = el("div", "actions");
+    var open = el("button", "btn btn-primary"); open.type = "button";
+    open.append(icon("ext"), document.createTextNode("Open monitor"));
+    open.disabled = !p.monitor;
+    open.addEventListener("click", function () { openMonitor(p.name, open); });
+    var hist = el("button", "btn btn-ghost"); hist.type = "button";
+    hist.append(icon("clock"), document.createTextNode("History"));
+    hist.addEventListener("click", function () { historyOf(p.name); });
+    actions.append(open, hist, el("span", "role", p.monitor ? "as " + p.role : "set monitor_url in its config"));
+    body.append(actions);
+
+    card.append(head, body);
+    return card;
+  }
+
+  function renderProjects() {
+    var list = $("projects"); list.innerHTML = "";
+    var sorted = projects.slice().sort(function (a, b) { return (ORDER[a.health] - ORDER[b.health]) || a.name.localeCompare(b.name); });
+    sorted.forEach(function (p) { list.append(renderProject(p)); });
+    $("none").classList.toggle("hidden", projects.length > 0);
+    var bad = projects.filter(function (p) { return p.health === "down" || p.health === "critical"; }).length;
+    var warn = projects.filter(function (p) { return p.health === "warning"; }).length;
+    var s = $("summary"); s.innerHTML = "";
+    s.append(document.createTextNode(projects.length + (projects.length === 1 ? " project" : " projects")));
+    if (bad) { s.append(" · "); s.append(el("b", "r-failed", bad + " down or critical")); }
+    if (warn) { s.append(" · "); s.append(el("b", "r-waiting", warn + " warning")); }
+    fillProjectFilter();
+  }
+
+  function openMonitor(name, button) {
+    // A window opened right in the tap is not blocked; the link comes a moment later.
+    var w = window.open("about:blank", "_blank");
+    if (w) w.opener = null;
+    button.disabled = true;
+    api("open", { project: name })
+      .then(function (d) { if (w) w.location.replace(d.url); else location.assign(d.url); })
+      .catch(function (e) { if (w) w.close(); toast(e.message, true); })
+      .then(function () { button.disabled = false; });
+  }
+
+  function loadProjects(force) {
+    if (document.hidden && !force) return;
+    api("projects").then(function (d) {
+      var wasOffline = !$("st-off").classList.contains("hidden");
+      projects = d.projects; lastOk = d.at;
+      renderProjects();
+      setOnline(true);
+      if ((wasOffline || !histLoaded) && (tab === "history" || wideQuery.matches)) loadHistory(false);
+    }).catch(function (e) {
+      if (!session) return;
+      setOnline(false, e.message);
+      if (!projects) { $("projects").innerHTML = ""; $("projects").append(el("div", "empty", e.message)); }
+    });
+  }
+
+  // ---- history: the deploy journal of my projects ----
+  function fillProjectFilter() {
+    var sel = $("h-project"), keep = sel.value;
+    var names = (projects || []).map(function (p) { return p.name; }).sort();
+    sel.innerHTML = "";
+    var all = el("option", null, "All my projects"); all.value = ""; sel.append(all);
+    names.forEach(function (n) { var o = el("option", null, n); o.value = n; sel.append(o); });
+    sel.value = names.indexOf(keep) >= 0 ? keep : "";
+  }
+
+  function histItem(e) {
+    var li = el("li", "ev");
+    li.append(el("span", "ev-dot d-" + e.result), el("div", "ev-when", new Date(e.at).toLocaleString()));
+    var line = el("div", "ev-line");
+    var what = [e.action, e.slot, e.version ? "v" + e.version : null].filter(Boolean).join(" ") + (e.live === false ? " (standby)" : "");
+    line.append(el("b", null, e.project), document.createTextNode(" " + what + " "), el("span", "r-" + e.result, e.result), document.createTextNode(" " + e.user));
+    if (e.ip) line.append(el("span", "muted", " from " + e.ip));
+    if (e.sha256) line.title = "archive sha256 " + e.sha256;
+    li.append(line);
+    var secs = e.durationMs == null ? "" : e.durationMs < 1000 ? e.durationMs + " ms" : (Math.round(e.durationMs / 100) / 10) + " s";
+    var detail = [e.detail, secs].filter(Boolean).join(" · ");
+    if (detail) li.append(el("div", "ev-detail", detail));
+    return li;
+  }
+
+  function loadHistory(append) {
+    msg("h-msg");
+    var before = append && histEvents.length ? histEvents[histEvents.length - 1].at : undefined;
+    api("history", { project: $("h-project").value || undefined, before: before, limit: 50 }).then(function (d) {
+      histLoaded = true;
+      histEvents = append ? histEvents.concat(d.events) : d.events;
+      var list = $("h-rows"); if (!append) list.innerHTML = "";
+      d.events.forEach(function (e) { list.append(histItem(e)); });
+      $("h-none").classList.toggle("hidden", histEvents.length > 0);
+      $("h-more").classList.toggle("hidden", !d.more);
+    }).catch(function (e) {
+      if (e.offline) setOnline(false, e.message);
+      if (!histEvents.length) msg("h-msg", "err", e.offline ? "No connection to the deployer — the journal loads once it is back." : e.message);
+      else if (!e.offline) msg("h-msg", "err", e.message);
+    });
+  }
+
+  // A project's History opens the common journal, filtered to it.
+  function historyOf(name) {
+    fillProjectFilter();
+    $("h-project").value = name;
+    if (wideQuery.matches) loadHistory(false); else { histLoaded = false; selectTab("history"); }
+  }
+  $("h-project").addEventListener("change", function () { loadHistory(false); });
+  $("h-more").addEventListener("click", function () { loadHistory(true); });
+
+  function openHub() {
+    show("v-hub");
+    applyLayout();
+    selectTab(tab);
+    api("me").then(function (d) {
+      me = d.login;
+      text("u-name", d.login); text("s-name", d.login);
+      text("u-avatar", initials(d.login)); text("s-avatar", initials(d.login));
+      $("b-keys").classList.toggle("hidden", !d.passkeysAvailable);
+      text("k-count", d.passkeys ? d.passkeys + (d.passkeys === 1 ? " device" : " devices") : "Off");
+    }).catch(function () { });
+    loadProjects(true);
+    if (timer) clearInterval(timer);
+    timer = setInterval(function () { loadProjects(false); }, 15000);
+  }
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && session && timer) loadProjects(true); });
+
+  // ---- sheets: close with a swipe down, a tap outside or Esc ----
+  var sheet = null, scrim = $("scrim");
+  function openSheet(s) {
+    if (sheet && sheet !== s) { sheet.classList.remove("show"); sheet.classList.add("hidden"); }
+    sheet = s;
+    scrim.classList.remove("hidden"); s.classList.remove("hidden");
+    requestAnimationFrame(function () { scrim.classList.add("show"); s.classList.add("show"); });
+  }
+  function closeSheet() {
+    var s = sheet;
+    if (!s || s.classList.contains("hidden")) return;
+    sheet = null;
+    scrim.classList.remove("show"); s.classList.remove("show"); s.style.transform = "";
+    setTimeout(function () { scrim.classList.add("hidden"); s.classList.add("hidden"); $("keys").classList.add("hidden"); $("k-chev").style.transform = ""; }, 220);
+  }
+  $("b-user").addEventListener("click", function () { openSheet($("sheet")); });
+  $("b-new").addEventListener("click", openNewProject);
+  scrim.addEventListener("click", closeSheet);
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeSheet(); });
+  var dragY = null, dragDy = 0;
+  ["sheet", "sheet-new", "sheet-cred"].forEach(function (id) {
+    $(id).addEventListener("pointerdown", function (e) {
+      var s = $(id);
+      if (e.pointerType === "mouse" || s.scrollTop > 0 || e.target.closest("input, select, button, form, pre")) return;
+      dragY = e.clientY; dragDy = 0; s.classList.add("dragging");
+    });
+  });
+  window.addEventListener("pointermove", function (e) {
+    if (dragY === null || !sheet) return;
+    dragDy = Math.max(0, e.clientY - dragY);
+    sheet.style.transform = "translateY(" + dragDy + "px)";
+  });
+  function endDrag() {
+    if (dragY === null || !sheet) { dragY = null; return; }
+    dragY = null; sheet.classList.remove("dragging");
+    if (dragDy > 90) closeSheet(); else sheet.style.transform = "";
+  }
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+
+  // ---- new project: the config and deploy.json to copy; the deployer writes nothing ----
+  function b64(bytes) { var s = "", b = new Uint8Array(bytes); for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]); return btoa(s); }
+  function ed25519Pair() {
+    return crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]).then(function (k) {
+      return Promise.all([crypto.subtle.exportKey("pkcs8", k.privateKey), crypto.subtle.exportKey("spki", k.publicKey)]);
+    }).then(function (x) { return { privateKey: b64(x[0]), publicKey: b64(x[1]) }; });
+  }
+  // Lists with "+ Add …" and key/value pairs with "+ Add pair".
+  function listEditor(id) {
+    var box = $(id), rows = el("div", "ed-rows"), add = el("button", "add", "+ " + (box.dataset.add || "Add"));
+    add.type = "button"; box.append(rows, add);
+    function row(value) {
+      var r = el("div", "ed-row"), i = el("input");
+      i.value = value || ""; i.placeholder = box.dataset.ph || ""; i.spellcheck = false; i.setAttribute("autocapitalize", "none");
+      if (box.dataset.type) i.type = box.dataset.type;
+      if (box.dataset.list) i.setAttribute("list", box.dataset.list);
+      var x = el("button", "rm", "\u2212"); x.type = "button"; x.setAttribute("aria-label", "Remove");
+      x.addEventListener("click", function () { r.remove(); });
+      r.append(i, x); rows.append(r); return i;
+    }
+    add.addEventListener("click", function () { row("").focus(); });
+    return {
+      get: function () { return Array.prototype.map.call(rows.querySelectorAll("input"), function (i) { return i.value.trim(); }).filter(Boolean); },
+      reset: function (values) { rows.innerHTML = ""; (values || []).forEach(function (x) { row(x); }); }
+    };
+  }
+  function kvEditor(id) {
+    var box = $(id), rows = el("div", "ed-rows"), add = el("button", "add", "+ " + (box.dataset.add || "Add pair"));
+    add.type = "button"; box.append(rows, add);
+    function row(k, v) {
+      var r = el("div", "ed-row kv-row"), ki = el("input"), vi = el("input");
+      ki.value = k || ""; ki.placeholder = box.dataset.k || "KEY"; ki.spellcheck = false; ki.setAttribute("autocapitalize", "characters"); ki.className = "k";
+      vi.value = v || ""; vi.placeholder = box.dataset.v || "value"; vi.spellcheck = false; vi.setAttribute("autocapitalize", "none");
+      var x = el("button", "rm", "\u2212"); x.type = "button"; x.setAttribute("aria-label", "Remove");
+      x.addEventListener("click", function () { r.remove(); });
+      r.append(ki, vi, x); rows.append(r); return ki;
+    }
+    add.addEventListener("click", function () { row("", "").focus(); });
+    return {
+      get: function () {
+        return Array.prototype.map.call(rows.querySelectorAll(".kv-row"), function (r) { var i = r.querySelectorAll("input"); return [i[0].value.trim(), i[1].value]; })
+          .filter(function (p) { return p[0]; });
+      },
+      reset: function (pairs) { rows.innerHTML = ""; (pairs || []).forEach(function (p) { row(p[0], p[1]); }); }
+    };
+  }
+  var ed = null;
+  function editors() {
+    if (ed) return ed;
+    ed = {
+      config: kvEditor("kv-config"), env: kvEditor("kv-env"), blue: kvEditor("kv-blue"), green: kvEditor("kv-green"),
+      nodeArgs: listEditor("l-node-args"), pm2: listEditor("l-pm2"), bluePm2: listEditor("l-blue-pm2"), greenPm2: listEditor("l-green-pm2"),
+      reviewers: listEditor("l-reviewers"), emails: listEditor("l-emails"), phones: listEditor("l-phones"),
+      users: listEditor("l-users"), ips: listEditor("l-ips")
+    };
+    ed.config.reset([["", ""]]);
+    ed.blue.reset([["PORT", "8055"]]); ed.green.reset([["PORT", "8056"]]);
+    ed.pm2.reset(["--kill-timeout 12000"]);
+    ed.reviewers.reset([""]); ed.emails.reset([""]); ed.phones.reset([]);
+    return ed;
+  }
+
+  // What is shown follows the choices: a static site has no process, pm2 and systemd have their own settings.
+  function syncForm() {
+    var service = $("np-kind").value === "service", pm2 = $("np-runner").value === "pm2";
+    Array.prototype.forEach.call(document.querySelectorAll("#f-new .svc"), function (e) { e.classList.toggle("hidden", !service); });
+    Array.prototype.forEach.call(document.querySelectorAll("#f-new .pm"), function (e) { e.classList.toggle("hidden", !pm2); });
+    Array.prototype.forEach.call(document.querySelectorAll("#f-new .sd"), function (e) { e.classList.toggle("hidden", pm2); });
+    $("np-bg-box").classList.toggle("hidden", !$("np-bg").checked);
+    $("np-nginx-box").classList.toggle("hidden", !$("np-nginx").checked);
+    $("np-review-box").classList.toggle("hidden", !$("np-review").checked);
+    var sm = $("np-secrets").value;
+    $("np-secrets-path").classList.toggle("hidden", sm !== "dir" && sm !== "file");
+    $("np-secrets-path").placeholder = sm === "file" ? "/etc/node-secrets/" + ($("np-name").value.trim() || "project") + ".json" : "/etc/node-secrets";
+    $("np-dest").placeholder = (service ? "/var/node/" : "/var/www/") + ($("np-name").value.trim() || "<name>");
+  }
+  ["np-kind", "np-runner", "np-bg", "np-nginx", "np-review", "np-secrets", "np-name"].forEach(function (id) {
+    $(id).addEventListener(id === "np-name" ? "input" : "change", syncForm);
+  });
+
+  function openNewProject() {
+    editors();
+    syncForm();
+    $("np-result").classList.add("hidden");
+    $("f-new").classList.remove("hidden");
+    msg("np-msg");
+    openSheet($("sheet-new"));
+    api("project/hints").then(function (h) {
+      var fill = function (id, values) { var dl = $(id); dl.innerHTML = ""; values.forEach(function (x) { var o = el("option"); o.value = x; dl.append(o); }); };
+      fill("dl-reviewers", h.reviewers); fill("dl-users", h.users);
+      if (!$("np-host").value) $("np-host").value = h.uploadUrl;
+    }).catch(function () { });
+    setTimeout(function () { $("np-name").focus(); }, 250);
+  }
+
+  // As `bmfk project-config` prints it: one paste writes the file, private to its owner.
+  function shellWrite(file, content) {
+    var marker = "BMFK_EOF";
+    while (content.indexOf(marker) >= 0) marker += "_";
+    var dir = file.slice(0, file.lastIndexOf("/"));
+    return (dir ? "mkdir -p '" + dir + "' && " : "") + "umask 077 && cat > '" + file + "' <<'" + marker + "'\n" + content + "\n" + marker + "\nchmod 600 '" + file + "'";
+  }
+
+  function output(title, where, value, file) {
+    var box = el("div", "out"), head = el("div", "out-head"), t = el("div");
+    t.append(el("b", null, title), el("small", null, where));
+    var copy = el("button", "btn btn-ghost", "Copy"); copy.type = "button";
+    copy.addEventListener("click", function () {
+      navigator.clipboard.writeText(value).then(function () { copy.textContent = "Copied"; setTimeout(function () { copy.textContent = "Copy"; }, 1500); },
+        function () { toast("Copying is blocked here — select the text", true); });
+    });
+    head.append(t, copy);
+    if (file) {
+      var dl = el("button", "btn btn-ghost", "Download"); dl.type = "button";
+      dl.addEventListener("click", function () {
+        var a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([value + "\n"], { type: "application/json" })); a.download = file; a.click();
+        setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+      });
+      head.append(dl);
+    }
+    box.append(head, el("pre", null, value));
+    return box;
+  }
+
+  $("f-new").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    msg("np-msg");
+    Array.prototype.forEach.call(document.querySelectorAll("#f-new .f-err"), function (e) { e.textContent = ""; });
+    var v = function (id) { return $(id).value.trim(); }, E = editors();
+    var keysOf = function (pairs) { return pairs.map(function (p) { return p[0]; }); };
+    var config = E.config.get(), blue = E.blue.get(), green = E.green.get();
+    var newKey = $("np-key").value === "new";
+    var project = {
+      name: v("np-name"), description: v("np-desc"), kind: $("np-kind").value, runner: $("np-runner").value, destination: v("np-dest"),
+      ignoreDirectoryClean: $("np-keepfiles").checked, backup: $("np-backup").checked, install: $("np-install").checked,
+      omitDev: $("np-omitdev").checked, migrate: $("np-migrate").checked, chmod: v("np-chmod"),
+      configKeys: keysOf(config), secrets: { mode: $("np-secrets").value, path: v("np-secrets-path") },
+      systemd: { node_args: E.nodeArgs.get(), env: Object.fromEntries(E.env.get()), memory_max: v("np-mem-max"), memory_high: v("np-mem-high"),
+        stop_timeout: v("np-stop"), sandbox: $("np-sandbox").checked },
+      pm2Attributes: E.pm2.get(),
+      bluegreen: $("np-bg").checked ? { blueKeys: keysOf(blue), greenKeys: keysOf(green), bluePm2: E.bluePm2.get(), greenPm2: E.greenPm2.get(), onSwitch: v("np-onswitch") } : null,
+      nginx: $("np-nginx").checked ? { configDir: v("np-nginx-dir"), domain: v("np-domain"), upstreamName: v("np-upstream") } : null,
+      liveness: v("np-liveness"), readiness: v("np-readiness"), monitorUrl: v("np-monitor"),
+      review: $("np-review").checked ? { reviewers: E.reviewers.get(), mode: $("np-mode").value, ttlHours: v("np-ttl") } : null,
+      emails: E.emails.get(), phones: E.phones.get(), host: v("np-host"),
+      users: E.users.get(), allowedIps: E.ips.get(), unpack: $("np-unpack").checked
+    };
+    $("b-new-go").disabled = true;
+    var keys = newKey ? ed25519Pair().catch(function () { throw new Error("This browser can't make an Ed25519 key — choose \"I have a key\" and use npx bmfk deploy-key"); }) : Promise.resolve(null);
+    keys.then(function (pair) {
+      return api("project/draft", { project: project, login: v("np-login") }).then(function (d) {
+        if (d.problems) {
+          var first = null;
+          Object.keys(d.problems).forEach(function (k) {
+            var e = $("e-" + k) || $("e-form");
+            e.textContent = d.problems[k];
+            if (!first) first = e;
+          });
+          if (first) first.scrollIntoView({ behavior: "smooth", block: "center" });
+          return;
+        }
+        // The values were never sent: they go into the file here.
+        var p = d.project;
+        config.forEach(function (x) { p.config[x[0]] = x[1]; });
+        if (p.bluegreen) {
+          blue.forEach(function (x) { p.bluegreen.blue_config[x[0]] = x[1]; });
+          green.forEach(function (x) { p.bluegreen.green_config[x[0]] = x[1]; });
+        }
+        var empty = config.filter(function (x) { return !x[1]; }).map(function (x) { return x[0]; });
+        var deploy = JSON.stringify(d.deploy, null, 4).replace("__PRIVATE_KEY__", pair ? pair.privateKey : "<privateKey from your deploy.json>");
+        var out = $("np-out"); out.innerHTML = "";
+        out.append(output("1. Project config", "On the deployer, as the user it runs as: paste into an SSH session (writes " + d.path + ", mode 600). Picked up without a restart.", shellWrite(d.path, JSON.stringify(p, null, 4))));
+        if (pair) out.append(output("2. Deployer user", d.user.known
+          ? "\"" + v("np-login") + "\" exists in setup.json: replace its publicKey (npx bmfk setup-config → k), or the old key stops working for this user."
+          : "Add to \"users\" in the deployer's setup.json (npx bmfk setup-config → 1, then k).", JSON.stringify({ login: v("np-login"), publicKey: pair.publicKey }, null, 4)));
+        out.append(output((pair ? "3" : "2") + ". deploy.json", "On your machine, in the project folder. It deploys on its own — never commit or share it." + (pair ? " The private key was made in this browser and is not kept anywhere." : ""), deploy, "deploy.json"));
+        var notes = $("np-notes"); notes.innerHTML = "";
+        (empty.length ? ["Fill in on the server: " + empty.join(", ")] : []).concat(d.notes || []).forEach(function (n) { notes.append(el("li", null, n)); });
+        $("f-new").classList.add("hidden");
+        $("np-result").classList.remove("hidden");
+        $("sheet-new").scrollTop = 0;
+      });
+    }).catch(function (e) { msg("np-msg", "err", e.message); })
+      .then(function () { $("b-new-go").disabled = false; });
+  });
+  $("b-new-back").addEventListener("click", function () { $("np-result").classList.add("hidden"); $("f-new").classList.remove("hidden"); });
+
+  // ---- users and secrets: entries to paste; passwords are hashed on the deployer, keys made here ----
+  var ABOUT = {
+    deployer: 'An Ed25519 key pair made in this browser: the public key goes to setup.json, the private key into this user\'s deploy.json. Only signed deploys are accepted by default.',
+    reviewer: 'Signs in on the review page from the emailed link, with this password and 2FA set up at the first sign-in.',
+    operator: 'Signs in to this hub. The same login as a reviewer uses the reviewer\'s 2FA.',
+    monitor: 'Signs in to a project\'s monitor (sm/html) with this password and 2FA. Goes into that project\'s access.json.',
+    documentation: 'Signs in to a project\'s API documentation (doc/html). Goes into that project\'s access.json.',
+    token: 'A project token: the hash goes into the project config on the deployer, the token into deploy.json.',
+    ms: 'An Ed25519 key pair for signed calls between services. A new pair for every service.'
+  };
+  var WHERE = {
+    reviewer: ['reviewers', 'setup.json', 'the deployer\'s setup.json', 'npx bmfk setup-config, then 5'],
+    operator: ['operators', 'setup.json', 'the deployer\'s setup.json', 'npx bmfk setup-config, then o'],
+    monitor: ['monitor', 'access.json', 'the project\'s ~/.bmfk/<project>/access.json', 'npx bmfk access-config'],
+    documentation: ['documentation', 'access.json', 'the project\'s ~/.bmfk/<project>/access.json', 'npx bmfk access-config']
+  };
+  var credEd = null;
+  function strongPassword() {
+    var A = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_.!@#%+=', out = '', b = crypto.getRandomValues(new Uint8Array(64));
+    for (var i = 0; i < b.length && out.length < 20; i++) if (b[i] < 256 - 256 % A.length) out += A[b[i] % A.length];
+    return out;
+  }
+  function syncCred() {
+    var k = $('c-kind').value;
+    text('c-about', ABOUT[k]);
+    Array.prototype.forEach.call(document.querySelectorAll('#f-cred .c-only'), function (e) { e.classList.toggle('hidden', e.dataset.for !== k); });
+    Array.prototype.forEach.call(document.querySelectorAll('#f-cred .c-login'), function (e) { e.classList.toggle('hidden', k === 'token' || k === 'ms'); });
+    Array.prototype.forEach.call(document.querySelectorAll('#f-cred .c-pass'), function (e) { e.classList.toggle('hidden', k === 'deployer' || k === 'token' || k === 'ms'); });
+  }
+  $('c-kind').addEventListener('change', syncCred);
+  $('c-regen').addEventListener('click', function () { $('c-pass').value = strongPassword(); });
+  $('b-cred').addEventListener('click', function () {
+    if (!credEd) { credEd = { projects: kvEditor('kv-c-projects'), endpoints: listEditor('l-c-endpoints') }; credEd.projects.reset([['*', 'analytic']]); }
+    $('c-result').classList.add('hidden'); $('f-cred').classList.remove('hidden'); msg('c-msg');
+    if (!$('c-pass').value) $('c-pass').value = strongPassword();
+    syncCred();
+    openSheet($('sheet-cred'));
+  });
+  $('b-cred-back').addEventListener('click', function () {
+    $('c-result').classList.add('hidden'); $('f-cred').classList.remove('hidden');
+    $('c-login').value = ''; $('c-pass').value = strongPassword();
+  });
+
+  function credResult(blocks) {
+    var out = $('c-out'); out.innerHTML = '';
+    blocks.forEach(function (b) { out.append(output(b[0], b[1], b[2], b[3])); });
+    $('f-cred').classList.add('hidden'); $('c-result').classList.remove('hidden');
+    $('sheet-cred').scrollTop = 0;
+  }
+
+  $('f-cred').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    msg('c-msg');
+    Array.prototype.forEach.call(document.querySelectorAll('#f-cred .f-err'), function (e) { e.textContent = ''; });
+    var k = $('c-kind').value, login = $('c-login').value.trim();
+    if (k === 'deployer' || k === 'ms') {
+      if (k === 'deployer' && !/^[A-Za-z0-9._@-]{1,64}$/.test(login)) { $('c-e-login').textContent = 'letters, digits, . _ - @'; return; }
+      ed25519Pair().then(function (pair) {
+        credResult(k === 'deployer' ? [
+          ['Entry for setup.json, users', 'On the deployer (npx bmfk setup-config, or by hand). Not a secret.', JSON.stringify({ login: login, publicKey: pair.publicKey }, null, 4)],
+          ['Private key for deploy.json', '"privateKey" in the deploy.json that signs in as "' + login + '". A secret: shown once, never commit it.', pair.privateKey]
+        ] : [
+          ['Private key', '"privateKey" of this service (host or caller). A secret: shown once, keep it out of git.', pair.privateKey],
+          ['Public key', 'Not a secret. A caller\'s goes to the host\'s clients: { "<kid>": { publicKey } }; a host\'s to each caller\'s hostPublicKey.', pair.publicKey]
+        ]);
+      }).catch(function () { msg('c-msg', 'err', 'This browser can\'t make an Ed25519 key: use ' + (k === 'ms' ? 'npx bmfk ms-key' : 'npx bmfk deploy-key')); });
+      return;
+    }
+    var body = { kind: k, login: login, password: $('c-pass').value, email: $('c-email').value.trim(), role: $('c-role').value,
+      projects: credEd.projects.get(), endpoints: credEd.endpoints.get() };
+    $('b-cred-go').disabled = true;
+    api('credentials', body).then(function (d) {
+      if (d.problems) {
+        Object.keys(d.problems).forEach(function (f) { var e = $('c-e-' + f); if (e) e.textContent = d.problems[f]; else msg('c-msg', 'err', d.problems[f]); });
+        return;
+      }
+      if (k === 'token') return credResult([
+        ['Hash for the project config', '"token" in <projects_path>/<project>.json on the deployer. Not a secret.', d.hash],
+        ['Token for deploy.json', '"token" in the project\'s deploy.json. A secret: shown once.', d.token]
+      ]);
+      var w = WHERE[k];
+      credResult([
+        ['Password of ' + login, 'Give it over a safe channel. Shown once: the entry holds only its hash.', body.password],
+        ['Entry for ' + w[1] + ', "' + w[0] + '"', 'Paste into the "' + w[0] + '" list of ' + w[2] + ' (or: ' + w[3] + '). Picked up without a restart.', JSON.stringify(d.entry, null, 4)]
+      ]);
+    }).catch(function (e) { msg('c-msg', 'err', e.message); })
+      .then(function () { $('b-cred-go').disabled = false; });
+  });
+
+  $("b-logout").addEventListener("click", function () {
+    api("logout").catch(function () { }).then(function () { signedOut(); });
+  });
+
+  // ---- passkeys of this operator ----
+  function renderKeys(list) {
+    var box = $("key-list"); box.innerHTML = "";
+    if (!list.length) box.append(el("div", "hint", "No devices yet."));
+    list.forEach(function (k) {
+      var row = el("div", "key"), info = el("div");
+      info.append(el("span", null, k.name), el("small", null, "added " + new Date(k.createdAt).toLocaleDateString() + (k.lastUsedAt ? " · used " + new Date(k.lastUsedAt).toLocaleString() : "")));
+      var rm = el("button", null, "Remove"); rm.type = "button";
+      rm.addEventListener("click", function () { api("passkey/remove", { id: k.id }).then(renderKeys).catch(function (e) { msg("key-msg", "err", e.message); }); });
+      row.append(info, rm); box.append(row);
+    });
+    text("k-count", list.length ? list.length + (list.length === 1 ? " device" : " devices") : "Off");
+  }
+  function prefetchKeyOptions() { keyOptions = null; api("passkey/options").then(function (o) { keyOptions = o; }).catch(function (e) { msg("key-msg", "err", e.message); }); }
+
+  $("b-keys").addEventListener("click", function () {
+    var box = $("keys"), opening = box.classList.contains("hidden");
+    box.classList.toggle("hidden", !opening);
+    $("k-chev").style.transform = opening ? "rotate(90deg)" : "";
+    if (!opening) return;
+    msg("key-msg");
+    if (!$("key-name").value) $("key-name").value = /iPhone|iPad/.test(navigator.userAgent) ? "iPhone" : /Android/.test(navigator.userAgent) ? "Android" : /Mac/.test(navigator.userAgent) ? "Mac" : "";
+    api("passkey/list").then(renderKeys).catch(function (e) { msg("key-msg", "err", e.message); });
+    prefetchKeyOptions();
+  });
+
+  $("f-key").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    msg("key-msg");
+    var o = keyOptions;
+    if (!o) return msg("key-msg", "err", "Not ready yet — try again in a moment.");
+    keyOptions = null;
+    $("b-key").disabled = true;
+    var pk = Object.assign({}, o, {
+      challenge: fromB64u(o.challenge),
+      user: Object.assign({}, o.user, { id: fromB64u(o.user.id) }),
+      excludeCredentials: o.excludeCredentials.map(function (c) { return { type: c.type, id: fromB64u(c.id) }; })
+    });
+    navigator.credentials.create({ publicKey: pk })
+      .then(function (cred) {
+        if (!cred) throw new Error("No passkey was created");
+        return api("passkey/register", { name: $("key-name").value.trim() || undefined, totp: $("key-code").value.trim(),
+          credential: { id: cred.id, attestationObject: toB64u(cred.response.attestationObject), clientDataJSON: toB64u(cred.response.clientDataJSON) } });
+      })
+      .then(function (list) { renderKeys(list); $("key-code").value = ""; msg("key-msg", "ok", "Added. Next time sign in with Face ID / Touch ID instead of the code."); })
+      .catch(function (e) { msg("key-msg", "err", passkeyError(e)); })
+      .then(function () { $("b-key").disabled = false; prefetchKeyOptions(); });
+  });
+
+  // ---- start ----
+  if (session) api("me").then(function () { openHub(); }).catch(function (e) { if (e.offline) { openHub(); } else if (session) signedOut(); });
+  else showLogin();
+})();
+</script>
+</body>
+</html>

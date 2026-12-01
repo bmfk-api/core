@@ -40,7 +40,7 @@ under requirement 6: changes reviewed by someone other than the author (6.2.3.1)
 
 | Requirement | What the framework does | What stays with you |
 |---|---|---|
-| 10.2.1 — audit logs of access and changes | review history records every upload and decision with user, time, IP and archive hash; failed deployer sign-ins are logged with the reason | central log collection, retention for 12 months, daily review |
+| 10.2.1 — audit logs of access and changes | the deploy journal records every deploy, switch, rollback, restore, review decision and project config change with user, time, IP, outcome and archive hash, kept compressed and never shortened; review history records every upload and decision; failed deployer sign-ins are logged with the reason | central log collection, retention for 12 months, daily review |
 | 10.6 — time synchronization | — | NTP on every server |
 | 11.4 — penetration testing | — | testing the application, monitor and deployer endpoints |
 

@@ -2,7 +2,7 @@ import { useEffect, useState, type InputHTMLAttributes, type ReactNode } from "r
 import {
     buildProject, projectConfigPath, projectNameProblem, deployUrlProblem, deployerLoginProblem, accessLoginProblem,
     passwordProblem, MONITOR_ROLES, type TMonitorRoleName, parseDoc, addDeployerUser, addReviewer, addMonitorUser,
-    addDocumentationUser, listOf, shellWrite, settingsProblems, type IUnitSettings,
+    addDocumentationUser, listOf, shellWrite, settingsProblems, type IUnitSettings, addOperator, operatorProjects, monitorUrlProblem,
 } from "../../../packages/api/src/apiServer/deployment/ConfigRules";
 import { ed25519Pair, ed25519Supported, hashSecret, isPublicKey, publicKeyOf, randomHex } from "../lib/keys";
 import { IconCheck, IconCopy, IconShield } from "../components/icons";
@@ -135,10 +135,13 @@ function ProjectTab() {
     const [nginx, setNginx] = useState(false);
     const [nginxDir, setNginxDir] = useState("/etc/nginx/node-projects");
     const [domain, setDomain] = useState("");
+    const [monitorUrl, setMonitorUrl] = useState("");
     const [review, setReview] = useState(false);
     const [reviewers, setReviewers] = useState("");
     const [mode, setMode] = useState<"any" | "all">("any");
     const [emails, setEmails] = useState("");
+    const [deployers, setDeployers] = useState("");
+    const [projectIps, setProjectIps] = useState("");
     const [busy, setBusy] = useState(false);
     const [out, setOut] = useState<{ project: string, deploy: string, user?: string, path: string, runner: "pm2" | "systemd" | null } | null>(null);
     const [failure, setFailure] = useState<string | null>(null);
@@ -166,6 +169,9 @@ function ProjectTab() {
         keys: keys.find(k => !/^[A-Za-z0-9_]+$/.test(k)) ? "letters, digits and _ only" : null,
         ports: bg && (!/^\d{2,5}$/.test(bluePort) || !/^\d{2,5}$/.test(greenPort) || bluePort === greenPort) ? "two different ports" : null,
         reviewers: review && !listOf(reviewers).length ? "at least one reviewer login from setup.json" : null,
+        monitorUrl: service && monitorUrl.trim() ? monitorUrlProblem(monitorUrl.trim()) : null,
+        deployers: listOf(deployers).find(u => deployerLoginProblem(u)) ? "logins: letters, digits, . _ - @" : listOf(deployers).length && !listOf(deployers).includes(login) ? `add "${login}" too — deploy.json signs in as that user` : null,
+        projectIps: listOf(projectIps).find(ip => !/^[0-9a-fA-F:.]+(\/\d{1,3})?$/.test(ip)) ? "IPs or CIDR subnets" : null,
         projectsPath: absProblem(projectsPath),
         systemd: systemdProblem,
     };
@@ -188,6 +194,8 @@ function ProjectTab() {
                 email: listOf(emails),
                 bluegreen: service && bg ? { bluePort, greenPort, onSwitch: onSwitch.trim().split(/\s+/).filter(Boolean) } : undefined,
                 nginx: nginx ? { configDir: nginxDir, domain: domain.trim() || undefined } : undefined,
+                monitorUrl: monitorUrl.trim() || undefined,
+                users: listOf(deployers), allowedIps: listOf(projectIps),
                 review: review ? { reviewers: listOf(reviewers), mode, ttlHours: 24 } : undefined,
             }, { token, tokenHash: await hashSecret(token), privateKey });
             const path = projectConfigPath(projectsPath, name);
@@ -256,12 +264,18 @@ function ProjectTab() {
                     <Field label="nginx config folder"><Input value={nginxDir} set={setNginxDir} /></Field>
                     <Field label="Domain"><Input value={domain} set={setDomain} placeholder="shop.example.com" /></Field>
                 </div>}
+                {service && <Field label="Monitor URL" hint={<>Optional: what the deployer's hub opens. Empty — <code>https://&lt;domain&gt;</code> with the app's monitor path.</>} error={problems.monitorUrl}>
+                    <Input value={monitorUrl} set={setMonitorUrl} placeholder={`https://${domain.trim() || "shop.example.com"}/api/sm/html`} />
+                </Field>}
                 <Check checked={review} set={setReview}>Deploys wait for a reviewer's approval</Check>
                 {review && <div className="cfg-row">
                     <Field label="Reviewers" hint="Logins from setup.json" error={problems.reviewers}><Input value={reviewers} set={setReviewers} placeholder="lead, cto" /></Field>
                     <Field label="Approval" group><Choice value={mode} set={setMode} options={[["any", "Any one"], ["all", "All"]]} /></Field>
                 </div>}
                 <Field label="Emails for deploy events" hint="Optional, comma-separated"><Input value={emails} set={setEmails} /></Field>
+                <h3>Who may deploy it <span className="cfg-optional">optional</span></h3>
+                <Field label="Deployer users" hint="Logins from setup.json, comma-separated; empty — every user" error={problems.deployers}><Input value={deployers} set={setDeployers} placeholder="ci, igor" /></Field>
+                <Field label="Addresses" hint="IPs and subnets, on top of setup.json allowed_ips; empty — those only" error={problems.projectIps}><Input value={projectIps} set={setProjectIps} placeholder="203.0.113.7, 10.8.0.0/24" /></Field>
 
                 <button className="btn btn-primary" type="submit" disabled={!ready || busy}>{busy ? "Generating…" : out ? "Generate again" : "Generate"}</button>
                 {failure && <div className="cfg-error">{failure}</div>}
@@ -291,7 +305,11 @@ function SetupTab() {
     const [rLogin, setRLogin] = useState("");
     const [rEmail, setREmail] = useState("");
     const [rPass, setRPass] = useState("");
+    const [oLogin, setOLogin] = useState("");
+    const [oPass, setOPass] = useState("");
+    const [oProjects, setOProjects] = useState("*:analytic");
     const [ips, setIps] = useState("");
+    const [hubIps, setHubIps] = useState("");
     const [reviewUrl, setReviewUrl] = useState("");
     const [watchdog, setWatchdog] = useState(true);
     const [setupPath, setSetupPath] = useState("~/.bmfk/bmfk-deployer/setup/setup.json");
@@ -313,9 +331,26 @@ function SetupTab() {
         if (d.apply(addReviewer(d.doc, { login: rLogin, passwordHash: await hashSecret(rPass), email: rEmail.trim() }))) { setRLogin(""); setREmail(""); setRPass(""); }
         setBusy(false);
     };
+    // A reviewer's login with an empty password: the operator reuses the reviewer's password and 2FA.
+    const sameReviewer = (d.doc.reviewers ?? []).find((r: any) => r.login === oLogin.trim());
+    const addOp = async () => {
+        const projects = operatorProjects(oProjects);
+        if (projects.error) return d.setError("operator projects: " + projects.error);
+        let passwordHash: string;
+        if (sameReviewer && !oPass) passwordHash = sameReviewer.password;
+        else {
+            const p = passwordProblem(oPass);
+            if (p) return d.setError("operator password: " + p);
+            setBusy(true);
+            passwordHash = await hashSecret(oPass);
+            setBusy(false);
+        }
+        if (d.apply(addOperator(d.doc, { login: oLogin.trim(), passwordHash, projects: projects.projects! }))) { setOLogin(""); setOPass(""); }
+    };
 
     const doc: Doc = { ...d.doc };
     if (listOf(ips).length) doc.allowed_ips = listOf(ips);
+    if (listOf(hubIps).length) doc.hub_allowed_ips = listOf(hubIps);
     if (reviewUrl.trim()) doc.review_url = reviewUrl.trim();
     if (watchdog) doc.watchdog = true; else delete doc.watchdog;
     const text = json(doc);
@@ -341,8 +376,19 @@ function SetupTab() {
                 <Entries items={d.doc.reviewers} list="reviewers" d={d} describe={r => r.email} />
                 <Field label="Review page URL" hint="https://<deployer domain>/api/review/html"><Input value={reviewUrl} set={setReviewUrl} /></Field>
 
+                <h3>Hub operators <span className="cfg-optional">optional</span></h3>
+                <Field label="Login" hint={sameReviewer ? "A reviewer: leave the password empty to reuse theirs, with the same 2FA" : "The same login as a reviewer shares their 2FA"}
+                    error={oLogin && deployerLoginProblem(oLogin.trim())}><Input value={oLogin} set={setOLogin} /></Field>
+                <Field label="Password" hint={sameReviewer ? "Empty — the reviewer's password" : "At least 12 characters. 2FA is set up at the first sign-in."}><Input value={oPass} set={setOPass} type="password" autoComplete="new-password" /></Field>
+                <Field label="Projects and monitor roles" hint={<>project:role, comma-separated; <code>*</code> — every project. Roles: {Object.entries(MONITOR_ROLES).map(([r, w]) => `${r} (${w})`).join(", ")}</>}>
+                    <Input value={oProjects} set={setOProjects} placeholder="shop:admin, *:analytic" />
+                </Field>
+                <button type="button" className="btn" disabled={!oLogin.trim() || busy} onClick={addOp}>{busy ? "Hashing…" : "Add operator"}</button>
+                <Entries items={d.doc.operators} list="operators" d={d} describe={o => Object.entries(o.projects ?? {}).map(([p, r]) => `${p}: ${r}`).join(", ")} />
+
                 <h3>Settings</h3>
                 <Field label="Addresses allowed to deploy" hint="IPs and subnets, comma-separated; empty — any (not recommended)"><Input value={ips} set={setIps} placeholder="203.0.113.7, 10.8.0.0/24" /></Field>
+                <Field label="Addresses that may open the hub" hint="IPs and subnets, e.g. the office and the VPN; empty — the addresses above"><Input value={hubIps} set={setHubIps} placeholder="10.8.0.0/24" /></Field>
                 <Check checked={watchdog} set={setWatchdog}>Watch the projects: crashes, readiness and health alerts go to Telegram and the projects' emails</Check>
                 <Field label="Path of setup.json on the server" hint="~ is the home folder of the user the deployer runs as" error={absProblem(setupPath)}><Input value={setupPath} set={setSetupPath} /></Field>
                 {d.error && <div className="cfg-error">{d.error}</div>}

@@ -9,6 +9,7 @@ import { askHidden } from "./HashPassword";
 import { palette } from "./cliCommon";
 import { ask, askValid, yes, list, tokens } from "./cliPrompt";
 import { findDeployer } from "./DeployerInit";
+import { IpAllowList } from "../helper/IpAllowList";
 
 /**
  * `bmfk project-config` — asks for a project's deploy settings and produces:
@@ -145,6 +146,14 @@ export async function ProjectConfigWizard(): Promise<void> {
                 "    Until then the deployer refuses this project's uploads."));
         }
     }
+
+    // Who and from where may deploy this project, on top of setup.json.
+    const users = list(await askValid("Deployer users who may deploy this project, comma-separated (empty = every user)", "",
+        v => list(v).find(u => !/^[A-Za-z0-9._@-]{1,64}$/.test(u)) ? "logins: letters, digits, . _ - @" : null));
+    if (users.length) cfg.users = users;
+    const allowedIps = list(await askValid("Addresses that may deploy it, on top of setup.json allowed_ips (empty = those only)", "",
+        v => list(v).length ? IpAllowList.build(list(v)).error ?? null : null));
+    if (allowedIps.length) cfg.allowed_ips = allowedIps;
 
     // The same schema the deployer uses.
     const errors = await Validator.validateStructure(PROJECT_CONFIG_MODEL, cfg);

@@ -1,11 +1,10 @@
-import fs from "fs";
-import path from "path";
 import crypto from "crypto";
 import { MonitorAuth } from "../monitor/MonitorAuth";
 import { PasswordHash } from "../helper/PasswordHash";
 import { IPendingReview, ReviewStore } from "../deployment/ReviewStore";
 import { logError } from "../LogService";
 import { FailureCounter } from "../helper/FailureCounter";
+import { DeployerTotp } from "./DeployerTotp";
 
 export interface IReviewer { login: string, password: string, email: string }
 
@@ -22,8 +21,9 @@ export interface IReviewSession {
 // Sign-in for deploy reviewers: the personal link alone is not enough — login, password and a TOTP
 // code are required. 2FA is enrolled at the first sign-in (trust on first use, like the monitor).
 //
-// Enrollments live in <projects_path>/.review/reviewers-2fa.json (0600) and are read on every
-// sign-in, so deleting a reviewer's entry resets their 2FA at once.
+// Enrollments live in <projects_path>/.review/reviewers-2fa.json (0600, see DeployerTotp — shared
+// with the operators' hub) and are read on every sign-in, so deleting a reviewer's entry resets
+// their 2FA at once.
 export class ReviewAuth {
     static SESSION_IDLE_MS = 15 * 60 * 1000;
     static SESSION_MAX_MS = 60 * 60 * 1000;
@@ -34,42 +34,20 @@ export class ReviewAuth {
     private sessions = new Map<string, IReviewSession>();
     private enrollments = new Map<string, { login: string, secret: string, link: { project: string, sha256: string, linkHash: string }, createdAt: number }>();
     private failures = new FailureCounter(ReviewAuth.MAX_FAILED_ATTEMPTS, ReviewAuth.LOCKOUT_MS);
-    private readonly totpFile: string;
+    private readonly totp: DeployerTotp;
 
     constructor(private store: ReviewStore, private reviewers: () => IReviewer[], private issuer = "Deploy review") {
-        this.totpFile = path.join(store.dir, "reviewers-2fa.json");
+        this.totp = new DeployerTotp(store.dir);
     }
 
     // ---- 2FA store ----
 
-    // Only a missing file means "nobody enrolled yet". An unreadable or damaged one throws: read as
-    // empty, it would offer every reviewer a fresh enrollment and then overwrite the real secrets.
-    private readSecrets(): Record<string, { secret: string, enrolledAt: number }> {
-        let text: string;
-        try { text = fs.readFileSync(this.totpFile, "utf-8"); }
-        catch (e: any) {
-            if (e?.code === "ENOENT") return {};
-            throw new Error(`reviewers' 2FA store ${this.totpFile} can't be read (${e?.code ?? e})`);
-        }
-        let doc: any;
-        try { doc = JSON.parse(text); } catch { doc = null; }
-        if (!doc || typeof doc.users !== "object" || !doc.users || Array.isArray(doc.users))
-            throw new Error(`reviewers' 2FA store ${this.totpFile} is damaged`);
-        return doc.users;
-    }
-
     private secretFor(login: string): string | null {
-        const r = this.readSecrets()[login];
-        return r && typeof r.secret === "string" && r.secret.length > 0 ? r.secret : null;
+        return this.totp.secretFor(login);
     }
 
     private saveSecret(login: string, secret: string) {
-        fs.mkdirSync(path.dirname(this.totpFile), { recursive: true, mode: 0o700 });
-        const users = this.readSecrets();
-        users[login] = { secret, enrolledAt: Date.now() };
-        const tmp = this.totpFile + ".tmp";
-        fs.writeFileSync(tmp, JSON.stringify({ version: 1, users }, null, 2), { encoding: "utf-8", mode: 0o600 });
-        fs.renameSync(tmp, this.totpFile);
+        this.totp.save(login, secret);
     }
 
     // ---- lockout ----
@@ -119,7 +97,7 @@ export class ReviewAuth {
             return { enrollment: { enrollmentToken, secret: fresh, otpauthUri: uri, expiresInMs: ReviewAuth.ENROLLMENT_TTL_MS } };
         }
 
-        const totpError = MonitorAuth.verifyTotp("review:" + login, secret, String(totp ?? ""));
+        const totpError = MonitorAuth.verifyTotp(DeployerTotp.replayKey(login), secret, String(totp ?? ""));
         if (totpError) {
             this.fail(login);
             return { error: totpError };
@@ -144,7 +122,7 @@ export class ReviewAuth {
             logError(`Review 2FA enrollment of "${e.login}" refused: ${err?.message ?? err}`);
             return { error: "Sign-in is unavailable: the 2FA store needs the operator's attention." };
         }
-        const err = MonitorAuth.verifyTotp("review:" + e.login, e.secret, String(totp ?? ""));
+        const err = MonitorAuth.verifyTotp(DeployerTotp.replayKey(e.login), e.secret, String(totp ?? ""));
         if (err) return { error: err };
         this.saveSecret(e.login, e.secret);
         this.enrollments.delete(enrollmentToken);

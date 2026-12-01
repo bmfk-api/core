@@ -1,5 +1,96 @@
 # Changelog
 
+## 1.4.0 — 2026-11-29
+
+### Fixed
+
+- **`"true"` in a boolean field answered `500`.** The validator turned the string into `true`, then called
+  `.trim()` on it for the `"false"` check and threw. `"true"` and `"false"` (as in `?paused=true`) are
+  accepted again; other strings get `400`.
+
+### Monitor
+
+- **Installable (PWA)** on a phone or a computer: `sm/manifest.webmanifest`, a service worker (`sm/sw.js`)
+  that keeps only the page for an offline start and never caches API answers, and icons.
+- **Phone view** (a narrow screen or `?view=mobile`): version, uptime and slot, open health alerts, requests
+  and server errors per minute, latency p95, CPU, memory, event loop delay, database pools, and the last hour
+  of each — no logs. `?view=full` opens the whole console. A new dashboard endpoint `sm/summary` gives all of
+  it in one answer; requests, 5xx and latency are counted per minute for the last hour.
+- **TV view** (`?view=tv`): alerts at all times, the *Now*, *Traffic* and *Resources* screens in turn every
+  15 s. The TV is **paired** instead of signing in: it shows a code and a QR code, an admin approves it
+  (`sm/device/approve`, Settings → Devices), and the TV gets a token of its own — dashboard only, 30 days,
+  stored as a hash in `monitor-devices.json`, revoked in the monitor, and invalid once its approver is no
+  longer an admin. A code is valid for 10 minutes and works once; at most 5 pending codes per address.
+- **Passkeys** (Face ID, Touch ID, Windows Hello) can replace the TOTP code at sign-in: login + password +
+  passkey. Adding one needs a fresh TOTP code. WebAuthn is verified on `node:crypto` (ES256, EdDSA, RS256;
+  user verification required; single-use challenges; the signature counter checked), with no new
+  dependency; the public keys are kept in `monitor-passkeys.json`. Passkeys need https (or localhost) and
+  the page's address to match the `Host` header.
+- **Other services:** a list of other services' monitors kept in the browser (Settings → Hosts, and on the
+  sign-in screen); opening one goes to that service's own monitor.
+- Alerts and the summary: the server's memory in use is measured on Linux only. macOS reports only free
+  pages, so it always looked full and opened a `memory` alert.
+
+### Deployer
+
+- **Who may deploy a project, and from where.** A project config can list `users` (deployer logins from
+  `setup.json`) and `allowed_ips` (IPs and CIDR subnets). Deploys, switches and restores of that project from
+  anyone else get `403`, checked after the deployer's sign-in and its own `allowed_ips`. Unknown logins and
+  address lists that don't parse are reported at start; a broken list refuses every request for the project.
+  `bmfk project-config`, the website's generator and the hub's new-project form ask for both.
+
+### Deploy journal
+
+- The deployer writes down every deploy, upload for review, review decision, switch, rollback and restore:
+  who, from which address, when, the outcome or the error (redacted), the slot and whether it took the
+  traffic, the deployed version, the archive's SHA-256 and size, and the duration. Before, only blue-green
+  projects kept a short history (200 entries, without addresses or outcomes) in their state file.
+- Project config changes too: a project added or removed, and the names of the changed settings and config
+  keys — never values.
+- `<projects_path>/.audit/deploys-YYYY-MM.jsonl`, mode `600`, append-only; months older than the last three
+  are gzipped and kept, nothing is deleted.
+- Read it with **`bmfk history [config] [--all] [-n N]`** (new endpoint `pckg/history`, deployer user auth
+  like `status`), on the new **Deploys** page of the deployer's monitor (`sm/deploys`, roles `it` and
+  `admin`), and in the hub (`hub/history`, the operator's projects only).
+
+### Deployer hub
+
+- **One page for every project** (`<baseEndPoint>hub/html` on the deployer, behind `allowed_ips`): up or
+  down, blue-green slot, version, uptime, requests and 5xx per minute, event loop p99, heap and memory, and
+  open health alerts of each process — read over the control channel, refreshed every 15 s, trouble first.
+- **Operators**: a new `operators` list in `setup.json` — `login`, `password` (a hash), and `projects`:
+  project name (or `"*"`) → monitor role `admin`, `it` or `analytic`. Sign-in: password and a TOTP code,
+  enrolled at the first sign-in. The 2FA store is the reviewers' one (`.review/reviewers-2fa.json`): a
+  reviewer with the same login uses the same code, with no second enrollment. Lockout after 10 failures,
+  sessions end after 15 min idle or 8 h; an operator removed from `setup.json` is signed out at once.
+  Wrong passwords stored as plain text, unknown roles and duplicate logins are logged at start and reload.
+- **Face ID / Touch ID** in the hub as in the monitor: a passkey replaces the code (login + password +
+  passkey), added with a fresh code; kept in `<projects_path>/.hub/passkeys.json`.
+- **New project** (**+** in the hub, `hub/project/draft`, `hub/project/hints`): every setting of a project
+  config, with hints — process (systemd or pm2), config as key/value pairs, secrets file, deploy steps,
+  blue-green slots, nginx, health checks, monitor URL, review with reviewers from `setup.json`, emails and
+  phones — checked as the deployer checks it, given as a command to paste over SSH, the deployer user's public
+  key and `deploy.json`. Config values and the signing key stay in the browser; the token and its hash are
+  made on the deployer; nothing is written on the server.
+- **Who may open the hub:** `hub_allowed_ips` in `setup.json` (IPs and CIDR subnets). Set, the hub answers only
+  these addresses, whatever `allowed_ips` says; absent, `allowed_ips` decides. `bmfk setup-config` (h) and the
+  website's generator set it.
+- **Users and secrets** (the key button in the hub, `hub/credentials`): a login, a strong password generated in
+  the browser and the entry to paste for a deployer user (Ed25519 pair made in the browser), a deploy reviewer,
+  a hub operator, a monitor or documentation user (`access.json`), a project token, a microservice key.
+  Passwords are hashed on the deployer in the format each place checks; nothing is stored or logged.
+- **Open monitor** signs the operator in to the project's monitor without its own sign-in: the deployer
+  asks the app over the control socket (new operations `sso` and `sso-end`) for a ticket — single use, valid
+  for 60 s — and opens `<monitor>#sso=<ticket>`; the fragment never reaches a server log, and the page
+  takes it out of the address bar. The monitor (new endpoint `sm/sso`) opens a session `deployer:<login>`
+  with the role the deployer gave, for at most 1 h, even if the app has no monitor users of its own.
+  Signing out of the hub ends these sessions. Such a session can't add passkeys, pair displays or restart
+  the process. Where the monitor is: the project config's new `monitor_url`, or `https://<nginx.domain>`
+  with the app's monitor path.
+- Passkeys: `PasskeyStore` holds one store (the monitor's or the hub's); the reviewers' 2FA file is read
+  and written by `DeployerTotp`, shared by the review page and the hub, with one used-code record per
+  login across both.
+
 ## 1.3.0 — 2026-11-29
 
 ### Breaking

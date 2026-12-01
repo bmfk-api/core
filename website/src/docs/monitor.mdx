@@ -11,6 +11,7 @@ A web console for operations at `<baseEndPoint>sm/html`, plus the JSON API it us
 | Logs | the application log, incoming and outgoing request logs, the process's own output (its systemd journal, or pm2's log files) and nginx log files |
 | Threats | clients that look like they are probing: scanners, `/wp-login.php`, `../`, bursts of 404s |
 | Actions | change the log level; restart the process under systemd or pm2, with a graceful stop (password and 2FA code asked again, then the process name to confirm) |
+| Deploys | on a deployer only: the [deploy journal](/docs/deployer#deploy-journal) — who deployed, switched, restored what and when, and project config changes (roles `it` and `admin`) |
 
 Threat detection observes; it never blocks on its own. An admin can [block an address](/docs/ip-blocking)
 from the threats page.
@@ -61,6 +62,67 @@ creates and edits the file from a menu, types passwords hidden and stores them a
   previous access stays in force, and the reason is logged.
 - **Permissions.** Keep the file outside the deploy folders and `chmod 600` it. A warning is logged if other
   users can read it.
+
+## On a phone
+
+The monitor installs as an app (a PWA): open it in the phone's browser and choose *Add to Home Screen* (Safari)
+or *Install app* (Chrome). It works the same on a computer. On a narrow screen — or with `?view=mobile` — it
+shows the essentials only, without logs:
+
+- the service: version, uptime, live or standby slot;
+- open [health alerts](/docs/alerts);
+- now: requests and server errors per minute, latency p95, CPU, memory, event loop delay, database pools;
+- the last hour of each, per minute.
+
+`?view=full` opens the whole console on any screen. The app keeps only the page itself for offline start;
+nothing from the API is cached, and the session lives in memory as before.
+
+## On a TV
+
+Open `<baseEndPoint>sm/html?view=tv` in the TV's browser. The screen shows the alerts at all times and turns
+through *Now*, *Traffic* and *Resources* every 15 seconds. Nobody types a password and a 2FA code with a remote,
+so a TV is **paired** instead:
+
+1. The TV shows a code (`ABCD-EFGH`) and a QR code.
+2. An admin scans the QR with a phone signed in to the monitor, or enters the code under *Settings → Devices*,
+   and names the display.
+3. The TV gets a token of its own and shows the dashboard.
+
+- **Dashboard only.** A display reaches what the `analytic` role sees — no logs, threats, restarts or settings.
+- **30 days**, then it is paired again. *Settings → Devices* lists the displays, when each was last seen, and
+  revokes one at once. A display also stops working when the admin who approved it loses the `admin` role.
+- **Stored as a hash** on the server, in `monitor-devices.json` in the [data folder](/docs/options#data-folder);
+  the TV keeps its token in the browser. A code is valid for 10 minutes and works once.
+- `monitorAllowedIps` applies to displays too.
+
+## Face ID and Touch ID
+
+A passkey — Face ID, Touch ID, Windows Hello or a phone's screen lock — can replace the 2FA code at sign-in:
+the login and the password are still asked, the passkey stands for the code.
+
+1. Sign in with the 2FA code as usual, open *Settings → Face ID / passkeys*.
+2. Enter a fresh 2FA code and confirm with Face ID. The code is asked so that an open session alone can't add a
+   second factor.
+3. Next time: login, password (the password manager fills it in), *Sign in with Face ID / passkey*.
+
+- The authenticator app keeps working: for other devices, and when the phone is lost. Remove a lost device's
+  passkey in the same place, or delete its entry from `monitor-passkeys.json` in the data folder.
+- Passkeys need the monitor on **https** (or `localhost`) and the page's address to match the server's
+  `Host` header — behind nginx, pass it: `proxy_set_header Host $host;`.
+- The server keeps the public key only. Every sign-in is checked against it and a single-use challenge.
+
+## Other services
+
+*Settings → Hosts* (and *Other services* on the sign-in screen) keeps a list of other services' monitors in this
+browser. Opening one goes to that service's own monitor page, where you sign in with its users and 2FA; nothing
+is shared between services. The list holds addresses only.
+
+## From the deployer's hub
+
+Operators of the [deployer's hub](/docs/hub) open a project's monitor from there, without signing in again:
+the deployer gets a one-time ticket from the app over its control socket and opens the monitor with it. The
+session is `deployer:<login>` with the role the deployer's `operators` give, for at most 1 hour — even when the
+app has no monitor users. It can't add passkeys, pair a TV or restart the process.
 
 ## Restricting by address
 

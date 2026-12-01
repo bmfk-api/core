@@ -11,10 +11,11 @@ import { askHidden } from "./HashPassword";
 import { palette } from "./cliCommon";
 import { ask, askValid, yes, list } from "./cliPrompt";
 import { findDeployer } from "./DeployerInit";
+import { operatorProjects } from "./ConfigRules";
 
 /**
  * `bmfk setup-config [file|folder]` — edits the deployer's setup.json from a menu: deployer users
- * (stored as scrypt(sha256(login:password)), what the deployer checks), reviewers, allowed_ips and
+ * (stored as scrypt(sha256(login:password)), what the deployer checks), reviewers, hub operators, allowed_ips and
  * review_url. The deployer re-reads the file on change. Nothing is written until "save", and the
  * result is checked against the deployer's own schema.
  */
@@ -65,11 +66,17 @@ export async function SetupConfigWizard(target?: string): Promise<void> {
         for (const r of doc.reviewers ?? [])
             console.log(`  ${String(r.login).padEnd(20)} ${String(r.email ?? "").padEnd(28)} ${PasswordHash.isHash(r.password) ? dim("hashed password") : red("PLAIN-TEXT password")}`);
         console.log(bold("Allowed addresses") + "  " + (doc.allowed_ips?.length ? doc.allowed_ips.join(", ") : dim("any address")));
+        console.log(bold("Hub addresses") + "      " + (doc.hub_allowed_ips?.length ? doc.hub_allowed_ips.join(", ") : dim("as allowed addresses")));
         console.log(bold("Review page URL") + "    " + (doc.review_url || dim("not set")));
+        console.log(bold("Hub operators") + dim("  (<baseEndPoint>hub/html: every project and its monitor)"));
+        if (!doc.operators?.length) console.log(dim("  none"));
+        for (const o of doc.operators ?? [])
+            console.log(`  ${String(o.login).padEnd(20)} ${Object.entries(o.projects ?? {}).map(([p, r]) => `${p}: ${r}`).join(", ").padEnd(28)} ${PasswordHash.isHash(o.password) ? dim("hashed password") : red("PLAIN-TEXT password")}`);
     };
 
     const user = (login: string) => doc.users.find((u: any) => u.login === login);
     const reviewer = (login: string) => (doc.reviewers ?? []).find((r: any) => r.login === login);
+    const operator = (login: string) => (doc.operators ?? []).find((o: any) => o.login === login);
 
     async function password(question: string): Promise<string> {
         for (;;) {
@@ -173,9 +180,44 @@ export async function SetupConfigWizard(target?: string): Promise<void> {
                 console.log(yellow("  ⚠ Behind a proxy on this host, loopback lets every request through — use the clients' real addresses."));
             changed = true;
         }},
+        "h": { title: "set the hub's addresses (who may open the hub)", run: async () => {
+            const v = await askValid("  IPs and subnets, comma-separated (empty = the allowed addresses)", (doc.hub_allowed_ips ?? []).join(", "),
+                x => IpAllowList.build(list(x)).error ?? null);
+            const ips = list(v);
+            if (ips.length) doc.hub_allowed_ips = ips; else delete doc.hub_allowed_ips;
+            changed = true;
+        }},
         "9": { title: "set the review page URL", run: async () => {
             const v = await askValid("  URL (empty = none)", doc.review_url ?? "", x => !x || /^https?:\/\/\S+$/.test(x) ? null : "an http(s) URL");
             if (v) doc.review_url = v; else delete doc.review_url;
+            changed = true;
+        }},
+        "o": { title: "add a hub operator", run: async () => {
+            const login = await askValid("  login", "", v => !v ? "required" : operator(v) ? "already exists" : validLogin(v));
+            const projects = operatorProjects(await askValid("  projects and monitor roles (project:role, * for every project; roles admin, it, analytic)", "*:analytic",
+                v => operatorProjects(v).error ?? null)).projects!;
+            // The same person as a reviewer: the same password and the same 2FA, no second enrollment.
+            const r = reviewer(login);
+            const password_ = r && PasswordHash.isHash(r.password) && await yes(`  ${login} is a reviewer — use the reviewer's password?`, true)
+                ? r.password : await PasswordHash.hash(await password(`password for ${login}`));
+            doc.operators = [...(doc.operators ?? []), { login, password: password_, projects }];
+            console.log(green(`  ✓ operator ${login} added`) + dim(r ? " — signs in with the reviewer's 2FA" : " — 2FA is set up at the first sign-in in the hub"));
+            changed = true;
+        }},
+        "p": { title: "change a hub operator's projects or password", run: async () => {
+            const o = operator(await askValid("  login", "", v => operator(v) ? null : "no such operator"));
+            const current = Object.entries(o.projects ?? {}).map(([p, r]) => `${p}:${r}`).join(", ");
+            o.projects = operatorProjects(await askValid("  projects and monitor roles", current, v => operatorProjects(v).error ?? null)).projects!;
+            if (await yes("  set a new password?", false)) o.password = await PasswordHash.hash(await password(`new password for ${o.login}`));
+            console.log(green(`  ✓ ${o.login} updated`));
+            changed = true;
+        }},
+        "x": { title: "remove a hub operator", run: async () => {
+            const login = await askValid("  login", "", v => operator(v) ? null : "no such operator");
+            if (!(await yes(`  remove ${login}? They are signed out of the hub at once`, false))) return;
+            doc.operators = doc.operators.filter((o: any) => o.login !== login);
+            if (!doc.operators.length) delete doc.operators;
+            console.log(green(`  ✓ ${login} removed`));
             changed = true;
         }},
     };
