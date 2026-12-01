@@ -423,7 +423,7 @@ export class Validator {
 				if(typeof object[i] ==="string"){
 					if(object[i].trim().toLowerCase()==="true")
 						object[i]=true
-					if(object[i].trim().toLowerCase()==="false")
+					else if(object[i].trim().toLowerCase()==="false")
 						object[i]=false
 				}
 			}

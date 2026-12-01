@@ -20,6 +20,10 @@ export interface IMonitorSession {
     login: string;
     createdAt: number;
     lastSeenAt: number;
+    // A session opened from the deployer's hub ("deployer:<operator>"): the role comes from the
+    // deployer, not from this app's access list, and the session ends sooner.
+    role?: TMonitorRole;
+    maxMs?: number;
 }
 
 interface ITotpRecord { secret: string; enrolledAt: number; lastCounter: number; }
@@ -85,6 +89,7 @@ export class MonitorAuth {
             const dir = AppData.dir("");
             MonitorAuth.authFile = dir ? path.join(dir, "monitor-2fa.json") : null;
         }
+        MonitorAuth.ownFolder = !(authFile && authFile.length > 0) && !(authDir && authDir.length > 0);
         // Several projects can live on one server and may even share this file, so every
         // enrollment is namespaced by project — logins from different projects never collide.
         MonitorAuth.projectKey = (project && project.length > 0 ? project : "default");
@@ -101,6 +106,20 @@ export class MonitorAuth {
 
     // The file is watched like access.json: deleting a user's entry (or the whole file) takes
     // effect within a second — that user's sessions end and the next login enrolls again.
+    private static ownFolder = true;
+
+    /**
+     * Where another monitor store lives (passkeys, paired devices): next to the 2FA file — in the
+     * project's data folder as monitor-<kind>.json, or monitor-<kind>.<project>.json beside a
+     * configured monitorAuthDir / monitorAuthFile. null when 2FA is kept in memory only.
+     */
+    static storeFile(kind: string): string | null {
+        if (!MonitorAuth.authFile) return null;
+        const dir = path.dirname(MonitorAuth.authFile);
+        return path.join(dir, MonitorAuth.ownFolder ? `monitor-${kind}.json` : `monitor-${kind}.${MonitorAuth.fileSafe(MonitorAuth.projectKey)}.json`);
+    }
+
+    static get project(): string { return MonitorAuth.projectKey; }
     private static storeHash = "";
     private static refusedHash = "";
     private static storeWatcher: fs.FSWatcher | null = null;
@@ -439,9 +458,10 @@ export class MonitorAuth {
 
     /**
      * Verifies login + password (+ TOTP when the user has a secret).
+     * `secondFactor`, when given, replaces the TOTP code (a passkey): it returns null when it holds.
      * Returns the user, or a reason string — the caller decides what to reveal.
      */
-    static async authenticate(users: IMonitorUser[], login: string, password: string, totp?: string)
+    static async authenticate(users: IMonitorUser[], login: string, password: string, totp?: string, secondFactor?: (user: IMonitorUser) => string | null)
         : Promise<{ user?: IMonitorUser, error?: string, enrollmentRequired?: boolean }> {
 
         const locked = MonitorAuth.lockoutRemainingMs(login);
@@ -479,7 +499,7 @@ export class MonitorAuth {
             return { user: candidate, enrollmentRequired: true };
         }
 
-        const totpError = MonitorAuth.verifyTotp(login, secret, totp || "");
+        const totpError = secondFactor ? secondFactor(candidate) : MonitorAuth.verifyTotp(login, secret, totp || "");
         if (totpError) {
             MonitorAuth.registerFailure(login);
             return { error: totpError };
@@ -539,21 +559,58 @@ export class MonitorAuth {
 
     private static purgeSessions(now: number) {
         for (const [token, s] of MonitorAuth.sessions) {
-            if (now - s.lastSeenAt > MonitorAuth.SESSION_IDLE_MS || now - s.createdAt > MonitorAuth.SESSION_MAX_MS)
+            if (now - s.lastSeenAt > MonitorAuth.SESSION_IDLE_MS || now - s.createdAt > (s.maxMs ?? MonitorAuth.SESSION_MAX_MS))
                 MonitorAuth.sessions.delete(token);
         }
     }
 
-    static createSession(login: string): IMonitorSession {
+    static createSession(login: string, from?: { role: TMonitorRole, maxMs: number }): IMonitorSession {
         const now = Date.now();
         MonitorAuth.purgeSessions(now);
         const session: IMonitorSession = {
             token: crypto.randomBytes(32).toString("hex"),
-            login, createdAt: now, lastSeenAt: now,
+            login, createdAt: now, lastSeenAt: now, ...from,
         };
         MonitorAuth.sessions.set(session.token, session);
         return session;
     }
+
+    // ---- sign-in from the deployer's hub ----
+    // The deployer asks over the control socket (only the same OS user can connect to it) for a
+    // ticket for one of its operators; the operator's browser brings the ticket here in the URL
+    // fragment and gets a session. A ticket is good once, for a minute.
+    static SSO_TICKET_TTL_MS = 60 * 1000;
+    static SSO_SESSION_MAX_MS = 60 * 60 * 1000;
+    private static ssoTickets = new Map<string, { operator: string; role: TMonitorRole; expires: number }>();
+
+    static isRole(v: unknown): v is TMonitorRole { return typeof v === "string" && v in MonitorAuth.ROLE_CAPS; }
+
+    static issueSsoTicket(operator: string, role: TMonitorRole): string {
+        const now = Date.now();
+        for (const [h, t] of MonitorAuth.ssoTickets) if (t.expires < now) MonitorAuth.ssoTickets.delete(h);
+        if (MonitorAuth.ssoTickets.size >= 1000) MonitorAuth.ssoTickets.delete(MonitorAuth.ssoTickets.keys().next().value as string);
+        const ticket = crypto.randomBytes(32).toString("base64url");
+        MonitorAuth.ssoTickets.set(MonitorAuth.ticketHash(ticket), { operator, role, expires: now + MonitorAuth.SSO_TICKET_TTL_MS });
+        return ticket;
+    }
+
+    static redeemSsoTicket(ticket: string): IMonitorSession | null {
+        const h = MonitorAuth.ticketHash(String(ticket ?? ""));
+        const t = MonitorAuth.ssoTickets.get(h);
+        MonitorAuth.ssoTickets.delete(h);
+        if (!t || t.expires < Date.now()) return null;
+        return MonitorAuth.createSession("deployer:" + t.operator, { role: t.role, maxMs: MonitorAuth.SSO_SESSION_MAX_MS });
+    }
+
+    /** Ends the hub sessions of an operator (signed out of the hub); the count ended. */
+    static endSsoSessions(operator: string): number {
+        let n = 0;
+        for (const [token, s] of MonitorAuth.sessions)
+            if (s.role && s.login === "deployer:" + operator) { MonitorAuth.sessions.delete(token); n++; }
+        return n;
+    }
+
+    private static ticketHash(t: string) { return crypto.createHash("sha256").update(t).digest("hex"); }
 
     /** Returns the session and slides the idle window, or null when absent/expired. */
     static touchSession(token: string): IMonitorSession | null {

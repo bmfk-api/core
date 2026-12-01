@@ -51,8 +51,12 @@ Ed25519 private key into `deploy.json` and prints the public key for `setup.json
   ],
   "require_signature": false,                                       // omit it (default): signed requests only
   "allowed_ips": ["203.0.113.7", "10.8.0.0/24"],
+  "hub_allowed_ips": ["10.8.0.0/24"],                              // optional: who may open the hub, see Deployer hub
   "watchdog": true,                                                // crash, readiness and health alerts of the projects
-  "review_url": "https://deployer.example.com/api/review/html"   // optional, for deploy review: https only
+  "review_url": "https://deployer.example.com/api/review/html",  // optional, for deploy review: https only
+  "operators": [                                                   // optional: the hub, see Deployer hub
+    { "login": "igor", "password": "scrypt$16384$8$1$…", "projects": { "*": "admin" } }
+  ]
 }
 ```
 
@@ -81,8 +85,8 @@ The bot must be a member of the chat. The token is a secret: keep `setup.json` a
 leaks, revoke it in @BotFather. It is sent only to `api.telegram.org` and never written to logs or the
 monitor's journal. Changes apply without a restart; a failed send is logged and never stops a deploy.
 
-`npx {{cli}} setup-config <folder>` edits users, reviewers and allowed addresses from a menu and hashes
-passwords for you.
+`npx {{cli}} setup-config <folder>` edits users, reviewers, [hub operators](/docs/hub) and allowed addresses
+from a menu and hashes passwords for you.
 
 <Callout kind="warn" title="Behind nginx">
 Pass the real client address: `proxy_set_header X-Real-IP $remote_addr;`. Never add `127.0.0.1` to
@@ -105,9 +109,17 @@ checks the result against the deployer’s schema and saves both the project con
   "backup": true,     // copy the current version aside before each deploy
   "migrate": false,   // run `npm run migrate` before the process starts
   "omitDev": false,   // true: install without devDependencies (npm ci --omit=dev)
-  "config": { "DB_HOST": "…" }   // substituted into the shipped placeholders _{{DB_HOST}}_
+  "config": { "DB_HOST": "…" },  // substituted into the shipped placeholders _{{DB_HOST}}_
+  "monitor_url": "https://my-service.example.com/api/sm/html",  // optional: what the hub opens
+  "users": ["ci"],                  // optional: only these deployer users may deploy it
+  "allowed_ips": ["10.8.0.0/24"]     // optional: only from these addresses, on top of setup.json
 }
 ```
+
+- **`users` and `allowed_ips`** narrow who may deploy, switch and restore this project. Both are checked after
+  the deployer's own sign-in and `allowed_ips` from `setup.json`; anything else gets `403`, with the reason in
+  the log. A login that isn't in `setup.json`, or an address list that doesn't parse, is reported at start — and
+  a broken address list refuses every request for that project rather than letting it through.
 
 The `name` becomes the deployed `package.json` name, the data folder `~/.bmfk/<name>` and part of the
 state, backup, unit and secrets file names. So it is restricted: lowercase letters, digits, `.`, `_` and `-`,
@@ -201,6 +213,20 @@ String literals — so any value baked into the code — stay in clear text. Kee
 dedicated OS user.
 </Callout>
 
+## Deploy journal
+
+The deployer writes down every deploy, upload for review, review decision, switch, rollback and restore —
+who, from which address, when, the outcome (or the error), the slot, the deployed version, the archive's
+SHA-256 and how long it took — and every change of a project config: a project added or removed, and the
+names of the settings and config keys that changed (never their values).
+
+- **Where:** `<projects_path>/.audit/deploys-YYYY-MM.jsonl`, one line per event, mode `600`. Append-only: the
+  deployer never rewrites or deletes it. Months older than the last three are gzipped and kept.
+- **Reading it:** `npx {{cli}} history` (the project of `deploy.json`; `--all` for every project, `-n 100`
+  for more), the **Deploys** page of the deployer's own [monitor](/docs/monitor) (roles `it` and `admin`), and
+  the [hub](/docs/hub), where an operator sees the journal of their projects.
+- **Keep a copy elsewhere** for PCI DSS 10.3.3: ship `.audit/` to your central log store.
+
 ## CLI
 
 | Command | What it does |
@@ -212,6 +238,7 @@ dedicated OS user.
 | `{{cli}} deploy [config]` | build and upload the project |
 | `{{cli}} activate [config] [blue\|green]` | switch traffic to a slot |
 | `{{cli}} status [config]` | active and last deployed slot, recent history |
+| `{{cli}} history [config] [--all] [-n N]` | the deploy journal: who deployed, switched, restored what and when |
 | `{{cli}} backups [config]` | list backups |
 | `{{cli}} restore [config] [backup] [--yes]` | restore a backup |
 | `{{cli}} hash-password [--deployer]` | hash a password for the monitor or `setup.json` |
@@ -219,7 +246,7 @@ dedicated OS user.
 | `{{cli}} project-config` | build a project config step by step, plus a `deploy.json` |
 | `{{cli}} access-config [file]` | create or edit `access.json` |
 | `{{cli}} migrate-configs [folder] [--yes]` | hash plain-text secrets in existing config files, in place |
-| `{{cli}} setup-config [file\|folder]` | edit `setup.json`: users, keys, reviewers, allowed IPs |
+| `{{cli}} setup-config [file\|folder]` | edit `setup.json`: users, keys, reviewers, hub operators, allowed IPs |
 | `{{cli}} deploy-key [deploy.json]` | a deploy signing key: private into `deploy.json`, public for `setup.json` |
 | `{{cli}} ms-key` | a signing key pair for [microservice calls](/docs/microservices) |
 

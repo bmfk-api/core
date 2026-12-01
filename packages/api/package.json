@@ -50,7 +50,7 @@
     "provenance": true
   },
   "scripts": {
-    "build": "rm -rf dist && tsc && cp ./src/apiServer/monitor/index.html ./dist/apiServer/monitor/index.html && cp ./src/apiServer/documentation/index.html ./dist/apiServer/documentation/index.html && cp ./src/apiServer/review/index.html ./dist/apiServer/review/index.html && chmod +x ./dist/apiServer/deployment/cli.js",
+    "build": "rm -rf dist && tsc && cp ./src/apiServer/monitor/index.html ./dist/apiServer/monitor/index.html && cp ./src/apiServer/documentation/index.html ./dist/apiServer/documentation/index.html && cp ./src/apiServer/review/index.html ./dist/apiServer/review/index.html && cp ./src/apiServer/hub/index.html ./dist/apiServer/hub/index.html && chmod +x ./dist/apiServer/deployment/cli.js",
     "test": "rm -rf build-test && tsc -p tsconfig.test.json && node --test build-test/test/*.test.js",
     "test:coverage": "rm -rf build-test && tsc -p tsconfig.test.json && node --test --experimental-test-coverage build-test/test/*.test.js",
     "prepublishOnly": "npm run build && npm test"

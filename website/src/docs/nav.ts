@@ -35,6 +35,7 @@ export const groups: DocGroup[] = [
     { slug: "blue-green", title: "Blue-green", description: "Zero-downtime releases and rollbacks in seconds." },
     { slug: "backups", title: "Backups and restore", description: "Complete copies before every deploy, restored atomically." },
     { slug: "deploy-review", title: "Deploy review", description: "Four-eyes approval with a diff before anything reaches production." },
+    { slug: "hub", title: "Deployer hub", description: "Every project's state on one page, and its monitor in one click — with Face ID or Touch ID." },
   ] },
   { title: "Reference", items: [
     { slug: "options", title: "Options", description: "Every APIService option with its default." },

@@ -22,8 +22,11 @@ export const MAX_SOCKET_PATH = 100;
 // Lines longer than this are refused, both ways.
 export const MAX_LINE = 256 * 1024;
 
-export const CONTROL_OPS = ["ping", "metrics", "ready", "refresh-live", "loglevel", "alerts"] as const;
+export const CONTROL_OPS = ["ping", "metrics", "ready", "refresh-live", "loglevel", "alerts", "sso", "sso-end"] as const;
 export type ControlOp = typeof CONTROL_OPS[number];
+
+// sso: a one-time ticket that opens this app's monitor for a deployer operator, and where the monitor is.
+export interface IControlSso { ticket: string; path: string; expiresInMs: number }
 
 export const LOG_LEVEL_NAMES = ["all", "api", "info", "db", "warn", "error", "crit"] as const;
 

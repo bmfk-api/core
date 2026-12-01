@@ -17,6 +17,7 @@
 import { Deploy } from "./Deploy";
 import { Activate } from "./Activate";
 import { Status } from "./Status";
+import { History } from "./History";
 import { Backups } from "./Backups";
 import { Restore } from "./Restore";
 import { BackupManager } from "./BackupManager";
@@ -38,6 +39,7 @@ function usage(): never {
     console.error("  bmfk deploy [config.json]                 — build + upload the current project");
     console.error("  bmfk activate [config.json] [blue|green]  — switch blue-green slot (omit slot for lastDeployed)");
     console.error("  bmfk status [config.json]                 — show active / last deployed slot");
+    console.error("  bmfk history [config.json] [--all] [-n N] — who deployed, switched, restored what and when");
     console.error("  bmfk backups [config.json]                — list deploy backups");
     console.error("  bmfk restore [config.json] [backup] [--yes] — restore a backup (asks which, and confirms)");
     console.error("  bmfk hash-password [--deployer]          — hash a password for the monitor (or deployer setup.json)");
@@ -45,7 +47,7 @@ function usage(): never {
     console.error("  bmfk project-config                       — build a project config for the deployer, step by step");
     console.error("  bmfk access-config [file]                 — create or edit access.json (found in the project's code if omitted)");
     console.error("  bmfk migrate-configs [folder] [--yes]     — hash the secrets of old setup.json, project configs and access.json files");
-    console.error("  bmfk setup-config [file|folder]           — edit the deployer's setup.json: users, reviewers, allowed IPs");
+    console.error("  bmfk setup-config [file|folder]           — edit the deployer's setup.json: users, reviewers, hub operators, allowed IPs");
     console.error("  bmfk deploy-key [deploy.json]             — a signing key pair: private key into deploy.json, public key for setup.json");
     console.error("  bmfk ms-key                               — a signing key pair for a microservice host or caller");
     console.error("  bmfk migrate [folder] [--write]           — move a project from the legacy server 6.x (shows the plan; --write applies it)");
@@ -245,6 +247,11 @@ async function main() {
                 process.exit(1);
             }
             await Status(config);
+            break;
+        }
+
+        case "history": {
+            await History(rest);
             break;
         }
 

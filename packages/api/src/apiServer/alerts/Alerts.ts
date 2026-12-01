@@ -165,7 +165,13 @@ export class CpuDetector {
     }
 }
 
-export interface IMemorySample { heap: number; process: number | null; server: number }
+export interface IMemorySample { heap: number; process: number | null; server: number | null }
+
+// The server's memory in use, where the OS tells it honestly: Linux counts reclaimable cache as
+// available (MemAvailable); macOS reports only free pages, so it always looks full.
+export function serverMemoryPct(): number | null {
+    return process.platform === "linux" ? (1 - os.freemem() / os.totalmem()) * 100 : null;
+}
 
 export function memorySample(): IMemorySample {
     const m = process.memoryUsage();
@@ -173,7 +179,7 @@ export function memorySample(): IMemorySample {
     return {
         heap: m.heapUsed / v8.getHeapStatistics().heap_size_limit * 100,
         process: limit > 0 && limit < 2 ** 50 ? m.rss / limit * 100 : null,
-        server: (1 - os.freemem() / os.totalmem()) * 100,
+        server: serverMemoryPct(),
     };
 }
 
@@ -184,10 +190,11 @@ export class MemoryDetector {
     }
 
     conditions(now: number, s: IMemorySample = memorySample()): ICondition[] {
-        this.heap.add(s.heap, now); this.server.add(s.server, now);
+        this.heap.add(s.heap, now);
+        if (s.server !== null) this.server.add(s.server, now);
         if (s.process !== null) this.proc.add(s.process, now);
         const parts = ([["heap", this.heap.mean(now), "of the V8 heap limit"], ["process", s.process === null ? null : this.proc.mean(now), "of the process's memory limit"],
-            ["server", this.server.mean(now), "of the server's memory in use"]] as const).filter(p => p[1] !== null) as [string, number, string][];
+            ["server", s.server === null ? null : this.server.mean(now), "of the server's memory in use"]] as const).filter(p => p[1] !== null) as [string, number, string][];
         if (!parts.length) return [];
         const [, top, what] = parts.reduce((a, b) => b[1] > a[1] ? b : a);
         const active = top >= this.percent;

@@ -39,6 +39,7 @@ import { addReadinessCheck, ReadinessCheck } from './control/ReadinessChecks'
 import { onDrain } from './BaseService'
 import { Deployer } from './deployment/Deployer'
 import { Review } from './review/Review'
+import { Hub } from './hub/Hub'
 import { WebSocketServer as WsServer } from 'ws'
 import { WebSocketServer, WebSocketAuthorizer } from './WebSocketServer'
 
@@ -452,6 +453,7 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 			this.options.endpoints=[
 				new Deployer(),
 				new Review(this.deployer, this.options),
+				new Hub(this.deployer, this.options, this.options.deployer.projects_path),
 				new Documentation(this.options),
 				new Monitor(this.options),
 			]
@@ -860,6 +862,7 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 			version: this.version,
 			inFlight: () => this.inFlight,
 			connections: () => new Promise(res => server.getConnections((e, n) => res(e ? null : n))),
+			monitorPath: (this.options.baseEndPoint.endsWith("/") ? this.options.baseEndPoint : this.options.baseEndPoint + "/") + "sm/html",
 		});
 
 		const started = () => {
@@ -1014,7 +1017,7 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 		}
 
 		if(!ignoreHttpLogging)
-			S_STAT_REGISTRATE_REQUEST.invoke({ ...data, endpoint: data.endpoint ?? endpoint })
+			S_STAT_REGISTRATE_REQUEST.invoke({ ...data, endpoint: data.endpoint ?? endpoint, responseTime: Date.now() - requestTime })
 
 		
 		if(this.options.postproducer){

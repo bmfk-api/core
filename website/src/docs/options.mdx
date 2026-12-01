@@ -39,6 +39,8 @@ What has to survive restarts and deploys lives in one folder per project, outsid
   blocked-ips.json
   access.json         monitor and documentation users (option `access: ""`, the default)
   monitor-2fa.json    monitor 2FA enrollments
+  monitor-passkeys.json  monitor passkeys (public keys)
+  monitor-devices.json   paired displays (token hashes)
   uploads/            uploaded files while their request runs
   secrets[-<slot>].json  config values the deployer keeps out of the code (`"secrets": {}`)
   control[-<slot>].sock  the deployer's control channel to the app

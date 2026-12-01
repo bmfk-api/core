@@ -1,7 +1,7 @@
 import { BaseEndpoint } from "../BaseEndpoint";
 import DefaultErrors from "../structures/DefaultErrors";
 import { IRequest, IResponse } from "../structures/Interfaces";
-import { REQ_DEPLOYMENT_PROCEED, REQ_DEPLOYMENT_SWITCH, REQ_DEPLOYMENT_STATUS, REQ_DEPLOYMENT_SLOT, REQ_DEPLOYMENT_BACKUPS, REQ_DEPLOYMENT_RESTORE, REQ_DEPLOYER_PUBLIC_KEY } from "./DeployerService";
+import { REQ_DEPLOYMENT_PROCEED, REQ_DEPLOYMENT_SWITCH, REQ_DEPLOYMENT_STATUS, REQ_DEPLOYMENT_SLOT, REQ_DEPLOYMENT_BACKUPS, REQ_DEPLOYMENT_RESTORE, REQ_DEPLOYER_PUBLIC_KEY, REQ_DEPLOYMENT_HISTORY } from "./DeployerService";
 import { InterceptorSignedAuth } from "../interceptors/InterceptorSignedAuth";
 
 
@@ -73,6 +73,12 @@ export class Deployer extends BaseEndpoint{
                 endpoint:"restore",
                 handler: this.restore,
                 validationModel:{ name:"", token:"", backup:"" }
+            },
+            {
+                ignoreInterceptor:true,
+                endpoint:"history",
+                handler: this.history,
+                validationModel:{ name:"", $__name_optional:true, before:0, $__before_optional:true, limit:0, $__limit_optional:true }
             }
         ])
     }
@@ -106,6 +112,10 @@ export class Deployer extends BaseEndpoint{
 
     async restore(req:IRequest):Promise<IResponse<any>>{
         return await REQ_DEPLOYMENT_RESTORE.request({name:req.data.name, token:req.data.token, backup:req.data.backup, auth:req.headers.authorization, authLogin:req.headers["x-deployer-login"] as string, ip:req.ip, sig:await this.signed.verify(req)})
+    }
+
+    async history(req:IRequest):Promise<IResponse<any>>{
+        return await REQ_DEPLOYMENT_HISTORY.request({name:req.data.name, before:req.data.before, limit:req.data.limit, auth:req.headers.authorization, authLogin:req.headers["x-deployer-login"] as string, ip:req.ip, sig:await this.signed.verify(req)})
     }
 
     // No user auth: the per-project statusToken in the body is the credential.

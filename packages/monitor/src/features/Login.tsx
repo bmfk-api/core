@@ -9,6 +9,12 @@ import { ITheme } from "ui/src/theme/GlobalTheme";
 import { authForm, S_AUTH, S_AUTH_ERROR, S_AUTH_STATUS, S_ENROLL, S_ENROLLMENT, S_LOGOUT, TAuthForm } from "../services/Auth";
 import { QrCode } from "../components/QrCode";
 import { getPasswordFromBrowser, loadRemembered } from "../services/RememberMe";
+import { request_passkeyChallenge } from "../api/Request";
+import { getPasskey, passkeyError, passkeysAvailable } from "../lib/webauthn";
+import { VIEW } from "../lib/view";
+import { Pairing } from "./Pairing";
+import { HostList } from "./Settings";
+import { loadHosts } from "../services/Hosts";
 
 // The backend injects a real value here when it serves the app; only then is
 // the manual host field unnecessary.
@@ -82,9 +88,20 @@ const Field = styled.input<{ theme: ITheme }>`
 `;
 
 export const Login = () => {
+	const [password, setPassword] = useState(false);
+	const state = S_AUTH_STATUS.use([]);
+	if (VIEW === "tv" && !password && state !== "enroll") return <Pairing onPassword={() => setPassword(true)} />;
+	return <PasswordLogin />;
+};
+
+const PasswordLogin = () => {
 	const state = S_AUTH_STATUS.use([]);
 	const error = S_AUTH_ERROR.use([]);
 	const checking = state === "checking";
+	const [passkeys, setPasskeys] = useState(false);
+	const [challenge, setChallenge] = useState<{ challenge: string; rpId: string; timeout: number } | null>(null);
+	const [passkeyProblem, setPasskeyProblem] = useState<string | null>(null);
+	const [showHosts, setShowHosts] = useState(false);
 
 	const stored = useState(fromRemembered)[0];
 	const formRef = useRef<HTMLFormElement | null>(null);
@@ -122,6 +139,34 @@ export const Login = () => {
 		S_AUTH.invoke({ ...form, remember });
 		// Secrets are only needed for this one call; a TOTP code is single-use.
 		setForm(prev => ({ ...prev, password: "", totp: "" }));
+	};
+
+	// The challenge is fetched ahead: Safari wants the Face ID prompt to start right from the tap.
+	useEffect(() => {
+		let id = 0;
+		passkeysAvailable().then(ok => {
+			setPasskeys(ok);
+			if (!ok || !hasInjectedHost) return;
+			const load = () => request_passkeyChallenge().then(r => setChallenge(r.data ?? null));
+			load();
+			id = window.setInterval(load, 90_000);
+		});
+		return () => window.clearInterval(id);
+	}, []);
+
+	const canPasskey = !!challenge && form.login.trim().length > 0 && form.password.length > 0 && !checking;
+	const withPasskey = () => {
+		if (!canPasskey || !challenge) return;
+		setPasskeyProblem(null);
+		const used = challenge;
+		setChallenge(null);
+		getPasskey(used)
+			.then(passkey => {
+				S_AUTH.invoke({ ...form, totp: "", remember, passkey });
+				setForm(prev => ({ ...prev, password: "", totp: "" }));
+			})
+			.catch(e => setPasskeyProblem(passkeyError(e)))
+			.finally(() => request_passkeyChallenge().then(r => setChallenge(r.data ?? null)));
 	};
 
 	if (state === "enroll") return <Enroll />;
@@ -186,6 +231,21 @@ export const Login = () => {
 					<Button onClick={() => formRef.current?.requestSubmit()} disabled={!canSubmit || checking}>
 						{checking ? "Signing in…" : "Sign in"}
 					</Button>
+					{passkeys && hasInjectedHost && (
+						<>
+							<Button variant="secondary" onClick={withPasskey} disabled={!canPasskey}>
+								Sign in with Face ID / passkey
+							</Button>
+							<TypoCaption sx={{ fontSize: ".7rem" }}>
+								Instead of the 2FA code, once a passkey is added in Settings.
+							</TypoCaption>
+							{passkeyProblem && <TypoCaption sx={{ color: "#e05d5d" }}>{passkeyProblem}</TypoCaption>}
+						</>
+					)}
+					<TypoCaption sx={{ fontSize: ".72rem", cursor: "pointer", textDecoration: "underline" }} onClick={() => setShowHosts(v => !v)}>
+						{showHosts ? "Hide other services" : `Other services${loadHosts().length ? ` (${loadHosts().length})` : ""}`}
+					</TypoCaption>
+					{showHosts && <HostList />}
 				</FormEl>
 			</Panel>
 		</VBox>

@@ -1,0 +1,133 @@
+The hub is a page on the deployer: every project it runs, on one screen, and each project's
+[monitor](/docs/monitor) one click away — without signing in there again. On a phone, Face ID or Touch ID
+replaces the 2FA code.
+
+It lives on the deployer itself, at `<baseEndPoint>hub/html` — for example
+`https://deployer.example.com/api/hub/html`. Nothing is sent anywhere else.
+
+**Who may open it** is `hub_allowed_ips` in `setup.json` — IPs and CIDR subnets, typically the office and the VPN:
+
+```jsonc
+"allowed_ips": ["203.0.113.7"],          // who may deploy: the CI runner
+"hub_allowed_ips": ["10.8.0.0/24"]       // who gets the hub: the VPN
+```
+
+When it is set, the hub answers only these addresses, whatever `allowed_ips` says — so the CI runner can deploy
+but gets no hub, and operators on the VPN get the hub without being allowed to upload. When it is absent, the
+hub follows `allowed_ips`. A list that doesn't parse rejects the whole `setup.json` change, like `allowed_ips`.
+
+## What it shows
+
+For each project, refreshed every 15 seconds, with the ones in trouble first:
+
+- **Status:** OK, warning, critical (an open [health alert](/docs/alerts)), down (the process doesn't answer)
+  or no status (the deployer doesn't run it).
+- **Each process** — one, or both blue-green slots with the live one marked: version, uptime, requests and 5xx
+  answers per minute, event loop delay (p99), heap use and memory.
+- **Open health alerts**, as the app reports them.
+- **Open monitor**, with the role the operator has in that project.
+
+The figures come over the [control channel](/docs/processes#control-channel) — the unix socket in each app's
+data folder. The hub opens no network connection to the apps.
+
+**History** — in the header for all the operator's projects, or on a project's card for that one — shows the
+[deploy journal](/docs/deployer#deploy-journal): deploys, switches, rollbacks, restores, review decisions and
+config changes, with who, from where, the version and the outcome.
+
+**+** (New project) builds a complete project config step by step, with a hint at every field: the process
+(systemd limits, node flags, environment, or pm2 flags), config values as key/value pairs and where they go
+(a secrets file or the code), deploy steps, blue-green slots with their own values, nginx, health checks, the
+monitor address, deploy review with reviewers from `setup.json`, emails and phones for notifications, and who
+deploys. It checks the result as the deployer will, and gives the project config as a command to paste into an
+SSH session on the deployer, the deployer user's public key for `setup.json` and the `deploy.json` for your
+machine. Config values and the signing key stay in the browser: the deployer sees the keys only, and writes
+nothing — a project appears only when someone with SSH access pastes the command, so a hub session can't change
+what runs there.
+
+**The key button** (Users and secrets) makes credentials for every kind of account, with a strong password
+generated in the browser (or your own, 12+ characters) and the entry to paste where it belongs:
+
+| What | Entry for | Made |
+|---|---|---|
+| Deployer user | `setup.json` → `users` (public key), and `privateKey` for its `deploy.json` | Ed25519 pair, in the browser |
+| Deploy reviewer | `setup.json` → `reviewers` (login, password hash, email) | password hashed on the deployer |
+| Hub operator | `setup.json` → `operators` (login, password hash, projects and roles) | password hashed on the deployer |
+| Monitor user | the project's `access.json` → `monitor` (login, password hash, role) | password hashed on the deployer |
+| API documentation user | the project's `access.json` → `documentation` | password hashed on the deployer |
+| Project token | the project config's `token` (hash), and `token` for `deploy.json` | on the deployer |
+| Microservice key | `privateKey` of the service, its public key for the other side | Ed25519 pair, in the browser |
+
+Nothing is stored or logged: the password is shown once, and the entry holds only its hash. Same as the CLI
+commands (`hash-password`, `project-token`, `deploy-key`, `ms-key`) and the [config generator](/configure).
+
+## Operators
+
+Who may use the hub is a list of its own in `setup.json`, `operators`:
+
+```jsonc
+"operators": [
+  { "login": "igor", "password": "scrypt$16384$8$1$…", "projects": { "*": "admin" } },
+  { "login": "ann",  "password": "scrypt$16384$8$1$…", "projects": { "shop": "it", "blog": "analytic" } }
+]
+```
+
+- **`password`** is a hash from `npx {{cli}} hash-password`. Plain text is refused, with an error in the log.
+- **`projects`** maps a project name — or `"*"` for every project — to the role the operator gets in that
+  project's monitor: `admin` (everything), `it` (dashboard and logs) or `analytic` (dashboard only). A project
+  that isn't listed doesn't appear in the hub at all.
+- **Changes apply at once.** An operator removed from the file is signed out of the hub on the next request.
+
+`npx {{cli}} setup-config` adds, changes and removes operators from a menu, and the
+[config generator](/configure) has them in its deployer setup tab.
+
+### Sign-in
+
+Login, password and a 2FA code. At the first sign-in the hub shows a QR code for an authenticator app, as the
+monitor does.
+
+- **A reviewer is the same person.** An operator with the same login as a [reviewer](/docs/deploy-review)
+  uses the same 2FA code: the hub reads the reviewers' 2FA file, `.review/reviewers-2fa.json`. Copy the
+  reviewer's login and password hash into `operators` — no second enrollment.
+- **Lockout:** 30 minutes after 10 failed sign-ins.
+- **Sessions** end after 15 minutes without activity or 8 hours, and when the tab is closed.
+
+### Face ID and Touch ID
+
+Signed in with the code, open **Face ID / Touch ID** and add the device with a fresh code. From then on the
+sign-in is login, password and the passkey — Face ID, Touch ID, Windows Hello or a phone's screen lock — instead
+of the code. The code keeps working on other devices and if the phone is lost.
+
+Passkeys need the deployer on https (or localhost), and the page's address must match the `Host` header the
+deployer sees. They are kept in `<projects_path>/.hub/passkeys.json` (mode `600`), apart from the monitors'
+passkeys. To remove a lost device, use the list in the same panel, or delete its entry from the file.
+
+## Opening a monitor
+
+**Open monitor** signs the operator in to that project's monitor:
+
+1. The deployer asks the app, over its control socket, for a sign-in ticket for this operator and role. Only the
+   deployer's user can connect to that socket.
+2. The ticket is good once, for 60 seconds. The hub opens `<monitor address>#sso=<ticket>` in a new tab: the
+   part after `#` is never sent to a server, so it is not in any access log, and the monitor removes it from the
+   address bar at once.
+3. The monitor opens a session for `deployer:<login>` with the role from `operators` — even if the app has no
+   monitor users of its own. The session ends after 15 minutes without activity or after 1 hour, and when the
+   operator signs out of the hub.
+
+A session from the hub can't add passkeys, pair a TV or restart the process: those need a monitor account of
+the app. The monitor's log and journal record who came from the deployer, with which role.
+
+### Where the monitor is
+
+The hub needs the monitor's public address. It is, in this order:
+
+- **`monitor_url`** in the project config: `"monitor_url": "https://shop.example.com/api/sm/html"` — https only;
+- **`https://<nginx.domain>`** with the app's monitor path, when the deployer manages the project's
+  [nginx config](/docs/deployer).
+
+Without either, the button says what to set.
+
+<Callout kind="warn" title="The tickets go to the monitor's address">
+Point `monitor_url` only at the project's own monitor: whoever serves that address receives the ticket. The
+deployer refuses anything but https (and http to localhost).
+</Callout>

@@ -3,7 +3,7 @@ import qrcode from "qrcode-generator";
 
 // Rendered locally: the otpauth URI carries the TOTP secret, so it must never
 // be sent to an external QR-image service.
-export const QrCode = ({ value, size = 200 }: { value: string; size?: number }) => {
+export const QrCode = ({ value, size = 200, label = "2FA enrollment QR code" }: { value: string; size?: number; label?: string }) => {
 	const svg = useMemo(() => {
 		const qr = qrcode(0, "M");
 		qr.addData(value);
@@ -24,7 +24,7 @@ export const QrCode = ({ value, size = 200 }: { value: string; size?: number }) 
 			viewBox={`0 0 ${svg.total} ${svg.total}`}
 			shapeRendering="crispEdges"
 			role="img"
-			aria-label="2FA enrollment QR code"
+			aria-label={label}
 			style={{ background: "#fff", borderRadius: "6px", display: "block" }}>
 			<path d={svg.path} fill="#000" />
 		</svg>

@@ -3,10 +3,11 @@ The framework protects five things, each in its own way:
 | What | Who uses it | How they sign in |
 |---|---|---|
 | Your API endpoints | your users and clients | your [interceptor](/docs/interceptors) |
-| Monitor (`sm/*`) | your operations team | password + mandatory TOTP 2FA, then a session token |
+| Monitor (`sm/*`) | your operations team | password + mandatory TOTP 2FA (or a passkey in its place), then a session token; a paired TV gets a dashboard-only token ([monitor](/docs/monitor#on-a-tv)) |
 | Documentation (`doc/*`) | developers and partners | login and password (a static token) |
 | Deployer (`pckg/*`) | CI and developers | Ed25519 signature or password, plus the project token |
 | Deploy review (`review/*`) | reviewers | personal emailed link + login, password and TOTP 2FA |
+| Deployer hub (`hub/*`) | operators | login, password and TOTP 2FA (the reviewers' enrollment) or a passkey; then [Open monitor](/docs/hub#opening-a-monitor) without a second sign-in |
 
 The framework doesn’t manage the users of your application; that is your interceptor’s and database’s job.
 This page is about the built-in consoles.

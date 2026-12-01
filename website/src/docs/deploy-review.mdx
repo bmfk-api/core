@@ -5,7 +5,8 @@ production.
 ## Setup
 
 Reviewers are defined in the deployer’s `setup.json`, with password hashes from `npx {{cli}} hash-password`.
-They set up 2FA at the first sign-in.
+They set up 2FA at the first sign-in. A reviewer who is also an operator of the [deployer's hub](/docs/hub)
+(the same login) uses the same 2FA code there.
 
 ```jsonc
 {
@@ -69,4 +70,4 @@ All review data lives in `<projects_path>/.review/`, with permissions `600`:
 | `<project>.history.jsonl` | every upload, decision and result, with IP addresses and the archive SHA-256 |
 | `<project>.pending.*` | the archive waiting for review and its state |
 | `<project>.last.tgz` | the last successful deploy’s archive, the “before” of the next diff |
-| `reviewers-2fa.json` | reviewers’ 2FA enrollments; delete an entry to reset it |
+| `reviewers-2fa.json` | reviewers’ 2FA enrollments, shared with [hub operators](/docs/hub) of the same login; delete an entry to reset it |

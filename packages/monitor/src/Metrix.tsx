@@ -13,7 +13,8 @@ import { Correlations } from "./features/Correlations";
 import { FileLogs } from "./features/FileLogs";
 import { Threats } from "./features/Threats";
 import { levelColor } from "./lib/threats";
-import { request_threats } from "./api/Request";
+import { request_deploys, request_threats } from "./api/Request";
+import { Deploys } from "./features/Deploys";
 import { IThreats } from "./types";
 import { LogViewer } from "./features/LogViewer";
 import { NetLog } from "./features/NetLog";
@@ -21,6 +22,9 @@ import { OutgoingNetLog } from "./features/OutgoingNetLog";
 import { Overview } from "./features/Overview";
 import { IError } from "./api/Request";
 import { S_LOGOUT, can, session } from "./services/Auth";
+import { GlanceMobile, GlanceTv } from "./features/Glance";
+import { Settings } from "./features/Settings";
+import { VIEW, pairCodeInLink } from "./lib/view";
 
 const APP_VERSION: string | undefined = (window as { __ver?: string }).__ver;
 
@@ -33,12 +37,13 @@ const RANGES: { value: TRange; label: string }[] = [
 	{ value: "week", label: "Week" },
 ];
 
-type TPage = "overview" | "logs" | "correlations" | "archive";
+type TPage = "overview" | "logs" | "correlations" | "archive" | "deploys";
 const PAGES: { value: TPage; label: string }[] = [
 	{ value: "overview", label: "Overview" },
 	{ value: "logs", label: "Logs" },
 	{ value: "correlations", label: "Correlations" },
 	{ value: "archive", label: "Archive" },
+	{ value: "deploys", label: "Deploys" },
 ];
 
 const SegmentedControl = <T extends string>({
@@ -102,12 +107,68 @@ const TabBar = ({ tabs, value, onChange }: { tabs: string[]; value: number; onCh
 	</HBox>
 );
 
+const HeadButton = ({ onClick, children }: { onClick: () => void; children: React.ReactNode }) => (
+	<Box
+		onClick={onClick}
+		sx={{
+			padding: "6px 12px",
+			borderRadius: "6px",
+			cursor: "pointer",
+			fontSize: ".7rem",
+			fontWeight: 600,
+			letterSpacing: ".06em",
+			textTransform: "uppercase",
+			color: "rgba(255,255,255,.75)",
+			border: "1px solid rgba(255,255,255,.12)",
+			"&:hover": { backgroundColor: "rgba(255,255,255,.06)" },
+		}}>
+		{children}
+	</Box>
+);
+
+// A pairing link (the TV's QR code) opened by an admin goes straight to the approval.
+const usePairLink = () => {
+	const [open, setOpen] = useState(() => !!pairCodeInLink() && can("admin"));
+	return [open, setOpen] as const;
+};
+
+/** A phone: the essentials, no logs. */
+const MetrixMobile = () => {
+	const [settings, setSettings] = usePairLink();
+	const me = session.current;
+	return (
+		<VBox sx={{ padding: "16px", gap: "16px", paddingTop: "max(16px, env(safe-area-inset-top))" }}>
+			<HBox sx={{ justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+				<Label sx={{ fontSize: ".72rem" }}>{me?.login}{me?.role ? ` · ${me.role}` : ""}</Label>
+				<HBox sx={{ gap: "8px" }}>
+					<HeadButton onClick={() => setSettings(true)}>Settings</HeadButton>
+					<HeadButton onClick={() => S_LOGOUT.invoke()}>Sign out</HeadButton>
+				</HBox>
+			</HBox>
+			<GlanceMobile />
+			{settings && <Settings onClose={() => setSettings(false)} start={pairCodeInLink() ? "devices" : undefined} />}
+		</VBox>
+	);
+};
+
 export const Metrix = () => {
+	if (VIEW === "tv") return <GlanceTv />;
+	if (VIEW === "mobile") return <MetrixMobile />;
+	return <MetrixFull />;
+};
+
+const MetrixFull = () => {
+	const [settings, setSettings] = usePairLink();
 	const [page, setPage] = useState<TPage>("overview");
 	// Role gates (guide §2): hide what the session can't use instead of
 	// waiting for a 403.
 	const canLogs = can("logs");
-	const pages = canLogs ? PAGES : PAGES.filter(p => p.value !== "logs");
+	// The Deploys page exists on a deployer only; its journal needs the logs role.
+	const [deployer, setDeployer] = useState(false);
+	useEffect(() => {
+		if (canLogs) request_deploys({ limit: 1 }).then(r => setDeployer(!!r.data?.available));
+	}, [canLogs]);
+	const pages = PAGES.filter(p => (p.value !== "logs" || canLogs) && (p.value !== "deploys" || deployer));
 	const me = session.current;
 	const [range, setRange] = useState<TRange>("hour");
 	const [logTab, setLogTab] = useState(0);
@@ -214,6 +275,7 @@ export const Metrix = () => {
 							{me.role ? ` · ${me.role}` : ""}
 						</Label>
 					)}
+					<HeadButton onClick={() => setSettings(true)}>Settings</HeadButton>
 					<Box
 						onClick={() => S_LOGOUT.invoke()}
 						sx={{
@@ -255,6 +317,8 @@ export const Metrix = () => {
 			)}
 			{page === "correlations" && <Correlations />}
 			{page === "archive" && <Archive />}
+			{page === "deploys" && deployer && <Deploys />}
+			{settings && <Settings onClose={() => setSettings(false)} start={pairCodeInLink() ? "devices" : undefined} />}
 		</VBox>
 	);
 };
