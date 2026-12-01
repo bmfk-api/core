@@ -29,12 +29,12 @@ under requirement 6: changes reviewed by someone other than the author (6.2.3.1)
 
 | Requirement | What the framework does | What stays with you |
 |---|---|---|
-| 7.2.1, 7.2.2 — access by role, least privilege | monitor roles `admin`, `it`, `analytic`; per-endpoint documentation access; per-caller microservice permissions | role assignment and periodic review |
+| 7.2.1, 7.2.2 — access by role, least privilege | monitor roles `admin`, `it`, `analytic`; hub operators get a role per project; a project can name the deployer users and addresses that may deploy it; per-endpoint documentation access; per-caller microservice permissions | role assignment and periodic review |
 | 8.2.8 — re-authentication after 15 minutes idle | monitor, API-documentation and review sessions end after 15 minutes idle | the same for your own application |
 | 8.3.2 — authentication factors unreadable in storage | passwords and project tokens stored only as scrypt hashes; plain text refused | your application’s user store |
 | 8.3.4 — lockout after at most 10 attempts, for at least 30 minutes | monitor, API-documentation and reviewer accounts lock for 30 minutes after 10 failures | the same for your own application |
 | 8.3.6 — passwords of at least 12 characters | `hash-password` refuses shorter passwords | your application’s password policy |
-| 8.4.1, 8.4.2 — MFA for administrative and CDE access | TOTP is mandatory for the monitor, the API documentation and deploy review and can’t be turned off | MFA for SSH, databases and your own admin tools |
+| 8.4.1, 8.4.2 — MFA for administrative and CDE access | TOTP is mandatory for the monitor, the API documentation, deploy review and the deployer hub and can’t be turned off; a passkey (with user verification) can stand in for the code, and adding one needs a fresh code | MFA for SSH, databases and your own admin tools |
 
 ## Logging and monitoring
 
