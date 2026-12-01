@@ -13,8 +13,9 @@ Node.js 24 or later is required (the supported LTS lines).
 
 <Cards>
   <Card title="Endpoints and validation" href="/docs/endpoints">Endpoint classes, validation models that double as TypeScript types, generated API documentation.</Card>
-  <Card title="Monitor console" href="/docs/monitor">Metrics, logs, outgoing latency and threats in a web console behind mandatory 2FA.</Card>
-  <Card title="Deployer" href="/docs/deployer">Ed25519-signed uploads, secrets outside the code, `npm ci` with scripts disabled.</Card>
+  <Card title="Monitor console" href="/docs/monitor">Metrics, logs, outgoing latency and threats behind mandatory 2FA — also on a phone (installable) and a TV.</Card>
+  <Card title="Deployer" href="/docs/deployer">Ed25519-signed uploads, secrets outside the code, `npm ci` with scripts disabled, a journal of every deploy.</Card>
+  <Card title="Deployer hub" href="/docs/hub">Every project's state on one page, its monitor in one click, Face ID or Touch ID instead of the code.</Card>
   <Card title="Blue-green and review" href="/docs/blue-green">Two slots behind nginx, rollbacks in seconds, four-eyes approval with a diff.</Card>
   <Card title="Microservice calls" href="/docs/microservices">Per-caller keys, signed answers, operations that run once across retries.</Card>
   <Card title="Logging and redaction" href="/docs/logging">Card numbers, CVV and secrets masked whenever a log is written.</Card>
@@ -33,6 +34,7 @@ framework running on the target server with the `deployer` option, so there is n
 | `sm/*` | [monitor console](/docs/monitor) | your operations team, with 2FA |
 | `pckg/*` | [deployer](/docs/deployer), if configured | CI and developers, with signed requests |
 | `review/*` | [deploy review](/docs/deploy-review), if configured | reviewers, with 2FA |
+| `hub/*` | [deployer hub](/docs/hub), on a deployer | operators, with 2FA or a passkey |
 
 The built-in routes are always hidden from the API documentation.
 

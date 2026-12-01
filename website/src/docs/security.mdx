@@ -3,7 +3,14 @@
 - **Credentials.** Monitor and deployer passwords are stored as salted scrypt hashes, and plain text in configs
   is refused. Comparisons run in constant time. A deployer request costs at most one scrypt computation, so the
   deployer can’t be used to burn CPU.
-- **Monitor access.** Mandatory TOTP 2FA, short sessions, lockout, roles, and the password asked again before a restart.
+- **Monitor access.** Mandatory TOTP 2FA (a passkey can stand in for the code), short sessions, lockout, roles,
+  and the password asked again before a restart. A TV gets a dashboard-only token that an admin approves and revokes.
+- **Deployer hub.** Operators sign in with a password and 2FA or a passkey, behind `hub_allowed_ips`. Opening a
+  project's monitor uses a one-time ticket over the app's control socket, valid for 60 seconds and never in a
+  server log. The hub writes nothing on the server: new projects and credentials are text to paste over SSH.
+- **Deploy journal.** Every deploy, switch, rollback, restore, review decision and project config change is
+  recorded with user, address, outcome and archive hash, append-only, mode `600`. A project can limit who may
+  deploy it (`users`) and from where (`allowed_ips`).
 - **Data in logs.** Card data and secrets are redacted when logs are written and when they are viewed in the
   monitor. Logged objects are never modified.
 - **Client IP.** Proxy headers are trusted only from `trustedProxies`, so clients can’t spoof their address.
@@ -24,8 +31,13 @@ The framework implements no cryptographic primitives of its own. Everything goes
 |---|---|
 | Password and token storage | scrypt (N = 16384, r = 8, p = 1), random salt |
 | Request and answer signatures | Ed25519 |
-| Second factor | TOTP (RFC 6238) |
+| Second factor | TOTP (RFC 6238); passkeys (WebAuthn: ES256, EdDSA, RS256, user verification required) |
+| Session, device and sign-in tickets | 32 random bytes; stored as SHA-256 where kept |
 | Archive and payload digests | SHA-256 |
+
+Post-quantum signatures (ML-DSA, FIPS 204) are planned as a second, versioned signature scheme next to Ed25519.
+For TLS, nginx with OpenSSL 3.5 or later can offer the hybrid key exchange `X25519MLKEM768`:
+`ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;`.
 
 ## Before going to production
 
@@ -38,6 +50,8 @@ The framework implements no cryptographic primitives of its own. Everything goes
 7. Give every deploy user a signing key; keep `require_signature: false` only while they move.
 8. Keep credentials in [secrets files](/docs/deployer#keeping-secrets-out-of-the-deployed-code), not in code.
 9. Set a meaningful `projectName`; it is shown in authenticator apps.
+10. On the deployer, set `allowed_ips` to the CI runners and `hub_allowed_ips` to the office or VPN, and keep
+    `.audit/` (the deploy journal) in your central log store.
 
 ## What it doesn’t do
 

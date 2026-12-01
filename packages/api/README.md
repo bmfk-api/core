@@ -1163,7 +1163,7 @@ entry file is still `bin/`. `./bin` itself is not changed.
 | `bmfk project-config` | build a project config for the deployer step by step (plus a `deploy.json` skeleton) |
 | `bmfk access-config [file]` | create or edit `access.json`: monitor and documentation users, roles, passwords, allowed addresses |
 | `bmfk migrate-configs [folder] [--yes]` | hash the secrets of old `setup.json`, project configs and `access.json` files in place |
-| `bmfk setup-config [file\|folder]` | edit the deployer's `setup.json`: add, rename or remove users, change passwords, reviewers, hub operators, allowed IPs |
+| `bmfk setup-config [file\|folder]` | edit the deployer's `setup.json`: add, rename or remove users, change passwords, reviewers, hub operators, allowed IPs, the hub's addresses |
 | `bmfk deploy-key [deploy.json]` | generate a signing key: private key into `deploy.json`, public key for `setup.json` |
 
 To pass a config path through npm, use `--`: `npm run deploy -- deploy/prod.json`.
@@ -1584,6 +1584,15 @@ Who may use it is a list of its own in `setup.json`:
 `bmfk setup-config` adds, changes and removes operators. **History** (in the header, or on a project's card)
 shows the [deploy journal](#deploy-journal) of the operator's projects.
 
+- **New project (+):** every setting of a project config, step by step with hints — process (systemd or
+  pm2), config as key/value pairs and the secrets file, deploy steps, blue-green slots, nginx, health checks,
+  monitor URL, review, emails and phones, who may deploy it and from where. Checked as the deployer checks it;
+  given as a command to paste over SSH, the deployer user's public key and `deploy.json`. Config values and the
+  signing key stay in the browser; the hub writes nothing on the server.
+- **Users and secrets (key button):** a login, a strong password and the entry to paste for a deployer user
+  (Ed25519 pair made in the browser), a reviewer, an operator, a monitor or documentation user (`access.json`),
+  a project token or a microservice key. Passwords are hashed on the deployer; nothing is stored or logged.
+
 ---
 
 
@@ -1665,8 +1674,15 @@ What has to survive restarts and deploys lives in one folder per project, outsid
 - **Credentials.** Monitor and deployer passwords are stored as salted scrypt hashes, and plain text in
   configs is refused. Comparisons run in constant time. Verifying a deployer request costs at most one
   scrypt computation, so the deployer can't be used to burn CPU.
-- **Monitor access.** Mandatory TOTP 2FA, short-lived sessions, account lockout, roles, and the password
-  asked again before a restart.
+- **Monitor access.** Mandatory TOTP 2FA (a passkey can stand in for the code), short-lived sessions,
+  account lockout, roles, and the password asked again before a restart. A TV gets a dashboard-only token
+  that an admin approves and revokes.
+- **Deployer hub.** Operators sign in with a password and 2FA or a passkey, behind `hub_allowed_ips`.
+  Opening a project's monitor uses a one-time ticket over the app's control socket (60 s, never in a server
+  log). The hub writes nothing on the server: new projects and credentials are text to paste over SSH.
+- **Deploy journal.** Every deploy, switch, rollback, restore, review decision and project config change is
+  recorded with user, address, outcome and archive hash (append-only, `600`). A project can limit who may
+  deploy it (`users`) and from where (`allowed_ips`).
 - **Data in logs.** Card data and secrets are redacted when logs are written and when they are viewed
   through the monitor. Logged objects are never modified.
 - **Client IP.** Proxy headers are trusted only from `trustedProxies`, so clients can't spoof their
@@ -1677,7 +1693,7 @@ What has to survive restarts and deploys lives in one folder per project, outsid
 - **Blue-green.** Applications get a read-only status token; deploy credentials never reach them.
 - **WebSocket.** Origin checks, authorization within a time limit, and limits on message size, message
   rate and connections. A malformed frame can't crash the process.
-- **Built-in endpoints.** The monitor and deployer endpoints are hidden from the API documentation.
+- **Built-in endpoints.** The monitor, hub and deployer endpoints are hidden from the API documentation.
 
 ### What you must configure before going to production
 
@@ -1692,6 +1708,8 @@ What has to survive restarts and deploys lives in one folder per project, outsid
 6. Keep `deploy.json` / `deploy/` out of version control, and restrict permissions on `setup.json` and
    the project configs on the server.
 7. Set a meaningful `projectName`, which is shown in authenticator apps.
+8. On the deployer, set `allowed_ips` to the CI runners and `hub_allowed_ips` to the office or VPN, and
+   ship `.audit/` (the deploy journal) to your central log store.
 
 ### What this library does not do
 
