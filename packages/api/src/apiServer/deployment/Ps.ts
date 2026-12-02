@@ -19,7 +19,7 @@ import { execFile, spawn } from "child_process";
 import { promisify } from "util";
 import { palette } from "./cliCommon";
 import { IUnitInfo, listUnits, userUnitDir, UNIT_PREFIX } from "./SystemdUnit";
-import { Systemctl, realSystemctl, userManagerEnv } from "./SystemdRunner";
+import { Systemctl, realSystemctl, sessionHint, userManagerEnv } from "./SystemdRunner";
 import { ControlOp, IControlMetrics, IControlPing, IControlReady, LOG_LEVEL_NAMES, controlCall } from "../control/Control";
 
 const execFileAsync = promisify(execFile);
@@ -368,7 +368,7 @@ export async function Ps(args: string[], d: IPsDeps = defaultDeps()): Promise<nu
         const why = String(e?.stderr || e?.message || e).trim();
         d.err(c.red("✗ ") + why);
         if (/Failed to connect to bus|XDG_RUNTIME_DIR|No medium found/i.test(why))
-            d.err("  The systemd user manager of this user isn't reachable — log in as this user (not via su/sudo), or run: bmfk ps startup");
+            d.err("  The systemd user manager of this user isn't reachable — " + sessionHint(d.user));
         return 1;
     }
 }
@@ -599,7 +599,7 @@ async function bootReport(d: IPsDeps, units: IUnitInfo[], c: ReturnType<typeof p
     catch (e: any) {
         // is-system-running exits non-zero for "degraded" too; that still means it answered.
         if (String(e?.stdout ?? "").trim()) ok(`systemd user manager reachable (${String(e.stdout).trim()})`);
-        else { reachable = false; bad("systemd user manager not reachable", `log in as ${d.user} directly (ssh), not via su/sudo; with linger on it runs from boot`); }
+        else { reachable = false; bad("systemd user manager not reachable", sessionHint(d.user)); }
     }
 
     // The projects' sandbox (ProtectSystem, PrivateTmp … in a user unit) needs user namespaces.

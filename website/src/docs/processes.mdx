@@ -53,8 +53,8 @@ systemd reachable, user namespaces — and prints the commands that fix what is 
 `npx {{cli}} ps boot-check` lists what starts after a reboot.
 
 <Callout kind="note" title="Log in as the user">
-`systemctl --user` and `bmfk ps` need the user's own session: connect as that user over SSH, not through `su` or
-`sudo -u`.
+`systemctl --user` and `bmfk ps` need the user's systemd manager: with linger it runs from boot. Connect as that
+user over SSH, or, for a user without a login, open a session with `sudo machinectl shell <user>@ /bin/bash`.
 </Callout>
 
 ### bmfk ps

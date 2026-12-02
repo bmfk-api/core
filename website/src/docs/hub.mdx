@@ -3,7 +3,8 @@ The hub is a page on the deployer: every project it runs, on one screen, and eac
 replaces the 2FA code.
 
 It lives on the deployer itself, at `<baseEndPoint>hub/html` — for example
-`https://deployer.example.com/api/hub/html`. Nothing is sent anywhere else.
+`https://deployer.example.com/api/hub/html`. Nothing is sent anywhere else. Behind nginx it needs its own
+`location <baseEndPoint>hub/` with `proxy_set_header Host $host;` — the block `{{cli}} deployer-init` prints has it.
 
 **Who may open it** is `hub_allowed_ips` in `setup.json` — IPs and CIDR subnets, typically the office and the VPN:
 

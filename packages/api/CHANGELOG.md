@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.4.1 — 2026-12-02
+
+### Fixed
+
+- **`bmfk deployer-init` proxied only deploys.** The nginx block it prints now has `review/` (the reviewers'
+  page) and `hub/` (the operators' hub) too; before, both answered 404 from outside.
+
+### Deployer
+
+- **`bmfk deployer-init` knows the hub:** it asks for operators (password hashed, 2FA at the first sign-in),
+  the addresses allowed to open the hub (`hub_allowed_ips`) and the deployer's public `https://` address,
+  which sets `review_url`; the next steps print the hub's address and `bmfk history`.
+- **It explains the public key** it asks for: each deploy user's own, made by `npx bmfk deploy-key deploy.json`
+  on the machine that deploys.
+- **Warnings before writing anything:** the user is in `sudo`, `wheel` or `admin` (a broken app would get full
+  sudo — use a user of its own, e.g. `bmfk`), and the data folder is `/var/bmfk` from 1.0/1.1 (run
+  `bmfk data move` first to keep it in `~/.bmfk`).
+- **A systemd user manager out of reach** (`deployer-init`, `bmfk ps`, `bmfk ps startup`) now says what helps:
+  linger, SSH as that user, or `sudo machinectl shell <user>@ /bin/bash` for a user without a login.
+
 ## 1.4.0 — 2026-12-01
 
 ### Fixed

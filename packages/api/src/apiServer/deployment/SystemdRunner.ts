@@ -25,6 +25,12 @@ export function userManagerEnv(): NodeJS.ProcessEnv {
     return env;
 }
 
+/** What to do when the systemd user manager isn't reachable. */
+export function sessionHint(user: string): string {
+    return `it runs only while ${user} is logged in, or always with linger (sudo loginctl enable-linger ${user}); ` +
+        `log in as ${user} over ssh, or, for a user without a login: sudo machinectl shell ${user}@ /bin/bash`;
+}
+
 export const realSystemctl: Systemctl = async (args) => {
     const r = await execFileAsync("systemctl", ["--user", ...args], { env: userManagerEnv(), timeout: 60_000 });
     return String(r.stdout);

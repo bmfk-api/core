@@ -927,18 +927,24 @@ user unit or in pm2, see [Processes](#processes-systemd-or-pm2).
 The CLI is `bmfk` (`npx bmfk <command>`).
 
 **On the server**, the quickest start is the wizard — in an empty folder, as the user that will own the
-deployed projects (not root):
+deployed projects: not root, and best a user of its own without sudo, logged in over SSH with a key:
 
 ```bash
+sudo adduser --disabled-password --gecos "" bmfk && sudo loginctl enable-linger bmfk   # once, as an admin
+# then, as bmfk (ssh bmfk@server):
 npm init -y && npm i @bmfk/api
 npx bmfk deployer-init
 ```
 
-It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`), asks how to run the deployer,
-the port, the folders, the first deploy users' public keys (`npx bmfk deploy-key` prints them on the machine
-you deploy from), the addresses allowed to deploy and an optional Telegram chat. It writes `bin/Main.js` and
-`setup.json` (mode `600`), and prints the nginx block (with `client_max_body_size` matching the archive
-limit) and the next commands. It asks before replacing anything.
+It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`; it warns when `/var/bmfk` from
+1.0/1.1 is still in use, see `bmfk data move`, and when the user is in `sudo` or `wheel`), asks how to run
+the deployer, the port, the folders, the first deploy users' public keys (each user signs its deploys:
+`npx bmfk deploy-key deploy.json` on the machine that deploys keeps the private key in `deploy.json` and
+prints the public one), the addresses allowed to deploy, the [hub](#deployer-hub) operators and the
+addresses allowed to open it, the deployer's public `https://` address (for `review_url`) and an optional
+Telegram chat. It writes `bin/Main.js` and `setup.json` (mode `600`), and prints the nginx block — `pckg/`
+with `client_max_body_size` matching the archive limit, `review/` and `hub/` — and the next commands. It
+asks before replacing anything.
 
 - **On Linux the deployer runs as a systemd user unit** by default, `bmfk-deployer.service`: the wizard
   writes, enables and starts it, then runs `bmfk ps startup` to check the start at boot. pm2 is not needed
@@ -1237,8 +1243,8 @@ later fails the deploy. The unit is written again on every deploy and restore, s
 administrator: `sudo loginctl enable-linger <deployer user>`. `bmfk ps startup` checks everything a start
 at boot needs — linger, a journal kept on disk, the user's systemd reachable, user namespaces — and prints
 the commands that fix what is missing; it never runs sudo itself. `bmfk ps boot-check` lists what starts
-after a reboot. `systemctl --user` and `bmfk ps` need the user's own session: connect as that user over
-SSH, not through `su` or `sudo -u`.
+after a reboot. `systemctl --user` and `bmfk ps` need the user's manager: with linger it runs from boot;
+connect as that user over SSH, or, for a user without a login, `sudo machinectl shell <user>@ /bin/bash`.
 
 ### bmfk ps
 

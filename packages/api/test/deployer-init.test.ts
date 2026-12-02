@@ -4,7 +4,11 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { spawn } from "child_process";
-import { deployerUnit, deployerInitFiles, findDeployer, nginxSnippet, normalizeBase, publicKeyProblem, IDeployerInitAnswers } from "../src/apiServer/deployment/DeployerInit";
+import { adminGroups, deployerUnit, deployerInitFiles, findDeployer, nginxSnippet, normalizeBase, publicKeyProblem, publicUrlProblem, IDeployerInitAnswers } from "../src/apiServer/deployment/DeployerInit";
+import { SETUP_MODEL } from "../src/apiServer/deployment/DeployerService";
+import { Validator } from "../src/apiServer/helper/Validator";
+import { PasswordHash } from "../src/apiServer/helper/PasswordHash";
+import { operatorProblems } from "../src/apiServer/hub/HubAuth";
 import { InterceptorSignedAuth } from "../src/apiServer/interceptors/InterceptorSignedAuth";
 import { exitWhenDone, waitFor } from "./helpers";
 
@@ -17,6 +21,40 @@ test("input checks: public keys and the base path", () => {
     assert.match(String(publicKeyProblem("hello")), /not a public key/);
     assert.equal(normalizeBase("deployer/v1"), "/deployer/v1/");
     assert.equal(normalizeBase(""), "/");
+    assert.equal(publicUrlProblem(""), null);
+    assert.equal(publicUrlProblem("https://deploy.example.com"), null);
+    assert.equal(publicUrlProblem("https://deploy.example.com:8443/"), null);
+    assert.ok(publicUrlProblem("http://deploy.example.com"));
+    assert.ok(publicUrlProblem("https://deploy.example.com/api"));
+    assert.deepEqual(adminGroups("bmfk\n"), []);
+    assert.deepEqual(adminGroups("dev adm sudo docker\n"), ["sudo"]);
+    assert.deepEqual(adminGroups("dev wheel"), ["wheel"]);
+});
+
+test("deployer-init: nginx proxies deploys, the review page and the hub; setup.json gets operators, hub addresses, review_url", async () => {
+    const a: IDeployerInitAnswers = {
+        name: "bmfk-deployer", port: 9915, baseEndPoint: "/api/", maxArchiveMb: 100,
+        projectsPath: "/home/bmfk/.bmfk/bmfk-deployer/projects", setupPath: "/home/bmfk/.bmfk/bmfk-deployer/setup",
+        users: [{ login: "ci", publicKey: keys.publicKey }], allowedIps: ["203.0.113.7"], hubAllowedIps: ["10.8.0.0/24"],
+        operators: [{ login: "ops", password: await PasswordHash.hash("a long operator password"), projects: { "*": "admin" } }],
+        publicUrl: "https://deploy.example.com",
+    };
+    const nginx = nginxSnippet(a);
+    for (const loc of ["location /api/pckg/ {", "location /api/review/ {", "location /api/hub/ {"]) assert.ok(nginx.includes(loc), loc);
+    assert.equal(nginx.match(/proxy_set_header Host \$host;/g)?.length, 3);
+    assert.equal(nginx.match(/client_max_body_size/g)?.length, 1);
+
+    const setup = JSON.parse(deployerInitFiles(a, null)[path.join(a.setupPath, "setup.json")].content);
+    assert.deepEqual(setup.hub_allowed_ips, ["10.8.0.0/24"]);
+    assert.equal(setup.review_url, "https://deploy.example.com/api/review/html");
+    assert.equal(setup.operators[0].login, "ops");
+    assert.ok(PasswordHash.isHash(setup.operators[0].password));
+    assert.deepEqual(operatorProblems(setup.operators), []);
+    const errors = await Validator.validateStructure(SETUP_MODEL, setup);
+    assert.ok(!errors?.length, String(errors));
+
+    const bare = JSON.parse(deployerInitFiles({ ...a, hubAllowedIps: [], operators: [], publicUrl: "" }, null)[path.join(a.setupPath, "setup.json")].content);
+    for (const k of ["hub_allowed_ips", "operators", "review_url"]) assert.equal(bare[k], undefined, k);
 });
 
 test("the wizards find the deployer's folders in the generated bin/Main.js", () => {
