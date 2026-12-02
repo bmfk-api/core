@@ -18,7 +18,7 @@ const keys = InterceptorSignedAuth.generateKeyPair();
 
 test("input checks: public keys and the base path", () => {
     assert.equal(publicKeyProblem(keys.publicKey), null);
-    assert.match(String(publicKeyProblem("hello")), /not a public key/);
+    assert.match(String(publicKeyProblem("hello")), /not an Ed25519 public key.*deploy-key/);
     assert.equal(normalizeBase("deployer/v1"), "/deployer/v1/");
     assert.equal(normalizeBase(""), "/");
     assert.equal(publicUrlProblem(""), null);
@@ -55,6 +55,12 @@ test("deployer-init: nginx proxies deploys, the review page and the hub; setup.j
 
     const bare = JSON.parse(deployerInitFiles({ ...a, hubAllowedIps: [], operators: [], publicUrl: "" }, null)[path.join(a.setupPath, "setup.json")].content);
     for (const k of ["hub_allowed_ips", "operators", "review_url"]) assert.equal(bare[k], undefined, k);
+
+    // No deploy user yet: the deployer still accepts the file (and refuses every deploy).
+    const noUsers = JSON.parse(deployerInitFiles({ ...a, users: [] }, null)[path.join(a.setupPath, "setup.json")].content);
+    assert.equal(noUsers.users, undefined);
+    const e2 = await Validator.validateStructure(SETUP_MODEL, noUsers);
+    assert.ok(!e2?.length, String(e2));
 });
 
 test("the wizards find the deployer's folders in the generated bin/Main.js", () => {

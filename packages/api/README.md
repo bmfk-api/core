@@ -938,9 +938,10 @@ npx bmfk deployer-init
 
 It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`; it warns when `/var/bmfk` from
 1.0/1.1 is still in use, see `bmfk data move`, and when the user is in `sudo` or `wheel`), asks how to run
-the deployer, the port, the folders, the first deploy users' public keys (each user signs its deploys:
-`npx bmfk deploy-key deploy.json` on the machine that deploys keeps the private key in `deploy.json` and
-prints the public one), the addresses allowed to deploy, the [hub](#deployer-hub) operators and the
+the deployer, the port, the folders, deploy users with their public keys (optional, they can wait; each
+user signs its deploys: `npx bmfk deploy-key deploy.json` on the machine that deploys keeps the private key
+in `deploy.json` and prints the public one; later `bmfk setup-config` → `k` adds a user with its key), the
+addresses allowed to deploy, the [hub](#deployer-hub) operators and the
 addresses allowed to open it, the deployer's public `https://` address (for `review_url`) and an optional
 Telegram chat. It writes `bin/Main.js` and `setup.json` (mode `600`), and prints the nginx block — `pckg/`
 with `client_max_body_size` matching the archive limit, `review/` and `hub/` — and the next commands. It
@@ -968,7 +969,7 @@ getDefaultOptions({
 
 `setup.json` lists who may deploy. The recommended way is a **signing key** per user. Run
 `npx bmfk deploy-key` in the project: it writes an Ed25519 private key into `deploy.json` and prints the
-public key to add to the user in `setup.json` (`setup-config` → "set a deployer user's public key").
+public key to add to the user in `setup.json` (`setup-config` → `k`: login and public key).
 Every request is then signed. A captured request can't be replayed or changed, the signature covers the
 archive's sha256, and the deployer stores no secret at all. Only signed requests are accepted by default;
 `"require_signature": false` in `setup.json` also lets users with a password (stored as a hash) in, for

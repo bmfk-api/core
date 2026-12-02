@@ -17,7 +17,8 @@ npx {{cli}} deployer-init
 
 It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`; it warns when `/var/bmfk` from
 1.0/1.1 is still in use, see `{{cli}} data move`, and when the user is in `sudo` or `wheel`), asks how to run the
-deployer, the port, the folders, the first deploy users' public keys, the addresses allowed to deploy, the
+deployer, the port, the folders, deploy users with their public keys (optional: they can be added later), the
+addresses allowed to deploy, the
 [hub](/docs/hub) operators and the addresses allowed to open it, the deployer's public `https://` address (for
 `review_url`) and an optional Telegram chat. It writes `bin/Main.js` and `setup.json` (mode `600`), and prints
 the nginx block — `pckg/` with `client_max_body_size` matching the archive limit, `review/` and `hub/` — and
@@ -25,8 +26,9 @@ the next commands. It asks before replacing anything.
 
 **The public key** is the deploy user's own: each user signs its deploys, and the deployer keeps only the public
 half. On the machine that deploys (CI, a laptop), in the project, `npx {{cli}} deploy-key deploy.json` writes the
-private key into `deploy.json` (keep it out of git) and prints the public one to paste. More users later:
-`{{cli}} setup-config`, or the hub's key button.
+private key into `deploy.json` (keep it out of git) and prints the public one. Without a key yet, skip the step:
+the deployer starts with nobody allowed to deploy; add users later with `{{cli}} setup-config` → `k` (login and
+public key), or the hub's key button.
 
 - **On Linux the deployer runs as a systemd user unit** by default, `bmfk-deployer.service`: the wizard writes,
   enables and starts it, then runs `npx {{cli}} ps startup` to check the start at boot. pm2 is not needed then.

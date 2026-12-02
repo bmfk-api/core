@@ -39,6 +39,7 @@ const _TSetup={
     
     // A user signs in with a signature (publicKey: base64 SPKI Ed25519, made by `bmfk deploy-key`)
     // or, until moved over, a password hash. With a publicKey, the password is not accepted.
+    // Absent: nobody may deploy yet (deployer-init can start without users).
     users:[{
         login:"",
         password:"",
@@ -46,6 +47,7 @@ const _TSetup={
         publicKey:"",
         $__publicKey_optional:true,
     }] as const,
+    $__users_optional:true,
 
     // Default (absent or true): only signed requests are accepted. false lets password users in too.
     require_signature:true,
@@ -1519,6 +1521,8 @@ export class DeployerService extends BaseService{
         if ((this.setup?.operators ?? []).length && !DeployerService.buildAllowList(this.setup?.hub_allowed_ips).list && !DeployerService.buildAllowList(this.setup?.allowed_ips).list)
             logWarn("Deployer: neither hub_allowed_ips nor allowed_ips is set in setup.json — the hub is served to any address");
         const users = this.setup?.users ?? [];
+        if (!users.length)
+            logWarn("Deployer: no users in setup.json — nobody can deploy yet; add one: npx bmfk setup-config → k (login and public key)");
         const plain = users.filter(u => u?.login && !u.publicKey && u.password && !PasswordHash.isHash(u.password)).map(u => u.login);
         const keyless = users.filter(u => u?.login && !u.publicKey && !u.password).map(u => u.login);
         if(keyless.length)

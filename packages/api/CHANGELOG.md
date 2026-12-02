@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.4.2 — 2026-12-02
+
+### Fixed
+
+- **`bmfk deploy-key` refused an empty or missing `deploy.json`** as "not valid JSON". It now starts it from
+  scratch, says what is wrong with a file that doesn't parse, and lists what the file still needs (`name`,
+  `token`, `host`).
+
+### Deployer
+
+- **`bmfk deployer-init` says how and where to make a deploy key** (`npx bmfk deploy-key deploy.json` on the
+  machine that deploys, or the hub's key button) and what a public key looks like; so does the error for a
+  wrong one.
+- **Deploy users can wait:** `deployer-init` no longer needs a public key before anything exists. `users` in
+  `setup.json` is optional now: without it the deployer starts, says so in the log and refuses every deploy;
+  the wizard's next steps say how to add one. `setup-config` can save a file with no users left.
+- **`bmfk setup-config` → `k` adds a user with a public key** in one step; before, a user had to be added with
+  a password first.
+
 ## 1.4.1 — 2026-12-02
 
 ### Fixed

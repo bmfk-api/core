@@ -127,12 +127,14 @@ export async function SetupConfigWizard(target?: string): Promise<void> {
             console.log(green(`  ✓ ${login} removed`));
             changed = true;
         }},
-        "k": { title: "set a deployer user's public key (signed deploys)", run: async () => {
-            const u = user(await askValid("  login", "", v => user(v) ? null : "no such user — add the user first"));
+        "k": { title: "add a deployer user with a public key, or set an existing user's key (signed deploys)", run: async () => {
+            const login = await askValid("  login", "", v => !v ? "required" : user(v) ? null : validLogin(v));
             const key = await askValid("  public key from `npx bmfk deploy-key` (base64)", "", v => {
                 try { crypto.createPublicKey({ key: Buffer.from(v, "base64"), format: "der", type: "spki" }); return /^MCowBQYDK2VwAyEA/.test(v) ? null : "not an Ed25519 public key"; }
                 catch { return "not a public key (base64 SPKI)"; }
             });
+            let u = user(login);
+            if (!u) { u = { login }; doc.users.push(u); }
             u.publicKey = key;
             // A user with a key is only accepted signed; a leftover password hash just sits there.
             if (u.password) { delete u.password; console.log(dim("  password removed — the user signs in with the key only")); }
@@ -231,11 +233,13 @@ export async function SetupConfigWizard(target?: string): Promise<void> {
             return;
         }
         if (choice === "s") {
-            const errors = await Validator.validateStructure(SETUP_MODEL, doc);
+            const out = { ...doc };
+            if (!out.users.length) delete out.users;
+            const errors = await Validator.validateStructure(SETUP_MODEL, out);
             if (errors && errors.length) { console.log(red(`  ✗ Not saved — the deployer would refuse it: ${errors.join("; ")}`)); continue; }
             fs.mkdirSync(path.dirname(file), { recursive: true });
             const tmp = file + ".tmp";
-            fs.writeFileSync(tmp, JSON.stringify(doc, null, 4) + "\n", { encoding: "utf-8", mode: 0o600 });
+            fs.writeFileSync(tmp, JSON.stringify(out, null, 4) + "\n", { encoding: "utf-8", mode: 0o600 });
             fs.chmodSync(tmp, 0o600);
             fs.renameSync(tmp, file);
             console.log(green(`✓ Saved ${file}`) + dim(" (0600) — a running deployer picks it up within a second"));

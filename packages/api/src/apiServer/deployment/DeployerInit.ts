@@ -63,7 +63,7 @@ export function publicKeyProblem(key: string): string | null {
         const k = crypto.createPublicKey({ key: Buffer.from(key, "base64"), format: "der", type: "spki" });
         return k.asymmetricKeyType === "ed25519" ? null : `an ${k.asymmetricKeyType} key — deploy keys are Ed25519`;
     } catch {
-        return "not a public key — paste what `npx bmfk deploy-key` printed";
+        return "not an Ed25519 public key — on the machine that deploys run npx bmfk deploy-key deploy.json and paste what it prints (MCowBQYDK2VwAyEA…)";
     }
 }
 
@@ -125,7 +125,7 @@ module.exports = {
     delete pkg.scripts.test;   // npm init's placeholder
 
     // watchdog: readiness, crash and health alerts of the projects.
-    const setup: any = { users: a.users, watchdog: true };
+    const setup: any = { ...(a.users.length ? { users: a.users } : {}), watchdog: true };
     if (a.allowedIps.length) setup.allowed_ips = a.allowedIps;
     if (a.hubAllowedIps?.length) setup.hub_allowed_ips = a.hubAllowedIps;
     if (a.operators?.length) setup.operators = a.operators;
@@ -272,16 +272,21 @@ export async function DeployerInit(args: string[]): Promise<void> {
     const setupPath = path.resolve(await ask("  setup.json folder", path.join(dataDir, "setup")));
 
     // ---- who may deploy ----
-    console.log(bold("\nWho may deploy") + dim("  (signed requests only; more users later: npx bmfk setup-config " + setupPath + ")"));
-    console.log(dim("  Each user signs its deploys with a key of its own; the deployer keeps only the public half."));
-    console.log(dim("  On the machine that deploys (CI, a laptop), in the project: npx bmfk deploy-key deploy.json —"));
-    console.log(dim("  the private key goes into deploy.json (keep it out of git), paste the public key it prints here."));
+    console.log(bold("\nWho may deploy") + dim("  (signed requests only; can wait — add users any time later)"));
+    console.log(dim("  Each user signs its deploys with an Ed25519 key of its own; the deployer keeps only the public half."));
+    console.log(dim("  The key is made where the deploys come from (CI, a laptop), never here:"));
+    console.log(dim("    in the project folder there:  npx bmfk deploy-key deploy.json"));
+    console.log(dim("      (no @bmfk/api there: npx -y -p @bmfk/api bmfk deploy-key deploy.json)"));
+    console.log(dim("      the private key goes into deploy.json (keep it out of git); the public one (MCowBQYDK2VwAyEA…) is printed"));
+    console.log(dim("    or in the hub: the key button → Deployer user makes the pair in the browser"));
     const users: { login: string, publicKey: string }[] = [];
-    while (users.length === 0 || await yes("  add another user?", false)) {
+    while (await yes(users.length ? "  add another user?" : "  add a deploy user now (you need its public key)?", false)) {
         const login = await askValid("  login", users.length ? "" : "ci", v => !v ? "required" : v.includes(":") ? "no ':' in logins" : users.some(u => u.login === v) ? "already added" : null);
         const publicKey = await askValid("  public key", "", v => publicKeyProblem(v));
         users.push({ login, publicKey });
     }
+    if (!users.length)
+        console.log(yellow("  ! nobody can deploy yet") + dim(` — later: npx bmfk setup-config ${setupPath} (k: login + public key), or the hub's key button`));
     const allowedIps = list(await askValid("  addresses allowed to deploy (IPs / subnets, comma-separated; empty = any)", "",
         v => !v.trim() ? null : IpAllowList.build(list(v)).error ?? null));
 
@@ -380,9 +385,14 @@ export async function DeployerInit(args: string[]): Promise<void> {
     console.log(`  2. Check it:          curl -s http://127.0.0.1:${port}${baseEndPoint}liveness`);
     console.log(`  3. nginx (TLS site):\n${nginxSnippet(answers).split("\n").map(l => "       " + l).join("\n")}`);
     const site = publicUrl || "https://<this server's domain>";
-    console.log(`  4. Each project:      npx bmfk project-config  → put the config into ${projectsPath}`);
-    console.log(`     and in its deploy.json: "host": "${site}${baseEndPoint}pckg/add", "username": "${users[0].login}"`);
-    if (operators.length) console.log(`  5. The hub:          ${bold(`${site}${baseEndPoint}hub/html`)}  ${dim("(new projects and credentials from there too)")}`);
-    console.log(`  ${operators.length ? 6 : 5}. Who deployed what: npx bmfk history  ${dim("(the deploy journal, also in the hub and the monitor)")}`);
+    const steps: string[] = [];
+    if (!users.length)
+        steps.push(`Who deploys:        on the deploying machine npx bmfk deploy-key deploy.json, then here npx bmfk setup-config ${setupPath}\n` +
+            `                        ${dim("(k: login + public key) — or the hub's key button")}`);
+    steps.push(`Each project:      npx bmfk project-config  → put the config into ${projectsPath}\n` +
+        `     and in its deploy.json: "host": "${site}${baseEndPoint}pckg/add", "username": "${users[0]?.login ?? "<the deploy user>"}"`);
+    if (operators.length) steps.push(`The hub:          ${bold(`${site}${baseEndPoint}hub/html`)}  ${dim("(new projects and credentials from there too)")}`);
+    steps.push(`Who deployed what: npx bmfk history  ${dim("(the deploy journal, also in the hub and the monitor)")}`);
+    steps.forEach((s, i) => console.log(`  ${i + 4}. ${s}`));
     console.log("");
 }

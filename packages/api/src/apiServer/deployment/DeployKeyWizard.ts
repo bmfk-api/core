@@ -8,7 +8,7 @@ import { ask, askValid, yes } from "./cliPrompt";
 /**
  * `bmfk deploy-key [deploy.json]` — a signing key pair for a deployer user. The private key goes
  * into the project's deploy.json (replacing the password); the public key is printed for the
- * deployer's setup.json (`bmfk setup-config` → "set a deployer user's public key").
+ * deployer's setup.json (`bmfk setup-config` → k).
  */
 export async function DeployKeyWizard(target?: string): Promise<void> {
     const { red, green, yellow, dim, bold } = palette();
@@ -34,8 +34,12 @@ export async function DeployKeyWizard(target?: string): Promise<void> {
 
     let cfg: any = null;
     if (file) {
-        try { cfg = JSON.parse(fs.readFileSync(file, "utf-8")); }
-        catch (e: any) { console.error(red(`✗ ${file}: ${e?.code === "ENOENT" ? "not found" : "not valid JSON"}`)); process.exit(1); }
+        let text = "";
+        try { text = fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : ""; }
+        catch (e: any) { console.error(red(`✗ ${file}: ${e?.message ?? e}`)); process.exit(1); }
+        try { cfg = text.trim() ? JSON.parse(text) : {}; }
+        catch (e: any) { console.error(red(`✗ ${file} is not valid JSON (${e?.message ?? e}) — fix it, or empty it to start over`)); process.exit(1); }
+        if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) { console.error(red(`✗ ${file}: not a JSON object`)); process.exit(1); }
         if (cfg.privateKey && !(await yes(`${file} already has a privateKey — replace it?`, false))) return;
     }
     const login = await askValid("Deployer user login", cfg?.username ?? "", v => /^[A-Za-z0-9._@-]+$/.test(v) ? null : "letters, digits, '.', '_', '-', '@' only");
@@ -54,12 +58,15 @@ export async function DeployKeyWizard(target?: string): Promise<void> {
         fs.renameSync(tmp, file);
         console.log(green(`\n✓ ${path.resolve(file)}`) + dim(` — privateKey written${hadPassword ? ", password removed" : ""} (0600)`));
         console.log(yellow("  This file can deploy on its own: never commit or share it. In CI keep it in a secret."));
+        const missing = ["name", "token", "host"].filter(k => !cfg[k]);
+        if (missing.length)
+            console.log(yellow(`  Still needed in it: ${missing.join(", ")}`) + dim(" — from the project config: npx bmfk project-config, /configure on the site, or + in the hub"));
     } else {
         console.log(`\nPrivate key — put it into deploy.json as "privateKey" (and keep that file out of git):\n\n  ${bold(privateKey)}\n`);
     }
 
     console.log(`\nPublic key of ${bold(login)} — for the deployer's setup.json:\n\n  ${bold(publicKey)}\n`);
-    console.log(dim("  On the deployer: npx bmfk setup-config → \"set a deployer user's public key\""));
+    console.log(dim("  On the deployer: npx bmfk setup-config → k (login + this public key)"));
     console.log(dim(`  or by hand: { "login": "${login}", "publicKey": "${publicKey}" }`));
     console.log(dim("  Until the deployer has this public key, this deploy.json can't deploy."));
 }
