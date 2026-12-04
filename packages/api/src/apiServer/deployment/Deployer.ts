@@ -21,6 +21,7 @@ export class Deployer extends BaseEndpoint{
                 ignoreInterceptor:true,
                 endpoint:"add",
                 handler: this.file,
+                uploads: { maxFiles: 1, fields: ["file"] },   // the archive; its size limit is fileLimit
                 validationModel:{
                     token:"",
                     name:"",
@@ -90,7 +91,8 @@ export class Deployer extends BaseEndpoint{
 
         const result = await REQ_DEPLOYMENT_PROCEED.request({...req.data,files:req.files,auth:req.headers.authorization, authLogin:req.headers["x-deployer-login"] as string, ip:req.ip, sig:await this.signed.verify(req)})
 
-        return {data:result}
+        // A refusal goes out with its HTTP status; a result stays wrapped as before (clients read data.data).
+        return result?.error ? result : {data:result}
 
     }
 

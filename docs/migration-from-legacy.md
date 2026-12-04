@@ -105,6 +105,7 @@ extend the new ones) and are marked `@deprecated`, so editors strike them throug
 | `fileTempDir` | `/tmp` | `/var/bmfk/<project>/uploads` (0700) |
 | deployer address (`host` in `deploy.json`, `review_url`) | any | https; http only to localhost (SSH tunnel) |
 | `fileTempDir` | `/tmp` | `~/.bmfk/<project>/uploads` (0700) |
+| file uploads | any endpoint, files kept in the temp folder | only endpoints with `uploads: { maxFiles, maxSize, types }` (else `415`); temporary files removed after the response — `mv()` to keep; `bmfk migrate` lists the places that use `req.files` |
 
 Behind nginx, pass the host so same-origin calls (the monitor, your own front end on the API's domain)
 are recognised: `proxy_set_header Host $host;`. Otherwise list the front-end origin in

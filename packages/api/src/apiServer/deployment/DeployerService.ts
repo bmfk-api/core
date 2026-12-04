@@ -2,7 +2,7 @@ import { Req } from "../../signal/Signal";
 import { BaseService } from "../BaseService";
 import { IDeployerUser } from "../APIService";
 import { ConfigService, IConfig,IProjectState,REQ_DEPLOYMENT_CONFIG,S_CONFIG_UPDATED,projectNameProblem } from "./ConfigService";
-import { UploadedFile } from "express-fileupload";
+import type { IUploadedFile as UploadedFile } from "../helper/Uploads";
 import path from "path";
 import { logError, logWarn, logInfo, LogService } from "../LogService";
 import { ErrorUtils } from "../structures/DefaultErrors";

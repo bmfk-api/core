@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { UploadedFile } from "express-fileupload";
+import type { IUploadedFile as UploadedFile } from "../helper/Uploads";
 import { logError } from "../LogService";
 
 // Deploys that wait for a reviewer's decision, one per project, under <projects_path>/.review/:

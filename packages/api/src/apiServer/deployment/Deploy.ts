@@ -355,7 +355,7 @@ export async function Deploy(opt?:IDeployerParams|string|null):Promise<string>{
     });
     const elapsedMs = Date.now() - startedAt;
     if (uploadResponse.ok) uploadStep.ok(`${archiveSize} sent, server answered`);
-    else uploadStep.fail("no successful answer from the server");
+    else uploadStep.fail(uploadResponse.status !== undefined ? `the server answered HTTP ${uploadResponse.status}` : "no answer from the server");
 
     // ---- Response analysis ----
 
@@ -365,8 +365,11 @@ export async function Deploy(opt?:IDeployerParams|string|null):Promise<string>{
 
     console.log(""); // spacer
 
-    // Stage 1 — transport layer: network reached the server and got a 2xx?
-    if (!uploadResponse.ok) {
+    // Stage 1 — transport layer: network reached the server and got a 2xx? A non-2xx that carries an
+    // IError is the server refusing the deploy (Stage 2), not a transport failure.
+    const refusal = (b: any) => ErrorUtils.isError(b?.error) ? b.error : ErrorUtils.isError(b?.data?.error) ? b.data.error
+        : ErrorUtils.isError(b?.data) ? b.data : ErrorUtils.isError(b) ? b : null;
+    if (!uploadResponse.ok && !(uploadResponse.status !== undefined && refusal(uploadResponse.error))) {
         const statusStr = uploadResponse.status !== undefined
             ? `HTTP ${uploadResponse.status}`
             : "network error (no response)";
@@ -390,14 +393,8 @@ export async function Deploy(opt?:IDeployerParams|string|null):Promise<string>{
     // Response shape from Deployer.file: `{data: <proceed_result>}` where proceed_result is
     // itself either `{data: true}` on success or `{error: {code,message,...}}` on rejection.
     // So we may find the error one or two levels deep; check every plausible position.
-    const body: any = uploadResponse.data;
-    let appError: any = null;
-    if (body && typeof body === "object") {
-        if (ErrorUtils.isError(body?.error))       appError = body.error;
-        else if (ErrorUtils.isError(body?.data?.error)) appError = body.data.error;
-        else if (ErrorUtils.isError(body?.data))   appError = body.data;
-        else if (ErrorUtils.isError(body))         appError = body;
-    }
+    const body: any = uploadResponse.ok ? uploadResponse.data : uploadResponse.error;
+    const appError: any = body && typeof body === "object" ? refusal(body) : null;
 
     if (appError) {
         console.error(red(bold("✗ DEPLOY REJECTED BY SERVER")));

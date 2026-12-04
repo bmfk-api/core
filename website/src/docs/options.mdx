@@ -23,7 +23,7 @@ Options are passed to `getDefaultOptions({ … })`; anything omitted keeps its d
 | `deployer` | — | turns this service into a [deployer](/docs/deployer) |
 | `blueGreenWatchMs` | `5000` | how often to check the active slot; `0` disables |
 | `jsonLimit` | `"10mb"` | maximum JSON / form body |
-| `fileTempDir` / `fileLimit` | `<data folder>/uploads` (mode 700) / 10 MB | uploads |
+| `fileTempDir` / `fileLimit` | `<data folder>/uploads` (mode 700) / 10 MB | uploads: their folder, and the default `maxSize` of an endpoint's `uploads` |
 | `keepAliveTimeout` / `headersTimeout` | 25 s / 26 s | HTTP server timeouts |
 | `shutdownTimeoutMs` | 10 s | on SIGTERM, how long requests in progress may finish; see [graceful stop](/docs/processes#stopping-gracefully) |
 | `appVersion` | — | returned in every response as `version` |

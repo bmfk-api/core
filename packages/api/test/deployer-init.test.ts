@@ -214,6 +214,13 @@ test("the deployer shipped in the package starts from its settings file", { skip
         await waitFor(async () => { try { return (await fetch("http://127.0.0.1:18851/api/liveness")).ok; } catch { return false; } }, 15000);
         const r = await fetch("http://127.0.0.1:18851/api/pckg/status", { method: "POST", headers: { "content-type": "application/json", "x-deployer-login": "ci" }, body: "{}" });
         assert.equal(r.status, 401);
+        // The archive is taken (uploads on pckg/add), then refused unsigned — not a 415.
+        const form = new FormData();
+        form.set("token", "x"); form.set("name", "shop"); form.set("file", new Blob([Buffer.alloc(16)]), "shop.tgz");
+        const add = await fetch("http://127.0.0.1:18851/api/pckg/add", { method: "POST", body: form });
+        const body: any = await add.json();
+        assert.equal(add.status, 401);
+        assert.equal(body.error?.code, 20);
     } finally {
         child.kill();
     }

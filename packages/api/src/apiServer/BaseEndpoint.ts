@@ -3,6 +3,7 @@ import { logCrit, logInfo, logWarn, logError } from "./LogService";
 import DefaultErrors from "./structures/DefaultErrors";
 import { IRequest, IResponse } from "./structures/Interfaces";
 import { Readable } from "stream"
+import type { IUploadsOptions } from "./helper/Uploads"
 
 export interface IBaseEndpoint {
 	endpoints?: IEndpointHandler[]
@@ -39,6 +40,8 @@ export type IHandler = Record<HTTPMethod, ((req: IRequest) => Promise<IResponse<
         asStream?: boolean
         /** Only these addresses may call this method: IPs and CIDR subnets, IPv4 and IPv6. With `allowedIps` on the endpoint too, both must allow it. */
         allowedIps?: string[]
+        /** This method receives files (`multipart/form-data`), within these limits; instead of the endpoint's `uploads`. */
+        uploads?: IUploadsOptions
         /** Hide from the API documentation. */
         ignoreInDocumentation?: boolean
         /** Keep out of the request log (polling, secrets). */
@@ -78,6 +81,12 @@ export interface IEndpointHandler {
          * before the interceptor. An invalid entry stops the start.
          */
         allowedIps?: string[],
+        /**
+         * It receives files (`multipart/form-data`), within these limits, after the interceptor; they are in `req.files`
+         * and removed after the response. Without it, a multipart request gets 415 and nothing is written.
+         * @example uploads: { maxFiles: 3, maxSize: "20mb", types: ["image/*", "application/pdf"] }
+         */
+        uploads?: IUploadsOptions,
         /** Description in the API documentation. */
         description?: string,
         /** Title in the API documentation. */

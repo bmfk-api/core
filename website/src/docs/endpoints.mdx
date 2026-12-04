@@ -66,6 +66,7 @@ Register the class in `endpoints` of the service options.
 | `ignoreHttpLogging` | keep out of the request log (polling endpoints, secrets) |
 | `independed` | register the path as is, without `baseEndPoint` |
 | `allowedIps` | only these client addresses may call it: IPs and CIDR subnets, IPv4 and IPv6; see below |
+| `uploads` | it receives files; see [Receiving files](#receiving-files) |
 
 ## Only from certain addresses
 
@@ -84,6 +85,33 @@ Register the class in `endpoints` of the service options.
 - **Others get `403`** before the interceptor, validation and the handler, with the address in the log.
 - **Both lists**, when the endpoint and the method have one, must allow the address.
 - **An invalid entry** (`10.8.0.0/33`, a host name) stops the start with the endpoint's path.
+
+## Receiving files
+
+Only an endpoint (or one method of it) with `uploads` takes `multipart/form-data`:
+
+```ts
+{ endpoint: "documents", handler: this.add, validationModel: { title: "" },
+  uploads: { maxFiles: 3, maxSize: "20mb", types: ["image/*", "application/pdf"], fields: ["doc"] } }
+
+async add(req: IRequest): Promise<IResponse> {
+  const doc = req.files!.doc;                 // one file, or an array when the field has several
+  const files = Array.isArray(doc) ? doc : [doc];
+  for (const f of files) await f.mv(`/var/files/${crypto.randomUUID()}`);   // keep it: never use f.name as a path
+  return { data: files.map(f => ({ size: f.size, sha256: f.sha256 })) };
+}
+```
+
+- **Everywhere else** a multipart request gets `415` before anything is read or written.
+- **After the interceptor:** a caller it refuses never gets a file onto the disk. Form fields join `req.data` and
+  are validated with the model.
+- **Limits:** `maxFiles` (default 1), `maxSize` per file (default `fileLimit`, 10 MB), `types` as the client declares
+  them (`"image/*"` for a family), `fields` the form fields that may carry files. Over a limit: `413`; a type or
+  field that isn't accepted: `415`.
+- **Temporary files** go to `<data folder>/uploads` (mode 700, random names, files 600) and are removed once the
+  response is sent. `mv()` a file to keep it.
+- **A file:** `name` (the client's, never a path), `size`, `mimetype`, `tempFilePath`, `md5`, `sha256`, `mv(to)`.
+  The type is what the client declared: check the content when it matters.
 
 Throw or return an error object; both produce the standard error envelope.
 

@@ -35,6 +35,7 @@ class DefaultErrors{
     static WRONG_PARAMS:IError=             {code:25,message:"Wrong params",httpStatus:400}
     static ACCEPTED:IError=                 {code:26,message:"Accepted",httpStatus:202}
     static INTERNAL_ERROR:IError=           {code:27,message:"Internal error",httpStatus:500}
+    static UNSUPPORTED_MEDIA_TYPE:IError=   {code:29,message:"Unsupported media type",httpStatus:415}
 }
 
 export class ErrorUtils{

@@ -133,11 +133,19 @@ Per-endpoint flags:
 | `ignoreHttpLogging` | keep out of the request log (polling endpoints, secrets) |
 | `independed` | register the path as is, without `baseEndPoint` |
 | `allowedIps` | only these client addresses may call it (on the endpoint, or on one method): IPs and CIDR subnets, IPv4 and IPv6 |
+| `uploads` | it receives files (on the endpoint, or on one method), within limits; see below |
 
 `allowedIps: ["203.0.113.7", "10.8.0.0/24", "2001:db8::/48"]` checks `req.ip` — `X-Real-IP` from a proxy in
 `trustedProxies`, the connection's address otherwise, so a client can't fake it. Others get `403` before the
 interceptor and the handler, logged with the address. With a list on the endpoint and on a method
 (`POST: { controller, allowedIps }`), both must allow the address. An invalid entry stops the start.
+
+**Files** reach only an endpoint (or a method) with `uploads`:
+`uploads: { maxFiles: 3, maxSize: "20mb", types: ["image/*", "application/pdf"], fields: ["doc"] }`. Elsewhere a
+multipart request gets `415` before anything is read. They are read after the interceptor (a refused caller writes
+nothing), into `<data folder>/uploads` (700, random names), and removed after the response: `await req.files.doc.mv(to)`
+to keep one. Over a limit: `413`; a type or field not accepted: `415`. A file has `name` (the client's, never a
+path), `size`, `mimetype` (as declared), `tempFilePath`, `md5`, `sha256`, `mv(to)`.
 
 A handler can return an error with `throw { ...DefaultErrors.NOT_FOUND, details: "…" }` or
 `return { error: { code, message, httpStatus } }`.
@@ -1739,7 +1747,7 @@ What has to survive restarts and deploys lives in one folder per project, outsid
 | `deployer` | — | turns this service into a deployer |
 | `blueGreenWatchMs` | `5000` | how often to check the active slot; `0` disables |
 | `jsonLimit` | `"10mb"` | maximum JSON / form body |
-| `fileTempDir` / `fileLimit` | `<data folder>/uploads` (mode 700) / 10 MB | uploads |
+| `fileTempDir` / `fileLimit` | `<data folder>/uploads` (mode 700) / 10 MB | uploads: their folder, and the default `maxSize` of an endpoint's `uploads` |
 | `keepAliveTimeout` / `headersTimeout` | 25 s / 26 s | HTTP server timeouts |
 | `shutdownTimeoutMs` | 10 s | on SIGTERM, how long requests in progress may finish, see [Stopping gracefully](#stopping-gracefully) |
 | `appVersion` | — | returned in every response as `version` |

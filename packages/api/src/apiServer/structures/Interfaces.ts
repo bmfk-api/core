@@ -1,4 +1,4 @@
-import { FileArray, UploadedFile } from "express-fileupload"
+import type { IUploadedFiles } from "../helper/Uploads"
 import { Readable } from "stream"
 
 /**
@@ -52,8 +52,8 @@ export interface IRequest<T=any,TInterceptor=any>{
     interceptorResult?:any
     preproducerResult?:any
     precheck?:IResponse<any>|null
-    /** Uploaded files (multipart). */
-    files:FileArray | null | undefined
+    /** Uploaded files by form field, on endpoints with `uploads`; removed after the response — `mv()` one to keep it. */
+    files:IUploadedFiles | null | undefined
     referer?:string
     /** The real client address: X-Real-IP only from `trustedProxies`, else the connection's. Can't be faked by the client. */
     ip?:string

@@ -9,7 +9,7 @@ import { Signal, Req } from "../signal/Signal";
 import { logCrit, logError, logAPI, logWarn, logInfo, LogService } from './LogService'
 import { Monitor } from './monitor/Monitor'
 
-import fileUpload from 'express-fileupload'
+import { isMultipart, receiveUploads, removeTemp, uploadsFor } from "./helper/Uploads"
 
 import { Liveness } from './routes/Liveness'
 import { Readiness } from './routes/Readiness'
@@ -659,32 +659,8 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 		app.use(express.json({ limit: this.options.jsonLimit ??'10mb' })) // for parsing application/json
 		app.use(express.urlencoded({ limit: this.options.jsonLimit ?? '10mb', extended: true })) // for parsing application/x-www-form-urlencoded
 
-		app.use(fileUpload({
-			limitHandler: (req, res, next)=>{
-				this.sendResponse(req.get("Referer")??"",res,{
-					error:DefaultErrors.FILE_TOO_LARGE,
-					data:null,
-					httpStatus:413,
-				},+new Date(),req.path,{
-				endpoint: req.path,
-				headers: req.headers as unknown as any,
-				method: req.method,
-				data: req.body,
-				params: req.params as {[key:string]:string},
-				interceptorResult: null,
-				raw: req,
-				response: undefined,
-				files: undefined
-			});
-			return;
-			},
-			limits: { fileSize: this.options.fileLimit },
-			useTempFiles: true,
-			uriDecodeFileNames: true,
-			tempFileDir: this.uploadDir(),
-			//safeFileNames: true,
-			abortOnLimit:true
-		}))
+		// Multipart bodies are read per endpoint, only where `uploads` allows them (helper/Uploads).
+
 
 		app.use((err:any,req:any,resp:any,next:any)=>{
 			
@@ -786,7 +762,7 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 							params:req.params as {[key:string]:string},
 							headers:req.headers as any,
 							endpoint:ep,
-							files:req.files ?? null,
+							files:null,
 							referer:req.get("Referer"),
 							ip:clientIp(req, trustedProxies),
 							traceId:Trace.current() ?? undefined,
@@ -811,6 +787,14 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 						if(!IpAllowList.allows(endpointIps, httpRequest.ip) || !IpAllowList.allows(methodIps.get(httpRequest.method.toUpperCase()) ?? null, httpRequest.ip)){
 							logWarn(`${ep}: request refused from ${httpRequest.ip ?? "an unknown address"} — not in allowedIps`);
 							respond({ error: { ...DefaultErrors.FORBIDDEN } } as any);
+							return;
+						}
+
+						// Files only where the endpoint takes them: refused before a byte is read or written.
+						const uploads = isMultipart(req.headers) ? uploadsFor(j, httpRequest.method) : null;
+						if(isMultipart(req.headers) && !uploads){
+							res.setHeader("Connection","close");
+							respond({ error: { ...DefaultErrors.UNSUPPORTED_MEDIA_TYPE, details: "this endpoint takes no files" } } as any);
 							return;
 						}
 
@@ -865,6 +849,19 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 									//httpRequestBound.interceptorResult = interceptorResult
 									httpRequest.interceptorResult = interceptorResult
 								}
+							}
+
+							// After the interceptor: a caller it refuses never gets a file onto the disk.
+							if(uploads){
+								const received = await receiveUploads(req, uploads, this.options.fileLimit, this.uploadDir());
+								res.on("close", () => removeTemp(received.temp));
+								if(received.error){
+									res.setHeader("Connection","close");
+									respond({ error: received.error });
+									return;
+								}
+								httpRequest.files = received.files;
+								httpRequest.data = { ...received.fields, ...httpRequest.data };
 							}
 
 							const precheck=await i.__precheck(httpRequest)

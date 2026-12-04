@@ -122,6 +122,8 @@ export function migrateSource(text: string, rel: string, exported: Set<string>):
         notes.push(`${rel}:${lineOf(out, m.index ?? 0)} — securityKey: shared-key microservice calls are gone; give the caller and the host keys (npx bmfk ms-key: kid, privateKey, hostPublicKey on the client; privateKey, clients on the host)`);
     for (const m of out.matchAll(/new\s+Signal(?:<[^>]*>)?\(\s*[^()]*,/g))
         notes.push(`${rel}:${lineOf(out, m.index ?? 0)} — new Signal(name, …): only the name is taken now; subscribe the handler with .subscribe()`);
+    for (const m of out.matchAll(/\b(?:req|request|httpRequest)\.files\b/g))
+        notes.push(`${rel}:${lineOf(out, m.index ?? 0)} — files: only endpoints with "uploads" take them now (else 415); add uploads: { maxFiles, maxSize, types } to this endpoint, and mv() a file to keep it — temporary files are removed after the response`);
 
     return { text: out, changes, notes };
 }

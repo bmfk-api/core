@@ -2,6 +2,19 @@
 
 ## 1.5.2 — 2026-12-04
 
+### Breaking: files only where an endpoint takes them
+
+- **`uploads` on an endpoint (or one method)** lets it receive `multipart/form-data`: `{ maxFiles, maxSize, types,
+  fields }` (defaults 1 file, `fileLimit`, any type, any field). **Everywhere else a multipart request gets `415`**
+  before anything is read or written; before, any route took files, ahead of the interceptor.
+- **Read after the interceptor**: a caller it refuses never gets a file onto the disk. Form fields join `req.data`
+  and are validated. Over a limit `413`, a type or field not accepted `415`.
+- **Temporary files are removed after the response** (they stayed in `uploads/` for good): `mv()` a file to keep it.
+  They have random names (600) in the data folder's `uploads/` (700).
+- **`req.files` keeps its shape** (`name`, `size`, `mimetype`, `tempFilePath`, `md5`, `mv()` with a promise or a
+  callback) and adds `sha256`; its type is `IUploadedFile` from `@bmfk/api`. `express-fileupload` is gone, `busboy`
+  reads the uploads. The deployer's `pckg/add` declares its one archive. `bmfk migrate` lists the uses of `req.files`.
+
 ### Deployer setup
 
 - **The deployer installs like pm2:** `npm i -g @bmfk/api && bmfk deployer-init`, as the user it will run as. It
@@ -37,6 +50,13 @@
 - **`context7.json`** in the repository: what Context7 indexes, and the rules it gives assistants.
 - **npm keywords** for search: typescript, validation, microservices, mysql, systemd, monitoring, 2fa, ed25519,
   security, rest.
+
+### Fixed
+
+- **A refused deploy answered HTTP 200**, with the error inside `data`. `pckg/add` now answers with the error's
+  status (401 unsigned or unknown user, 403 out of bounds or not a deployer, 400 a wrong token…); a deploy that
+  goes through keeps its answer as before. `bmfk deploy` shows such an answer as the server refusing the deploy,
+  not as a network failure, from old deployers and new ones alike.
 
 ## 1.5.1 — 2026-12-04
 

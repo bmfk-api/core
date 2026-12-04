@@ -10,6 +10,7 @@ export { BaseEndpoint } from "./apiServer/BaseEndpoint";
 export type { IBaseEndpoint, IHandler, IEndpointHandler } from "./apiServer/BaseEndpoint";
 export { LocalRequest } from "./apiServer/LocalRequest";
 export type { IRequest, IResponse, IError, HTTPRequestVO, TransferPacketVO } from "./apiServer/structures/Interfaces";
+export type { IUploadsOptions, IUploadedFile, IUploadedFiles } from "./apiServer/helper/Uploads";
 export { default as DefaultErrors, ErrorUtils } from "./apiServer/structures/DefaultErrors";
 
 // Validation
