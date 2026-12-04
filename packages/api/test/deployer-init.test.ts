@@ -4,13 +4,14 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { spawn } from "child_process";
-import { adminGroups, deployerUnit, deployerInitFiles, findDeployer, nginxSnippet, normalizeBase, publicKeyProblem, publicUrlProblem, IDeployerInitAnswers } from "../src/apiServer/deployment/DeployerInit";
+import { adminGroups, writableProblem, deployerGlobalFiles, deployerUnit, deployerInitFiles, findDeployer, nginxSnippet, normalizeBase, publicKeyProblem, publicUrlProblem, IDeployerInitAnswers } from "../src/apiServer/deployment/DeployerInit";
 import { SETUP_MODEL } from "../src/apiServer/deployment/DeployerService";
 import { Validator } from "../src/apiServer/helper/Validator";
 import { PasswordHash } from "../src/apiServer/helper/PasswordHash";
 import { userProblems } from "../src/apiServer/deployment/ConfigRules";
 import { InterceptorSignedAuth } from "../src/apiServer/interceptors/InterceptorSignedAuth";
 import { exitWhenDone, waitFor } from "./helpers";
+import { deployerConfigProblem } from "../src/apiServer/deployment/deployerMain";
 
 exitWhenDone();
 
@@ -153,4 +154,67 @@ test("deployer-init with systemd: a unit without sandbox (it writes the projects
     assert.equal(files["ecosystem.config.cjs"], undefined);
     assert.match(files["bin/Main.js"].content, /runs under systemd \(bmfk-bmfk-deployer\.service/);
     assert.ok(deployerInitFiles({ ...a, runner: "pm2" }, null)["ecosystem.config.cjs"]);
+});
+
+test("deployer-init: says up front which file it couldn't write, and whose it is", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "deployer-init-perm-"));
+    assert.equal(writableProblem(path.join(dir, "bin", "Main.js")), null, "a folder still to be made, inside a writable one");
+    fs.mkdirSync(path.join(dir, "bin"));
+    fs.writeFileSync(path.join(dir, "bin", "Main.js"), "");
+    fs.chmodSync(path.join(dir, "bin", "Main.js"), 0o444);
+    if (process.getuid?.() !== 0) assert.match(String(writableProblem(path.join(dir, "bin", "Main.js"))), /Main\.js belongs to /);
+});
+
+test("deployer-init like pm2: settings in the data folder, the unit runs the installed package; bmfk finds it from anywhere", () => {
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), "deployer-global-"));
+    const before = process.env.BMFK_DATA_DIR;
+    process.env.BMFK_DATA_DIR = data;
+    try {
+        const entry = "/home/bmfk/.npm-global/lib/node_modules/@bmfk/api/dist/apiServer/deployment/deployerMain.js";
+        const a: IDeployerInitAnswers = {
+            name: "bmfk-deployer", runner: "systemd", port: 9915, baseEndPoint: "/api/", maxArchiveMb: 100,
+            projectsPath: path.join(data, "bmfk-deployer", "projects"), setupPath: path.join(data, "bmfk-deployer", "setup"),
+            users: [], allowedIps: [], bounds: { deploy_roots: ["/var/node"] },
+        };
+        const files = deployerGlobalFiles(a, entry);
+        const configFile = path.join(data, "bmfk-deployer", "deployer.json");
+        assert.deepEqual(Object.keys(files).sort(), [configFile, path.join(a.setupPath, "setup.json")].sort());
+        const config = JSON.parse(files[configFile].content);
+        assert.equal(deployerConfigProblem(config), null);
+        assert.equal(files[configFile].mode, 0o600);
+        assert.ok(deployerGlobalFiles({ ...a, runner: "pm2" }, entry)[path.join(data, "bmfk-deployer", "ecosystem.config.cjs")].content.includes(entry));
+
+        const unit = deployerUnit(a, "/unused", "/usr/bin/node", fs.mkdtempSync(path.join(os.tmpdir(), "units-")), { entry, config: configFile });
+        assert.match(unit.text!, new RegExp(`ExecStart=/usr/bin/node ${entry.replace(/[./]/g, "\\$&")}`));
+        assert.match(unit.text!, /BMFK_DEPLOYER_CONFIG=/);
+        assert.match(unit.text!, new RegExp(`WorkingDirectory=${path.join(data, "bmfk-deployer").replace(/[./]/g, "\\$&")}`));
+
+        fs.mkdirSync(path.dirname(configFile), { recursive: true });
+        fs.writeFileSync(configFile, files[configFile].content);
+        assert.deepEqual(findDeployer(fs.mkdtempSync(path.join(os.tmpdir(), "anywhere-"))), { projectsPath: a.projectsPath, setupPath: a.setupPath, baseEndPoint: "/api/" });
+        assert.match(String(deployerConfigProblem({ ...config, projects_path: "relative" })), /absolute/);
+    } finally {
+        if (before === undefined) delete process.env.BMFK_DATA_DIR; else process.env.BMFK_DATA_DIR = before;
+    }
+});
+
+test("the deployer shipped in the package starts from its settings file", { skip: built ? false : "build the package first (npm run build)" }, async () => {
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), "deployer-main-"));
+    const setupPath = path.join(data, "setup"), projectsPath = path.join(data, "projects");
+    fs.mkdirSync(setupPath, { recursive: true }); fs.mkdirSync(projectsPath, { recursive: true });
+    fs.writeFileSync(path.join(setupPath, "setup.json"), JSON.stringify({ deploy_roots: ["/var/node"], users: [{ login: "ci", public_key: keys.publicKey, can_deploy: true }] }));
+    const config = path.join(data, "deployer.json");
+    fs.writeFileSync(config, JSON.stringify({ name: "test-global-deployer", port: 18851, baseEndPoint: "/api/", maxArchiveMb: 10, projects_path: projectsPath, setup_path: setupPath }));
+    const main = path.resolve(__dirname, "..", "..", "dist", "apiServer", "deployment", "deployerMain.js");
+    const child = spawn(process.execPath, [main], { cwd: data, env: { ...process.env, BMFK_DATA_DIR: data, BMFK_DEPLOYER_CONFIG: config } });
+    let out = "";
+    child.stdout.on("data", d => out += d);
+    child.stderr.on("data", d => out += d);
+    try {
+        await waitFor(async () => { try { return (await fetch("http://127.0.0.1:18851/api/liveness")).ok; } catch { return false; } }, 15000);
+        const r = await fetch("http://127.0.0.1:18851/api/pckg/status", { method: "POST", headers: { "content-type": "application/json", "x-deployer-login": "ci" }, body: "{}" });
+        assert.equal(r.status, 401);
+    } finally {
+        child.kill();
+    }
 });

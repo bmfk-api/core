@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { Ps, IPsDeps, IProc, strays, parseShow, resolveTargets, parseLogArgs, journalArgs, formatJournalLine, buildRows, stateText } from "../src/apiServer/deployment/Ps";
+import { Ps, IPsDeps, IProc, ISysInfo, bar, visibleLength, strays, parseShow, resolveTargets, parseLogArgs, journalArgs, formatJournalLine, buildRows, stateText } from "../src/apiServer/deployment/Ps";
 import { renderUnit, listUnits, IUnitSpec } from "../src/apiServer/deployment/SystemdUnit";
 
 const spec = (id: number, name: string, project: string, slot: "blue" | "green" | null, port: string | null): IUnitSpec => ({
@@ -193,4 +193,29 @@ test("ps list: bmfk units it doesn't manage — another user's (an old deployer)
     assert.match(text, /Not managed here/);
     assert.match(text, /sudo systemctl --user -M pm2@ disable --now bmfk-bmfk-deployer\.service/);
     assert.match(text, /systemctl --user stop bmfk-gone\.service/);
+});
+
+test("ps list: a box with bars, a summary of the machine and totals; narrow terminals lose the least needed columns", async () => {
+    const sys: ISysInfo = { host: "srv1", uptimeSec: 12 * 86400 + 3 * 3600, load: [0.42, 0.38, 0.3], cpus: 4, memTotal: 8 * 1024 ** 3, memFree: 5 * 1024 ** 3,
+        disk: { path: "/home/deploy", total: 80 * 1024 ** 3, free: 46 * 1024 ** 3 } };
+    const t = deps({ sys: () => sys, width: 200 });
+    assert.equal(await Ps(["list"], t.d), 0);
+    const text = t.out.join("\n");
+    assert.match(text, /srv1 .*up 12d 3h .*load 0\.42 0\.38 0\.30 .*mem .*3.0 GB \/ 8.0 GB .*disk .*43% of 80.0 GB/);
+    assert.match(text, /● 1 online .*○ 1 stopped .*✖ 1 failing/);
+    assert.match(text, /^╭─/m);
+    assert.match(text, /│ +1 │ shop +│ blue +│ ● online/);
+    assert.match(text, /│ total/);
+    const widths = new Set(text.split("\n").filter(l => /^[╭│├╰]/.test(l)).map(l => [...l].length));
+    assert.equal(widths.size, 1, "every line of the box is as wide");
+
+    const narrow = deps({ sys: () => sys, width: 90 });
+    await Ps(["list"], narrow.d);
+    const box = narrow.out.join("\n").split("\n").filter(l => /^[╭│├╰]/.test(l));
+    assert.ok(box.every(l => [...l].length <= 90), "fits in 90 columns");
+    assert.ok(!box[1].includes("heap") && box[1].includes("state"));
+
+    assert.equal(bar(0.5, 6), "███░░░");
+    assert.equal(bar(2, 4), "████");
+    assert.equal(visibleLength("\x1b[32m● online\x1b[0m"), 8);
 });

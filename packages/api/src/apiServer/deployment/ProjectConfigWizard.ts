@@ -31,7 +31,7 @@ export async function ProjectConfigWizard(): Promise<void> {
     console.log(bold("\nNew project config for the deployer") + dim("  (Enter keeps the value in brackets)"));
     const deployer = findDeployer(process.cwd());
     if (deployer) console.log(dim(`  Deployer: project configs in ${deployer.projectsPath}, setup.json in ${deployer.setupPath}`));
-    else console.log(yellow("  No deployer found here (bin/Main.js from deployer-init) — run this in the deployer's folder, or copy the result there."));
+    else console.log(yellow("  No deployer found (run as the deployer's user, or in a deployer folder with bin/Main.js) — copy the result there."));
     const setupFile = deployer ? path.join(deployer.setupPath, "setup.json") : null;
     let setupDoc: any = null;
     if (setupFile && fs.existsSync(setupFile)) {

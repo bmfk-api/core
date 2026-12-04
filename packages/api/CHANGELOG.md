@@ -4,6 +4,18 @@
 
 ### Deployer setup
 
+- **The deployer installs like pm2:** `npm i -g @bmfk/api && bmfk deployer-init`, as the user it will run as. It
+  has no folder of its own any more: its settings go to `~/.bmfk/<name>/deployer.json` (with `setup.json` next to
+  them), and its systemd unit (or pm2 file) runs the deployer that ships in the package. Update:
+  `npm i -g @bmfk/api@latest && bmfk ps restart bmfk-deployer`. Run from npx's cache it refuses, as npm may clear it.
+  `approve`, `project-config` and `setup-config` find it from any folder. With sudo, the new user gets npm's
+  global folder in its home and the same install. A deployer with `bin/Main.js` keeps working as it is:
+  `deployer-init` in its folder, or given a folder, sets one up there as before.
+- **`deployer-init` checks it may write its files before the first question.** Run by a user who doesn't own the
+  deployer's folder (an admin over another user's deployer), it stopped at the very end with `EACCES`. Now it
+  says at once which file is whose and how to go on: as that user (`sudo machinectl shell <owner>@`), or with
+  `sudo npx bmfk deployer-init`. The data folders are checked as they are asked, and a write that fails anyway
+  names the file and its owner.
 - **`deployer-init` says who holds a busy port** — the process, its user, its folder and how it runs (a systemd
   user unit, a system unit, pm2) — and offers to stop it for good with the commands it shows (an old deployer:
   disable and remove its unit, or `pm2 delete` + `pm2 save`). Its data stays. With sudo it checks the deployer's
@@ -11,6 +23,10 @@
 - **`bmfk ps list` shows what it doesn't manage:** processes in `bmfk-*` units of other users (an old deployer
   left running under another account, and its projects) or of this user without a unit file, with the command
   that stops each. Found through `/proc`, so no sudo is needed to see them.
+- **`bmfk ps list` looks better and says more:** a line about the machine on top (host, uptime, load per CPU,
+  memory and disk with bars), the count of online, stopped and failing processes, a table with rounded borders,
+  CPU and memory with bars, threads, and a totals row. Colours mark what needs a look (failing, restarts, 5xx,
+  high CPU); a narrow terminal drops the least needed columns first. `watch` shows the same.
 
 ### AI assistants
 

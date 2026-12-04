@@ -60,7 +60,7 @@ export async function Approve(folder?: string): Promise<void> {
     }
     const deployer = findDeployer(path.resolve(folder ?? "."));
     if (!deployer) {
-        console.error(red("✗ No deployer here: run it in the deployer's folder (where deployer-init wrote bin/Main.js)."));
+        console.error(red("✗ No deployer found: run it as the deployer's user (its ~/.bmfk/<name>/deployer.json), or in a deployer folder with bin/Main.js."));
         process.exit(1);
     }
     const setupFile = path.join(deployer.setupPath, "setup.json");

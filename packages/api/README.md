@@ -938,7 +938,19 @@ user unit or in pm2, see [Processes](#processes-systemd-or-pm2).
 
 The CLI is `bmfk` (`npx bmfk <command>`, or just `bmfk` after `npm i -g @bmfk/api`, like pm2).
 
-**On a fresh server**, one command as an admin (Node.js 24+ installed for the whole system, not with nvm):
+**On the server**, like pm2: install it globally as the user it will run as, and set it up. It runs as that user.
+
+```bash
+npm i -g @bmfk/api        # no write access to npm's global folder? npm config set prefix ~/.npm-global
+bmfk deployer-init
+```
+
+The deployer has no folder of its own: its settings (`deployer.json`) and `setup.json` live in
+`~/.bmfk/bmfk-deployer`, and its systemd unit runs the installed package. To update:
+`npm i -g @bmfk/api@latest && bmfk ps restart bmfk-deployer`.
+
+**On a fresh server**, as an admin (Node.js 24+ installed for the whole system, not with nvm), one command makes
+a user of its own for it first:
 
 ```bash
 sudo npx bmfk deployer-init
@@ -950,22 +962,18 @@ With sudo it does first what only root can, shows it as commands and asks before
 - **the deploy roots** (`/var/node`), owned by it;
 - **its SSH keys:** copied from the admin's `authorized_keys` or pasted. The key pair is made on your
   computer (`ssh-keygen -t ed25519`), never on the server;
-- **`bmfk` for it without npx:** global npm packages in `~/.npm-global` (no sudo needed later);
+- **npm's global folder in its home** (`~/.npm-global`), so it installs and updates without sudo;
 - **nginx**, when installed: a folder the deployer writes configs to (`/etc/nginx/node-projects`, included
   from `conf.d`) and a sudoers rule that allows it only `systemctl reload nginx` (checked with `visudo`). Blue-green
   switches need it.
 
-Then, as that user (`runuser`, not ssh), it installs `@bmfk/api` in `~/deployer` and asks the questions
-below, with the roots, the nginx folder and the reload command already filled in. It writes the deployer's
-nginx site, reloads nginx, and at the end runs `certbot --nginx` for its domain. Run again, it adds only what
-is missing. Root writes into the user's home only through real folders (no symlinks).
+Then, as that user (`runuser`, not ssh), it runs `npm i -g @bmfk/api` and `bmfk deployer-init`, with the roots,
+the nginx folder and the reload command already filled in. It writes the deployer's nginx site, reloads nginx,
+and at the end runs `certbot --nginx` for its domain. Run again, it adds only what is missing. Root writes into
+the user's home only through real folders (no symlinks).
 
-**As the deployer's user** (on a server prepared by hand), in an empty folder:
-
-```bash
-npm init -y && npm i @bmfk/api
-npx bmfk deployer-init
-```
+A deployer with a folder of its own (`bin/Main.js`, from before 1.5.1) keeps working: `deployer-init` run in that
+folder, or given one, sets it up there as before.
 
 It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`; it warns when `/var/bmfk` from
 1.0/1.1 is still in use, see `bmfk data move`, and when the user is in `sudo` or `wheel`), asks how to run
@@ -973,7 +981,7 @@ the deployer, the port, the folders, the first users and what each may do (deplo
 open the [hub](#deployer-hub) — all optional, they can wait; `npx bmfk deploy-key deploy.json` on the machine
 that deploys keeps the private key in `deploy.json` and prints the public one; later `bmfk setup-config` → `1`
 adds a user), the addresses allowed to deploy and to open the hub, the deployer's public `https://` address (for `review_url`) and an optional
-Telegram chat. It writes `bin/Main.js` and `setup.json` (mode `600`), and prints the nginx block — `pckg/`
+Telegram chat. It writes `deployer.json` and `setup.json` (mode `600`), and prints the nginx block — `pckg/`
 with `client_max_body_size` matching the archive limit, `review/` and `hub/` — and the next commands. It
 asks before replacing anything. A busy port is explained — the process, its user and folder, how it runs — and an old
 deployer can be stopped for good from there (its unit disabled and removed, or `pm2 delete`); its data stays.
@@ -1314,7 +1322,7 @@ while the deployer is down, and touches only `bmfk-*` units.
 
 | Command | What it does |
 |---|---|
-| `bmfk ps [list]` | id, project, slot, state, pid, uptime, restarts, memory, cpu, port, start at boot; requests and 5xx per minute, event loop delay, heap; then pm2's processes, if any, and "not managed here": bmfk units of other users (an old deployer) or without a unit file, with the command that stops each |
+| `bmfk ps [list]` | the machine on top (load, memory, disk); then a table: id, project, slot, state, pid, uptime, restarts, cpu and memory with bars, threads, port, start at boot; requests and 5xx per minute, event loop delay, heap; then pm2's processes, if any, and "not managed here": bmfk units of other users (an old deployer) or without a unit file, with the command that stops each |
 | `bmfk ps watch [-i 2]` | the list, redrawn until Ctrl+C |
 | `bmfk ps log <id\|name\|all> [-f] [-n 100] [--errors] [--since 1h]` | the journal of a process |
 | `bmfk ps show <id\|name>` | unit, paths, state, last exit, peak memory, disk I/O, version, live or standby, log level, readiness checks with reasons, recent log |

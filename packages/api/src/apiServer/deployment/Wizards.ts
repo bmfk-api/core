@@ -20,8 +20,8 @@ interface IWizard {
 
 const WIZARDS: IWizard[] = [
     { command: "bmfk deployer-init [folder]", title: "New deployer on this server",
-      what: "Checks Node, systemd or pm2, the data folder and the user (warns about sudo), asks for port, folders, where projects may go (deploy roots, nginx folders, switch commands), the first users and what each may do, allowed addresses and the hub's addresses, the public https address and Telegram, then writes the service, its systemd unit (started at boot) or pm2 file and setup.json, and prints the nginx block (deploys, review page, hub) and the next steps. With sudo on a fresh server it first makes the deployer's user (no sudo, linger), the deploy roots, its SSH keys, an nginx folder with a reload-only sudoers rule, installs bmfk for that user and continues as it; certbot at the end.",
-      where: "on the server: with sudo on a fresh one, or as the deployer's user in a folder with @bmfk/api installed",
+      what: "Checks Node, systemd or pm2, the data folder and the user (warns about sudo), asks for port, folders, where projects may go (deploy roots, nginx folders, switch commands), the first users and what each may do, allowed addresses and the hub's addresses, the public https address and Telegram, then writes its settings and setup.json into ~/.bmfk/<name>, its systemd unit (started at boot, running the globally installed package, like pm2) or pm2 file, and prints the nginx block (deploys, review page, hub) and the next steps. With a folder (or one with bin/Main.js) it sets up a deployer of its own code there instead. With sudo on a fresh server it first makes the deployer's user (no sudo, linger), the deploy roots, its SSH keys, an nginx folder with a reload-only sudoers rule, installs @bmfk/api globally for that user and continues as it; certbot at the end.",
+      where: "on the server, after npm i -g @bmfk/api, as the user it will run as (with sudo on a fresh server)",
       run: () => DeployerInit([]) },
     { command: "bmfk project-config", title: "New project config for the deployer",
       what: "Asks for everything a project needs (folder, token, deploy steps, config values, blue-green, nginx, secrets file, review) and writes the deployer's project config plus a matching deploy.json.",
@@ -33,7 +33,7 @@ const WIZARDS: IWizard[] = [
       run: () => SetupConfigWizard() },
     { command: "bmfk approve [folder]", title: "Approve proposals from the hub",
       what: "Shows the projects and users proposed in the hub, checks them against setup.json, and applies or declines each one; you confirm with your login (can_approve) and 2FA code. Nobody approves their own proposal.",
-      where: "on the deployer server, in the deployer's folder",
+      where: "on the deployer server, as the deployer's user",
       run: () => Approve() },
     { command: "bmfk deploy-key [deploy.json]", title: "Signing key for deploys",
       what: "Generates an Ed25519 key pair: writes the private key into deploy.json and prints the public key for the user's public_key in the deployer's setup.json. Signed requests can't be replayed or altered.",

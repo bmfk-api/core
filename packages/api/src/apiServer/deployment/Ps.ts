@@ -167,6 +167,7 @@ export interface IPsRow {
     restarts: string; mem: string; cpu: string; port: string; boot: string; bad: boolean;
     // From inside the app (control channel); "—" when it has none.
     rpm: string; epm: string; lag: string; heap: string; hot: boolean;
+    cpuPct: number | null; memBytes: number | null; threads: string;
 }
 
 // Numbers worth a colour: 5xx answers, an event loop that stalls, a heap near its limit.
@@ -212,18 +213,82 @@ export function buildRows(units: IUnitInfo[], states: Map<string, IUnitState>, u
             port: u.port ?? "—",
             boot: s?.enabled ? "✓" : "—",
             bad: st.bad,
+            cpuPct: running && pct !== undefined ? pct : null,
+            memBytes: running ? s?.memory ?? null : null,
+            threads: running && s?.tasks ? String(s.tasks) : "—",
             ...metricsCells(running ? metrics.get(u.unit) : undefined),
         };
     });
 }
 
+const ANSI = /\x1b\[[0-9;]*m/g;
+export const visibleLength = (s: string) => [...s.replace(ANSI, "")].length;
+
+/** A bar of `width` cells for 0..1: ██░░░░. */
+export function bar(fraction: number | null, width = 6): string {
+    if (fraction === null || !Number.isFinite(fraction)) return " ".repeat(width);
+    const full = Math.round(Math.min(1, Math.max(0, fraction)) * width);
+    return "█".repeat(full) + "░".repeat(width - full);
+}
+
+export interface IBoxOptions {
+    right?: number[];                                   // right-aligned columns
+    color?: (row: number, col: number, text: string) => string;
+    maxWidth?: number;                                  // the terminal's width
+    drop?: number[];                                    // columns to leave out first when it is too narrow
+    footer?: string[];                                  // a totals row under a rule
+}
+
+/** A table with rounded borders; colours are applied after padding, so they don't move the columns. */
+export function renderBox(header: string[], rows: string[][], o: IBoxOptions = {}): string[] {
+    let cols = header.map((_, i) => i);
+    const all = o.footer ? [...rows, o.footer] : rows;
+    const widthOf = (i: number) => Math.max(visibleLength(header[i]), ...all.map(r => visibleLength(r[i] ?? "")));
+    const total = (cs: number[]) => cs.reduce((s, i) => s + widthOf(i) + 3, 1);
+    for (const d of o.drop ?? []) if (o.maxWidth && total(cols) > o.maxWidth) cols = cols.filter(i => i !== d);
+    const w = new Map(cols.map(i => [i, widthOf(i)]));
+    const pad = (t: string, i: number) => {
+        const gap = " ".repeat(w.get(i)! - visibleLength(t));
+        return o.right?.includes(i) ? gap + t : t + gap;
+    };
+    const rule = (l: string, m: string, r: string) => l + cols.map(i => "─".repeat(w.get(i)! + 2)).join(m) + r;
+    const line = (r: string[], ri: number) => "│" + cols.map(i => {
+        const t = pad(r[i] ?? "", i);
+        return " " + (o.color && ri >= 0 ? o.color(ri, i, t) : t) + " ";
+    }).join("│") + "│";
+    return [
+        rule("╭", "┬", "╮"), line(header, -1), rule("├", "┼", "┤"),
+        ...rows.map((r, i) => line(r, i)),
+        ...(o.footer ? [rule("├", "┼", "┤"), line(o.footer, -1)] : []),
+        rule("╰", "┴", "╯"),
+    ];
+}
+
+export interface ISysInfo { host: string; uptimeSec: number | null; load: number[]; cpus: number; memTotal: number; memFree: number; disk: { path: string; total: number; free: number } | null }
+
+/** The line above the table: the machine, then how the processes are. */
+export function summaryLine(s: ISysInfo, rows: IPsRow[], c: ReturnType<typeof palette>): string {
+    const used = s.memTotal - s.memFree;
+    const memPct = s.memTotal ? used / s.memTotal : 0;
+    const loadHot = s.load[0] > s.cpus;
+    const parts = [
+        c.bold(s.host),
+        `up ${fmtDuration(s.uptimeSec)}`,
+        `load ${(loadHot ? c.yellow : (t: string) => t)(s.load.map(l => l.toFixed(2)).join(" "))} ${c.dim(`/ ${s.cpus} cpu`)}`,
+        `mem ${(memPct >= 0.9 ? c.red : memPct >= 0.75 ? c.yellow : c.green)(bar(memPct, 8))} ${fmtBytes(used)} / ${fmtBytes(s.memTotal)}`,
+    ];
+    if (s.disk && s.disk.total) {
+        const dp = 1 - s.disk.free / s.disk.total;
+        parts.push(`disk ${(dp >= 0.9 ? c.red : dp >= 0.75 ? c.yellow : c.green)(bar(dp, 8))} ${Math.round(dp * 100)}% of ${fmtBytes(s.disk.total)}`);
+    }
+    const n = (t: string) => rows.filter(r => r.state === t).length;
+    const online = n("online"), stopped = n("stopped"), bad = rows.filter(r => r.bad).length;
+    const counts = [c.green(`● ${online} online`), stopped ? c.dim(`○ ${stopped} stopped`) : "", bad ? c.red(`✖ ${bad} failing`) : ""].filter(Boolean).join("  ");
+    return " " + parts.join(c.dim("  ·  ")) + "\n " + counts;
+}
+
 export function renderTable(header: string[], rows: string[][], color?: (row: number, col: number, text: string) => string): string {
-    const w = header.map((h, i) => Math.max(h.length, ...rows.map(r => [...r[i]].length)));
-    const line = (r: string[], ri: number) => " " + r.map((t, i) => {
-        const padded = i === 0 ? t.padStart(w[i]) : t + " ".repeat(w[i] - [...t].length);
-        return color && ri >= 0 ? color(ri, i, padded) : padded;
-    }).join("  ");
-    return [line(header, -1), ...rows.map((r, i) => line(r, i))].join("\n");
+    return renderBox(header, rows, { color }).join("\n");
 }
 
 // ---- side effects ---------------------------------------------------------------------------
@@ -248,6 +313,13 @@ async function pm2List(): Promise<IPm2Proc[] | null> {
 
 function systemUptime(): number | null {
     try { return Number(fs.readFileSync("/proc/uptime", "utf-8").split(" ")[0]); } catch { return null; }
+}
+
+function sysInfo(): ISysInfo {
+    let disk: ISysInfo["disk"] = null;
+    try { const s = fs.statfsSync(os.homedir()); disk = { path: os.homedir(), total: s.blocks * s.bsize, free: s.bavail * s.bsize }; } catch { }
+    return { host: os.hostname(), uptimeSec: systemUptime() ?? os.uptime(), load: os.loadavg(), cpus: os.cpus().length || 1,
+        memTotal: os.totalmem(), memFree: os.freemem(), disk };
 }
 
 export interface IProc { pid: number; uid: number; cgroup: string; cmd: string }
@@ -312,6 +384,8 @@ export interface IPsDeps {
     procs?: () => IProc[];
     uid?: number;
     userOf?: (uid: number) => string;
+    sys?: () => ISysInfo;
+    width?: number;                                     // the terminal's columns
 }
 
 function realJournal(args: string[], onLine: (l: string) => void): Promise<number> {
@@ -345,6 +419,8 @@ export function defaultDeps(): IPsDeps {
         ask: (socket, op, args) => controlCall(socket, op, args, 1500),
         procs: realProcs,
         uid: process.getuid?.(),
+        sys: sysInfo,
+        width: process.stdout.isTTY ? process.stdout.columns : undefined,
     };
 }
 
@@ -459,10 +535,34 @@ async function listLines(d: IPsDeps, units: IUnitInfo[], c: ReturnType<typeof pa
         reading = { at: Date.now(), states: await states(d, units) };
         const metrics = await gatherMetrics(d, units.filter(u => u.control && reading!.states.get(u.unit)?.activeState === "active").map(u => [u.unit, u.control!]));
         const rows = buildRows(units, reading.states, systemUptime(), cpuPercent(base.states, reading.states, reading.at - base.at), metrics);
-        const header = ["id", "name", "slot", "state", "pid", "uptime", "↺", "mem", "cpu", "req/m", "5xx/m", "lag p99", "heap", "port", "boot"];
-        lines.push(renderTable(header, rows.map(r => [r.id, r.name, r.slot, r.state, r.pid, r.uptime, r.restarts, r.mem, r.cpu, r.rpm, r.epm, r.lag, r.heap, r.port, r.boot]),
-            (ri, col, t) => col === 3 ? (rows[ri].bad ? c.red(t) : rows[ri].state === "online" ? c.green(t) : c.dim(t))
-                : col >= 10 && col <= 12 && rows[ri].hot ? c.yellow(t) : t));
+        const sys = d.sys?.();
+        if (sys) lines.push(summaryLine(sys, rows, c), "");
+        const icon = (r: IPsRow) => (r.state === "online" ? "● " : r.bad ? "✖ " : "○ ") + r.state;
+        const cpuCell = (r: IPsRow) => r.cpuPct === null ? "—" : `${r.cpu} ${bar(r.cpuPct / 100, 5)}`;
+        const memCell = (r: IPsRow) => r.memBytes === null || !sys?.memTotal ? r.mem : `${r.mem} ${bar(r.memBytes / sys.memTotal, 5)}`;
+        const header = ["id", "name", "slot", "state", "pid", "uptime", "↺", "cpu", "memory", "thr", "req/m", "5xx/m", "lag p99", "heap", "port", "boot"];
+        const sum = (f: (r: IPsRow) => number | null) => rows.reduce((s, r) => s + (f(r) ?? 0), 0);
+        const intOf = (v: string) => /^\d+$/.test(v) ? Number(v) : null;
+        const footer = rows.length > 1 ? ["", c.bold("total"), "", `${rows.filter(r => r.state === "online").length}/${rows.length} online`, "", "",
+            String(sum(r => intOf(r.restarts))), `${sum(r => r.cpuPct).toFixed(1)}%`, fmtBytes(sum(r => r.memBytes)), String(sum(r => intOf(r.threads))),
+            String(sum(r => intOf(r.rpm))), String(sum(r => intOf(r.epm))), "", "", "", ""] : undefined;
+        lines.push(...renderBox(header, rows.map(r => [r.id, c.bold(r.name), r.slot, icon(r), r.pid, r.uptime, r.restarts, cpuCell(r), memCell(r), r.threads,
+            r.rpm, r.epm, r.lag, r.heap, r.port, r.boot]), {
+            right: [0, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+            maxWidth: d.width,
+            drop: [9, 13, 12, 4, 2, 15, 6, 11, 10],
+            footer,
+            color: (ri, col, t) => {
+                const r = rows[ri];
+                if (col === 3) return r.bad ? c.red(t) : r.state === "online" ? c.green(t) : c.dim(t);
+                if (col === 7 && r.cpuPct !== null) return r.cpuPct >= 80 ? c.red(t) : r.cpuPct >= 50 ? c.yellow(t) : t;
+                if (col === 6 && intOf(r.restarts)) return c.yellow(t);
+                if (col === 11 && intOf(r.epm)) return c.red(t);
+                if (col >= 10 && col <= 13 && r.hot) return c.yellow(t);
+                if (t.trim() === "—") return c.dim(t);
+                return t;
+            },
+        }));
     } else if (linux) {
         lines.push(c.dim("No bmfk processes under systemd yet (projects with \"runner\": \"systemd\" appear here after their first deploy)."));
     } else {

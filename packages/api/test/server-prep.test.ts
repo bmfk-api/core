@@ -6,7 +6,7 @@ import { deployerSite, IDeployerInitAnswers } from "../src/apiServer/deployment/
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGx5bWZrZXhhbXBsZWtleWZvcnRlc3RzMTIzNDU2Nzg5 igor@mac";
 
 const prep: IServerPrep = {
-    user: "bmfk", home: "/home/bmfk", exists: false, folder: "/home/bmfk/deployer", deployRoots: ["/var/node"], sshKeys: [KEY],
+    user: "bmfk", home: "/home/bmfk", exists: false, deployRoots: ["/var/node"], sshKeys: [KEY],
     nginx: { dir: "/etc/nginx/node-projects", include: "/etc/nginx/conf.d/bmfk-node-projects.conf", sudo: "/usr/bin/sudo", systemctl: "/usr/bin/systemctl" },
     publicUrl: "https://deploy.example.com",
 };

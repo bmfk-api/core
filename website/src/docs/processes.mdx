@@ -64,7 +64,7 @@ the deployer is down, and touches only `bmfk-*` units.
 
 | Command | What it does |
 |---|---|
-| `{{cli}} ps [list]` | id, project, slot, state, pid, uptime, restarts, memory, cpu, port, start at boot; requests and 5xx per minute, event loop delay, heap; then pm2's processes, if any, and "not managed here": bmfk units of other users (an old deployer) or without a unit file, with the command that stops each |
+| `{{cli}} ps [list]` | the machine on top (load, memory, disk); then a table: id, project, slot, state, pid, uptime, restarts, cpu and memory with bars, threads, port, start at boot; requests and 5xx per minute, event loop delay, heap; then pm2's processes, if any, and "not managed here": bmfk units of other users (an old deployer) or without a unit file, with the command that stops each |
 | `{{cli}} ps watch [-i 2]` | the list, redrawn until Ctrl+C |
 | `{{cli}} ps log <id\|name\|all> [-f] [-n 100] [--errors] [--since 1h]` | the journal of a process |
 | `{{cli}} ps show <id\|name>` | unit, paths, state, last exit, peak memory, disk I/O, version, live or standby, log level, readiness checks with reasons, recent log |

@@ -16,7 +16,6 @@ export interface IServerPrep {
     user: string;
     home: string;
     exists: boolean;              // the user is there already
-    folder: string;               // the deployer's code: <home>/deployer
     deployRoots: string[];
     sshKeys: string[];            // public keys to add to <home>/.ssh/authorized_keys
     nginx: { dir: string, include: string | null, sudo: string, systemctl: string } | null;
@@ -73,7 +72,6 @@ export function prepSteps(p: IServerPrep, files: { authorizedKeys: string, npmrc
     steps.push({ file: npmrc, content: mergeLines(files.npmrc, [`prefix=${path.join(p.home, ".npm-global")}`]), mode: 0o600 });
     steps.push({ file: profile, content: mergeLines(files.profile, ['export PATH="$HOME/.npm-global/bin:$PATH"']), mode: 0o644 });
     steps.push({ cmd: ["chown", "-h", own, npmrc, profile] });
-    steps.push(dir(p.folder));
     if (p.nginx) {
         steps.push(dir(p.nginx.dir));
         if (p.nginx.include) steps.push({ file: p.nginx.include, content: `# bmfk deployer-init: the configs the deployer writes\ninclude ${p.nginx.dir}/*.conf;\n`, mode: 0o644 });
@@ -139,7 +137,6 @@ export async function ServerPrep(args: string[]): Promise<void> {
         if (!(await yes(`  continue with ${user}?`, false))) return;
     }
     const home = found?.home ?? `/home/${user}`;
-    const folder = path.resolve(await ask("  the deployer's folder (its code)", args[0] ? path.resolve(args[0]) : path.join(home, "deployer")));
     const deployRoots = list(await askValid("  deploy roots — project folders go inside these (comma-separated)", "/var/node",
         v => !list(v).length ? "required" : boundsProblems({ deploy_roots: list(v) })[0] ?? null));
 
@@ -179,15 +176,14 @@ export async function ServerPrep(args: string[]): Promise<void> {
     }
 
     // ---- plan ----
-    const p: IServerPrep = { user, home, exists: !!found, folder, deployRoots, sshKeys, nginx, publicUrl };
+    const p: IServerPrep = { user, home, exists: !!found, deployRoots, sshKeys, nginx, publicUrl };
     const steps = prepSteps(p, {
         authorizedKeys: read(path.join(home, ".ssh", "authorized_keys")), npmrc: read(path.join(home, ".npmrc")), profile: read(path.join(home, ".profile")),
     });
     const version = ownVersion();
     const asUser = [
-        `npm i -g @bmfk/api@${version}            (bmfk for ${user}, without npx)`,
-        `cd ${folder} && npm init -y && npm i @bmfk/api@${version}`,
-        `bmfk deployer-init ${folder}             (the questions about the deployer)`,
+        `npm i -g @bmfk/api@${version}            (like pm2: bmfk for ${user}, in ~/.npm-global)`,
+        `bmfk deployer-init                       (the questions about the deployer; it runs from the global install)`,
     ];
     console.log(bold("\nAs root"));
     stopOld.forEach(c => console.log("  " + showStep({ cmd: c })));
@@ -241,7 +237,7 @@ export async function ServerPrep(args: string[]): Promise<void> {
     spawnSync("systemctl", ["start", `user@${pw.uid}.service`], { stdio: "inherit" });
 
     // ---- as the user ----
-    const run = (cmd: string[], cwd = folder) => {
+    const run = (cmd: string[], cwd = pw.home) => {
         const env: Record<string, string> = {
             HOME: pw.home, USER: user, LOGNAME: user, SHELL: "/bin/bash",
             PATH: [path.dirname(process.execPath), path.join(pw.home, ".npm-global", "bin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
@@ -253,11 +249,10 @@ export async function ServerPrep(args: string[]): Promise<void> {
         return spawnSync("runuser", ["-u", user, "--", "env", "-i", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...cmd], { stdio: "inherit", cwd }).status === 0;
     };
     if (!run(["node", "-v"])) { console.error(red(`✗ ${user} can't run ${process.execPath}`)); process.exit(1); }
-    if (!run(["npm", "i", "-g", `@bmfk/api@${version}`])) console.log(yellow(`  ! bmfk not installed globally for ${user} — npx bmfk works too`));
-    if (!fs.existsSync(path.join(folder, "package.json")) && !run(["npm", "init", "-y"])) process.exit(1);
-    if (!run(["npm", "i", `@bmfk/api@${version}`])) process.exit(1);
+    // Like pm2: installed globally for the user (in ~/.npm-global), the deployer runs from there.
+    if (!run(["npm", "i", "-g", `@bmfk/api@${version}`])) process.exit(1);
     console.log("");
-    if (!run([path.join(folder, "node_modules", ".bin", "bmfk"), "deployer-init", folder])) process.exit(1);
+    if (!run([path.join(pw.home, ".npm-global", "bin", "bmfk"), "deployer-init"])) process.exit(1);
 
     // ---- TLS for the deployer's site ----
     if (nginx && publicUrl) {

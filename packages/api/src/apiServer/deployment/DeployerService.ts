@@ -286,7 +286,7 @@ export class DeployerService extends BaseService{
 
     // The folders no project may touch: this deployer's own.
     deployerDirs(): string[] {
-        return [this.options.projects_path, this.options.setup_path, process.cwd()].filter(d => d && path.resolve(d) !== "/");
+        return [this.options.projects_path, this.options.setup_path, process.cwd(), path.resolve(__dirname, "../../..")].filter(d => d && path.resolve(d) !== "/");
     }
 
     /** Why the project is outside the bounds of setup.json (deploy_roots, nginx_dirs, …), or nothing. */

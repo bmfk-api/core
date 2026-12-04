@@ -5,7 +5,19 @@ only what is signed for it.
 
 ## On the server
 
-On a fresh server, one command as an admin (Node.js 24+ installed for the whole system, not with nvm):
+Like pm2: install it globally as the user it will run as, and set it up. It runs as that user.
+
+```bash
+npm i -g {{pkg}}          # no write access to npm's global folder? npm config set prefix ~/.npm-global
+{{cli}} deployer-init
+```
+
+The deployer has no folder of its own: its settings (`deployer.json`) and `setup.json` live in
+`~/.bmfk/bmfk-deployer`, and its systemd unit runs the installed package. To update:
+`npm i -g {{pkg}}@latest && {{cli}} ps restart bmfk-deployer`.
+
+On a fresh server, as an admin (Node.js 24+ installed for the whole system, not with nvm), one command makes a
+user of its own for it first:
 
 ```bash
 sudo npx {{cli}} deployer-init
@@ -17,29 +29,25 @@ With sudo it first does what only root can, shows it as commands and asks before
 - **the deploy roots** (`/var/node`), owned by it;
 - **its SSH keys:** copied from the admin's `authorized_keys` or pasted. The key pair is made on your computer
   (`ssh-keygen -t ed25519`), never on the server;
-- **`{{cli}}` without npx** for that user, like pm2: global npm packages in `~/.npm-global`, no sudo needed later;
+- **npm's global folder in its home** (`~/.npm-global`), so it installs and updates without sudo;
 - **nginx**, when installed: a folder the deployer writes configs to (`/etc/nginx/node-projects`, included from
   `conf.d`) and a sudoers rule that allows it only `systemctl reload nginx`, checked with `visudo`. Blue-green
   switches need it.
 
-Then, as that user (`runuser`, not ssh), it installs `{{pkg}}` in `~/deployer` and asks the questions below, with
-the roots, the nginx folder and the reload command filled in. It writes the deployer's own nginx site, reloads
-nginx, and at the end runs `certbot --nginx` for its domain. Run again, it adds only what is missing. Root writes
-into the user's home only through real folders, never through a symlink.
+Then, as that user (`runuser`, not ssh), it runs `npm i -g {{pkg}}` and `{{cli}} deployer-init`, with the roots,
+the nginx folder and the reload command filled in. It writes the deployer's own nginx site, reloads nginx, and at
+the end runs `certbot --nginx` for its domain. Run again, it adds only what is missing. Root writes into the user's
+home only through real folders, never through a symlink.
 
-On a server prepared by hand: as the deployer's user, in an empty folder:
-
-```bash
-npm init -y && npm i {{pkg}}
-npx {{cli}} deployer-init
-```
+A deployer with a folder of its own (`bin/Main.js`, from before 1.5.1) keeps working: `deployer-init` run in that
+folder, or given one, sets it up there as before.
 
 It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`; it warns when `/var/bmfk` from
 1.0/1.1 is still in use, see `{{cli}} data move`, and when the user is in `sudo` or `wheel`), asks how to run the
 deployer, the port, the folders, the first [users](#who-may-do-what-setupjson) and what each may do (deploy with
 a public key, review, open the [hub](/docs/hub) — all optional, they can be added later), the addresses allowed to
 deploy and to open the hub, the deployer's public `https://` address (for
-`review_url`) and an optional Telegram chat. It writes `bin/Main.js` and `setup.json` (mode `600`), and prints
+`review_url`) and an optional Telegram chat. It writes `deployer.json` and `setup.json` (mode `600`), and prints
 the nginx block — `pckg/` with `client_max_body_size` matching the archive limit, `review/` and `hub/` — and
 the next commands. It asks before replacing anything. A busy port is explained — the process, its user and folder,
 how it runs — and an old deployer can be stopped for good from there (its unit disabled and removed, or
@@ -55,18 +63,17 @@ the user later with `{{cli}} setup-config` → `1` (or `k` for an existing user)
 - **With pm2** (on request, or where systemd's user manager isn't reachable) it writes `ecosystem.config.cjs`
   instead.
 
-What it writes is an ordinary service:
+What runs is an ordinary service; `deployer.json` holds its settings:
 
-```ts
-getDefaultOptions({
-  port: 9915,
-  host: "127.0.0.1",                              // nginx on this machine proxies to it
-  fileLimit: 100 * 1024 * 1024,                   // the largest deploy archive
-  deployer: {
-    projects_path: "/home/deploy/.bmfk/bmfk-deployer/projects",   // one JSON config per project
-    setup_path: "/home/deploy/.bmfk/bmfk-deployer/setup",         // the folder that holds setup.json
-  },
-});
+```jsonc
+{
+  "name": "bmfk-deployer",
+  "port": 9915,                                   // on 127.0.0.1: nginx on this machine proxies to it
+  "baseEndPoint": "/api/",
+  "maxArchiveMb": 100,                            // the largest deploy archive
+  "projects_path": "/home/bmfk/.bmfk/bmfk-deployer/projects",   // one JSON config per project
+  "setup_path": "/home/bmfk/.bmfk/bmfk-deployer/setup"          // the folder that holds setup.json
+}
 ```
 
 ### Who may do what: setup.json

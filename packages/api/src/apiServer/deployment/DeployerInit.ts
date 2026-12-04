@@ -21,6 +21,7 @@ import { controlSocketPath } from "../control/Control";
 import { Ps } from "./Ps";
 import { IPrepared, ServerPrep } from "./ServerPrep";
 import { describeOwner, portOwner, stopCommands } from "./PortOwner";
+import { DEPLOYER_CONFIG, IDeployerConfig, deployerConfigProblem } from "./deployerMain";
 import { userManagerEnv } from "./SystemdRunner";
 
 // `bmfk deployer-init` — turns an empty folder on the server into a running deployer:
@@ -60,6 +61,21 @@ export function publicUrlProblem(url: string): string | null {
 }
 
 export const DEFAULT_PORT = 9915;
+
+const ownerOf = (p: string): string => {
+    try {
+        const uid = fs.statSync(p).uid;
+        return execFileSync("getent", ["passwd", String(uid)], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).split(":")[0] || String(uid);
+    } catch { return "another user"; }
+};
+
+/** Why this user can't write `target` (a file, or a folder still to be made), or null. */
+export function writableProblem(target: string): string | null {
+    let p = path.resolve(target);
+    while (!fs.existsSync(p) && path.dirname(p) !== p) p = path.dirname(p);
+    try { fs.accessSync(p, fs.constants.W_OK); return null; } catch { }
+    return `${p} belongs to ${ownerOf(p)}`;
+}
 
 /** Ed25519 public key, base64 SPKI — what `bmfk deploy-key` prints. Null when it is one. */
 export function publicKeyProblem(key: string): string | null {
@@ -149,14 +165,38 @@ module.exports = {
 }
 
 /** The deployer's own systemd user unit: no sandbox (see SystemdUnit), restarts always, starts at boot. */
-export function deployerUnit(a: IDeployerInitAnswers, dir: string, node = process.execPath, unitDir = userUnitDir()): { file: string, text?: string, problems?: string[] } {
+export function deployerUnit(a: IDeployerInitAnswers, dir: string, node = process.execPath, unitDir = userUnitDir(), global?: { entry: string, config: string }): { file: string, text?: string, problems?: string[] } {
     const r = renderUnit({
         id: allocateId(a.name, listUnits(unitDir)), name: a.name, project: a.name, slot: null, port: String(a.port),
-        workingDirectory: path.resolve(dir), node, entry: path.resolve(dir, "bin", "Main.js"), sourceMaps: false,
+        workingDirectory: global ? AppData.projectDir(a.name) : path.resolve(dir), node, entry: global ? global.entry : path.resolve(dir, "bin", "Main.js"), sourceMaps: false,
         dataDir: AppData.projectDir(a.name), control: controlSocketPath(a.name, null),
-        settings: { env: { NODE_ENV: "production" } }, deployer: true,
+        settings: { env: { NODE_ENV: "production", ...(global ? { BMFK_DEPLOYER_CONFIG: global.config } : {}) } }, deployer: true,
     });
     return { file: path.join(unitDir, unitName(a.name)), ...r };
+}
+
+/** A deployer from the global install: its settings and setup.json in the data folder, no code folder of its own. */
+export function deployerGlobalFiles(a: IDeployerInitAnswers, entry: string): Record<string, { content: string, mode?: number }> {
+    const dataDir = AppData.projectDir(a.name);
+    const config: IDeployerConfig = { name: a.name, port: a.port, baseEndPoint: a.baseEndPoint, maxArchiveMb: a.maxArchiveMb, projects_path: a.projectsPath, setup_path: a.setupPath };
+    const setupFile = path.join(a.setupPath, "setup.json");
+    const files: Record<string, { content: string, mode?: number }> = {
+        [path.join(dataDir, DEPLOYER_CONFIG)]: { content: JSON.stringify(config, null, 4) + "\n", mode: 0o600 },
+        [setupFile]: deployerInitFiles(a, null)[setupFile],
+    };
+    if (a.runner !== "systemd") files[path.join(dataDir, "ecosystem.config.cjs")] = { content: `// pm2 process of the deployer — written by \`bmfk deployer-init\`.
+//   pm2 start ecosystem.config.cjs && pm2 save
+module.exports = {
+    apps: [{
+        name: ${JSON.stringify(a.name)},
+        script: ${JSON.stringify(entry)},
+        cwd: __dirname,
+        autorestart: true,
+        env: { NODE_ENV: "production", BMFK_DEPLOYER_CONFIG: ${JSON.stringify(path.join(dataDir, DEPLOYER_CONFIG))} },
+    }],
+};
+` };
+    return files;
 }
 
 export interface IDeployerFolders { projectsPath: string, setupPath: string, baseEndPoint: string }
@@ -174,6 +214,14 @@ export function findDeployer(dir: string): IDeployerFolders | null {
     };
     const projectsPath = str("projects_path"), setupPath = str("setup_path");
     if (projectsPath && setupPath) return { projectsPath, setupPath, baseEndPoint: str("baseEndPoint") ?? "/api/" };
+    // A deployer from the global install: deployer.json in its data folder, the default one first.
+    let names: string[] = [];
+    try { names = fs.readdirSync(AppData.root()); } catch { }
+    for (const n of ["bmfk-deployer", ...names.filter(n => n !== "bmfk-deployer")]) {
+        let c: any = null;
+        try { c = JSON.parse(fs.readFileSync(path.join(AppData.root(), n, DEPLOYER_CONFIG), "utf-8")); } catch { continue; }
+        if (!deployerConfigProblem(c)) return { projectsPath: c.projects_path, setupPath: c.setup_path, baseEndPoint: c.baseEndPoint };
+    }
     const def = AppData.projectDir("bmfk-deployer");
     if (fs.existsSync(path.join(def, "projects")))
         return { projectsPath: path.join(def, "projects"), setupPath: path.join(def, "setup"), baseEndPoint: "/api/" };
@@ -226,23 +274,41 @@ export async function DeployerInit(args: string[]): Promise<void> {
         process.exit(1);
     }
     const dir = path.resolve(args[0] ?? ".");
-    console.log(bold(`\nbmfk deployer-init — ${dir}\n`));
+    // A folder of its own (bin/Main.js) only when asked for or already there; else like pm2: the installed package runs it.
+    const folderMode = !!args[0] || fs.existsSync(path.join(dir, "bin", "Main.js"));
+    const entry = fs.realpathSync(path.join(__dirname, "deployerMain.js"));
+    console.log(bold(`\nbmfk deployer-init — ${folderMode ? dir : `${os.userInfo().username}'s deployer, run from ${path.resolve(__dirname, "../../..")}`}\n`));
 
     // ---- the machine ----
     if (process.getuid?.() === 0) return ServerPrep(args);
     let prep: IPrepared | null = null;
     try { prep = JSON.parse(process.env.BMFK_INIT_PREP ?? "null"); } catch { }
     const user = os.userInfo().username;
+    if (!folderMode && /[\\/]_npx[\\/]/.test(entry)) {
+        console.error(red("✗ run from npx's cache, which npm may clear: the deployer would lose its code."));
+        console.error(dim(`  Install it like pm2, as ${user}:  npm i -g @bmfk/api && bmfk deployer-init`));
+        console.error(dim("  (no write access to npm's global folder? npm config set prefix ~/.npm-global and add ~/.npm-global/bin to PATH)"));
+        process.exit(1);
+    }
     let groups = "";
     try { groups = execFileSync("id", ["-Gn"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }); } catch { }
     const admin = adminGroups(groups);
     if (admin.length) {
         console.log(yellow(`  ! ${user} is in ${admin.join(", ")}: a broken app would get full sudo. Safer, a user of its own without sudo —`));
-        console.log(dim(`      sudo npx bmfk deployer-init  makes one (and its folders, SSH key, nginx reload rule), then continues as it`));
+        console.log(dim(`      sudo bmfk deployer-init  makes one (and its folders, SSH key, nginx reload rule), then continues as it`));
         if (!(await yes(`  continue as ${user}?`, false))) return;
     }
-    if (!fs.existsSync(path.join(dir, "node_modules", "@bmfk", "api"))) {
-        console.error(red(`✗ @bmfk/api is not installed in ${dir}. First: npm init -y && npm i @bmfk/api (or, on a fresh server: sudo npx bmfk deployer-init)`));
+    if (folderMode && !fs.existsSync(path.join(dir, "node_modules", "@bmfk", "api"))) {
+        console.error(red(`✗ @bmfk/api is not installed in ${dir}. Either npm i @bmfk/api there, or set up the deployer like pm2: npm i -g @bmfk/api && bmfk deployer-init`));
+        process.exit(1);
+    }
+    // Said now, not after every question: the files this run would write.
+    const blocked = folderMode ? [...new Set(["bin/Main.js", "package.json", "ecosystem.config.cjs"].map(f => writableProblem(path.join(dir, f))).filter(Boolean))] : [];
+    if (blocked.length) {
+        const owner = ownerOf(dir);
+        console.error(red(`✗ ${user} can't write the deployer's files here: ${blocked.join("; ")}.`));
+        console.error(dim(`  This deployer is ${owner}'s. Run it as ${owner}:  sudo machinectl shell ${owner}@ /bin/bash  →  cd ${dir} && npx bmfk deployer-init`));
+        console.error(dim(`  or set up one for ${user}, like pm2:  npm i -g @bmfk/api && bmfk deployer-init  (in another folder)`));
         process.exit(1);
     }
     const nodeMajor = Number(process.versions.node.split(".")[0]);
@@ -307,8 +373,8 @@ export async function DeployerInit(args: string[]): Promise<void> {
     const baseEndPoint = normalizeBase(await ask("  base path (deploys go to <domain><base>pckg/add)", "/api/"));
     const maxArchiveMb = Number(await askValid("  largest deploy archive, MB", "100", v => /^\d+$/.test(v) && +v > 0 ? null : "a number"));
     const dataDir = path.join(root, name);
-    const projectsPath = path.resolve(await ask("  project configs folder", path.join(dataDir, "projects")));
-    const setupPath = path.resolve(await ask("  setup.json folder", path.join(dataDir, "setup")));
+    const projectsPath = path.resolve(await askValid("  project configs folder", path.join(dataDir, "projects"), v => writableProblem(v)));
+    const setupPath = path.resolve(await askValid("  setup.json folder", path.join(dataDir, "setup"), v => writableProblem(path.join(v, "setup.json"))));
 
     // ---- where projects may go ----
     console.log(bold("\nWhere projects may go") + dim("  (setup.json; a project outside these is refused; change later: npx bmfk setup-config → b)"));
@@ -387,27 +453,33 @@ export async function DeployerInit(args: string[]): Promise<void> {
 
     const answers: IDeployerInitAnswers = { name, runner, port, baseEndPoint, maxArchiveMb, projectsPath, setupPath, users, allowedIps, hubAllowedIps, bounds, publicUrl, telegram };
     const pkgFile = path.join(dir, "package.json");
-    const files = deployerInitFiles(answers, fs.existsSync(pkgFile) ? fs.readFileSync(pkgFile, "utf-8") : null);
+    const files = folderMode ? deployerInitFiles(answers, fs.existsSync(pkgFile) ? fs.readFileSync(pkgFile, "utf-8") : null) : deployerGlobalFiles(answers, entry);
 
     // ---- write ----
     console.log(bold("\nFiles"));
     for (const [rel, f] of Object.entries(files)) {
         const target = path.resolve(dir, rel);
-        if (fs.existsSync(target) && rel !== "package.json") {
-            if (fs.readFileSync(target, "utf-8") === f.content) { console.log(dim(`  = ${target} (unchanged)`)); continue; }
-            if (!(await yes(`  ${target} exists — replace it?`, false))) { console.log(yellow(`  ! kept ${target}`)); continue; }
+        try {
+            if (fs.existsSync(target) && rel !== "package.json") {
+                if (fs.readFileSync(target, "utf-8") === f.content) { console.log(dim(`  = ${target} (unchanged)`)); continue; }
+                if (!(await yes(`  ${target} exists — replace it?`, false))) { console.log(yellow(`  ! kept ${target}`)); continue; }
+            }
+            fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+            fs.writeFileSync(target, f.content, { encoding: "utf-8", mode: f.mode ?? 0o644 });
+            if (f.mode) fs.chmodSync(target, f.mode);
+            console.log(green(`  ✓ ${target}`));
+        } catch (e: any) {
+            console.error(red(`  ✗ ${target}: ${e?.code === "EACCES" || e?.code === "EPERM" ? (writableProblem(target) ?? "no permission") : e?.message ?? e}`));
+            console.error(dim(`    nothing after it was written; run deployer-init as the owner, or: sudo npx bmfk deployer-init`));
+            process.exit(1);
         }
-        fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(target, f.content, { encoding: "utf-8", mode: f.mode ?? 0o644 });
-        if (f.mode) fs.chmodSync(target, f.mode);
-        console.log(green(`  ✓ ${target}`));
     }
     fs.mkdirSync(projectsPath, { recursive: true, mode: 0o700 });
     console.log(green(`  ✓ ${projectsPath}/`));
 
     let started = false;
     if (runner === "systemd") {
-        const unit = deployerUnit(answers, dir);
+        const unit = deployerUnit(answers, dir, process.execPath, userUnitDir(), folderMode ? undefined : { entry, config: path.join(AppData.projectDir(name), DEPLOYER_CONFIG) });
         if (!unit.text) {
             console.error(red(`  ✗ ${unit.problems!.join("; ")}`));
             process.exit(1);
@@ -459,7 +531,7 @@ export async function DeployerInit(args: string[]): Promise<void> {
     if (runner === "systemd")
         console.log(`  1. ${started ? "Running" : "Start it"}:${started ? "           " : "          "}${bold(started ? `bmfk ps show ${name}` : `systemctl --user enable --now ${unitName(name)}`)}${started ? "" : dim("  (then: bmfk ps show " + name + ")")}`);
     else {
-        console.log(`  1. Start it:          ${bold("pm2 start ecosystem.config.cjs && pm2 save")}`);
+        console.log(`  1. Start it:          ${bold(`${folderMode ? "" : `cd ${AppData.projectDir(name)} && `}pm2 start ecosystem.config.cjs && pm2 save`)}`);
         console.log(`                        ${dim("once per server, to start pm2 at boot: pm2 startup (run the command it prints)")}`);
         if (process.platform === "linux")
             console.log(`                        ${dim(`under systemd instead: ${sessionHint(user)}; then npx bmfk deployer-init again`)}`);
@@ -476,7 +548,8 @@ export async function DeployerInit(args: string[]): Promise<void> {
     steps.push(`Each project:      npx bmfk project-config  → put the config into ${projectsPath}\n` +
         `     and in its deploy.json: "host": "${site}${baseEndPoint}pckg/add", "username": "${deployer?.login ?? "<the deploy user>"}"`);
     if (users.some(u => u.hub_access)) steps.push(`The hub:          ${bold(`${site}${baseEndPoint}hub/html`)}  ${dim("(new projects and credentials from there too)")}`);
-    steps.push(`Who deployed what: npx bmfk history  ${dim("(the deploy journal, also in the hub and the monitor)")}`);
+    steps.push(`Who deployed what: bmfk history  ${dim("(the deploy journal, also in the hub and the monitor)")}`);
+    if (!folderMode) steps.push(`Update it:         ${bold(`npm i -g @bmfk/api@latest && ${runner === "systemd" ? `bmfk ps restart ${name}` : `pm2 restart ${name}`}`)}`);
     steps.forEach((s, i) => console.log(`  ${i + 4}. ${s}`));
     console.log("");
 }
