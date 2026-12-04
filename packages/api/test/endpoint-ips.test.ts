@@ -23,9 +23,9 @@ class Payments extends BaseEndpoint {
 }
 
 // The test's requests come from loopback, a trusted proxy by default: X-Real-IP is the client.
-const api = startApi(18806, [], { endpoints: [new Payments()] });
+const api = startApi(18850, [], { endpoints: [new Payments()] });
 const call = (path: string, ip?: string, method = "POST") =>
-    fetch(`http://localhost:18806/api/pay/${path}`, { method, headers: { "content-type": "application/json", ...(ip ? { "x-real-ip": ip } : {}) }, body: method === "GET" ? undefined : "{}" });
+    fetch(`http://localhost:18850/api/pay/${path}`, { method, headers: { "content-type": "application/json", ...(ip ? { "x-real-ip": ip } : {}) }, body: method === "GET" ? undefined : "{}" });
 
 test("allowedIps: only addresses and subnets in the list, IPv4 and IPv6; others get 403 before the handler", async () => {
     const { logs } = await api;

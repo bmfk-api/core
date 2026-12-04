@@ -98,6 +98,7 @@ test("the generated deployer starts, reads its setup.json and refuses unsigned d
         name: "test-deployer", port: 18815, baseEndPoint: "/api/", maxArchiveMb: 50,
         projectsPath: path.join(data, "projects"), setupPath: path.join(data, "setup"),
         users: [{ login: "ci", public_key: keys.publicKey, can_deploy: true }], allowedIps: [], telegram: { bot: "1:x", chat: "-1001" },
+        bounds: { deploy_roots: ["/var/node"] },
     };
     const files = deployerInitFiles(a, JSON.stringify({ name: "tmp", version: "1.0.0", scripts: { test: "echo" } }, null, 2));
     for (const [rel, f] of Object.entries(files)) {
