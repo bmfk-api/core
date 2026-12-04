@@ -1,0 +1,253 @@
+import fs from "fs";
+import path from "path";
+import { execFileSync, spawnSync } from "child_process";
+import { palette } from "./cliCommon";
+import { ask, askValid, yes, list } from "./cliPrompt";
+import { boundsProblems } from "./DeployBounds";
+import { publicUrlProblem } from "./DeployerInit";
+
+// `sudo npx bmfk deployer-init`: the part only root can do — the deployer's user, linger, the deploy
+// roots, its SSH keys, the nginx folder with a reload rule — shown as commands and confirmed first.
+// Then the rest of deployer-init runs as that user (runuser, never ssh to itself) and, at the end,
+// certbot for the deployer's domain. Nothing is downloaded as root: npm runs as the user.
+
+export interface IServerPrep {
+    user: string;
+    home: string;
+    exists: boolean;              // the user is there already
+    folder: string;               // the deployer's code: <home>/deployer
+    deployRoots: string[];
+    sshKeys: string[];            // public keys to add to <home>/.ssh/authorized_keys
+    nginx: { dir: string, include: string | null, sudo: string, systemctl: string } | null;
+    publicUrl: string;
+}
+
+/** Passed to the deployer-init that runs as the user: the defaults prepared here. */
+export interface IPrepared { deploy_roots: string[], nginx_dirs: string[], switch_commands: string[], publicUrl: string }
+
+export type TPrepStep = { cmd: string[] } | { file: string, content: string, mode: number };
+
+const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+={0,3}( .*)?$/;
+
+export function sshKeyProblem(line: string): string | null {
+    return SSH_KEY.test(line.trim()) ? null : "a public SSH key: one line, ssh-ed25519 AAAA… (from ~/.ssh/id_ed25519.pub on your computer)";
+}
+
+export function userNameProblem(name: string): string | null {
+    if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(name)) return "lowercase letters, digits, '_' and '-', up to 32";
+    return name === "root" ? "not root: the deployer runs as a user of its own" : null;
+}
+
+/** `existing` with the lines of `add` that it doesn't have yet. */
+export function mergeLines(existing: string, add: string[]): string {
+    const have = new Set(existing.split("\n").map(l => l.trim()).filter(Boolean));
+    const fresh = add.map(l => l.trim()).filter(l => l && !have.has(l));
+    if (!fresh.length) return existing;
+    return (existing && !existing.endsWith("\n") ? existing + "\n" : existing) + fresh.join("\n") + "\n";
+}
+
+export const sudoersLine = (user: string, systemctl: string) => `${user} ALL=(root) NOPASSWD: ${systemctl} reload nginx\n`;
+export const reloadCommand = (sudo: string, systemctl: string) => `${sudo} -n ${systemctl} reload nginx`;
+
+/** What root does, in order. `files`: the current content of the files that get lines added. */
+export function prepSteps(p: IServerPrep, files: { authorizedKeys: string, npmrc: string, profile: string }): TPrepStep[] {
+    const own = `${p.user}:${p.user}`;
+    const dir = (d: string, mode = "755"): TPrepStep => ({ cmd: ["install", "-d", "-m", mode, "-o", p.user, "-g", p.user, d] });
+    const steps: TPrepStep[] = [];
+    if (!p.exists) {
+        steps.push({ cmd: ["useradd", "--create-home", "--shell", "/bin/bash", "--user-group", p.user] });
+        // "*": no password login, but not locked — sshd refuses locked users ("!") when UsePAM is off.
+        steps.push({ cmd: ["usermod", "-p", "*", p.user] });
+    }
+    steps.push({ cmd: ["loginctl", "enable-linger", p.user] });
+    for (const r of p.deployRoots) steps.push(dir(r));
+    if (p.sshKeys.length) {
+        const ssh = path.join(p.home, ".ssh"), keys = path.join(ssh, "authorized_keys");
+        steps.push(dir(ssh, "700"));
+        steps.push({ file: keys, content: mergeLines(files.authorizedKeys, p.sshKeys), mode: 0o600 });
+        steps.push({ cmd: ["chown", "-h", own, keys] });
+    }
+    // Global npm packages of the user in their home: `bmfk` without npx, and without sudo.
+    const npmrc = path.join(p.home, ".npmrc"), profile = path.join(p.home, ".profile");
+    steps.push({ file: npmrc, content: mergeLines(files.npmrc, [`prefix=${path.join(p.home, ".npm-global")}`]), mode: 0o600 });
+    steps.push({ file: profile, content: mergeLines(files.profile, ['export PATH="$HOME/.npm-global/bin:$PATH"']), mode: 0o644 });
+    steps.push({ cmd: ["chown", "-h", own, npmrc, profile] });
+    steps.push(dir(p.folder));
+    if (p.nginx) {
+        steps.push(dir(p.nginx.dir));
+        if (p.nginx.include) steps.push({ file: p.nginx.include, content: `# bmfk deployer-init: the configs the deployer writes\ninclude ${p.nginx.dir}/*.conf;\n`, mode: 0o644 });
+        const rule = `/etc/sudoers.d/bmfk-${p.user}-nginx`;
+        steps.push({ file: rule, content: sudoersLine(p.user, p.nginx.systemctl), mode: 0o440 });
+        steps.push({ cmd: ["visudo", "-cf", rule] });
+        steps.push({ cmd: ["nginx", "-t"] });
+    }
+    return steps;
+}
+
+export const showStep = (s: TPrepStep) => "cmd" in s
+    ? "$ " + s.cmd.map(a => /^[\w@%+=:,./-]+$/.test(a) ? a : `'${a}'`).join(" ")
+    : `write ${s.file} (${s.mode.toString(8)})`;
+
+/** The defaults for the deployer-init that runs as the user. */
+export function prepared(p: IServerPrep): IPrepared {
+    return {
+        deploy_roots: p.deployRoots,
+        nginx_dirs: p.nginx ? [p.nginx.dir] : [],
+        switch_commands: p.nginx ? [reloadCommand(p.nginx.sudo, p.nginx.systemctl)] : [],
+        publicUrl: p.publicUrl,
+    };
+}
+
+const BIN_DIRS = ["/usr/sbin", "/usr/bin", "/sbin", "/bin", "/usr/local/sbin", "/usr/local/bin"];
+const findBin = (name: string) => BIN_DIRS.map(d => path.join(d, name)).find(f => { try { fs.accessSync(f, fs.constants.X_OK); return true; } catch { return false; } }) ?? null;
+const read = (f: string) => { try { return fs.readFileSync(f, "utf-8"); } catch { return ""; } };
+
+function passwd(user: string): { uid: number, home: string, groups: string } | null {
+    try {
+        const f = execFileSync("getent", ["passwd", user], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim().split(":");
+        const groups = execFileSync("id", ["-Gn", user], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        return { uid: Number(f[2]), home: f[5], groups };
+    } catch { return null; }
+}
+
+const ownVersion = () => {
+    try { return String(JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../../package.json"), "utf-8")).version); } catch { return "latest"; }
+};
+
+export async function ServerPrep(args: string[]): Promise<void> {
+    const { red, green, yellow, dim, bold } = palette();
+    console.log(bold("\nbmfk deployer-init — with sudo: the server first, then the deployer as its own user\n"));
+    if (process.platform !== "linux" || !fs.existsSync("/run/systemd/system")) {
+        console.error(red("✗ with sudo, deployer-init prepares a Linux server with systemd. Here: run it as the deployer's user."));
+        process.exit(1);
+    }
+    for (const b of ["useradd", "loginctl", "runuser", "visudo"]) if (!findBin(b)) { console.error(red(`✗ ${b} not found`)); process.exit(1); }
+    const nodeMajor = Number(process.versions.node.split(".")[0]);
+    if (nodeMajor < 24) { console.error(red(`✗ Node.js ${process.versions.node} — @bmfk/api needs 24 or later`)); process.exit(1); }
+    if (/^\/(root|home)\//.test(process.execPath)) {
+        console.error(red(`✗ Node.js is at ${process.execPath}, inside a home folder (nvm?): the deployer's user can't run it.`));
+        console.error(dim("  Install Node.js for the whole system (your distribution's packages or NodeSource), then run this again."));
+        process.exit(1);
+    }
+
+    // ---- questions ----
+    const user = await askValid("  the deployer's user (owns and runs the projects; no sudo)", "bmfk", userNameProblem);
+    const found = passwd(user);
+    if (found && /\b(sudo|wheel|admin)\b/.test(found.groups)) {
+        console.log(yellow(`  ! ${user} is in ${found.groups}: a broken app would get full sudo. A user of its own is safer.`));
+        if (!(await yes(`  continue with ${user}?`, false))) return;
+    }
+    const home = found?.home ?? `/home/${user}`;
+    const folder = path.resolve(await ask("  the deployer's folder (its code)", args[0] ? path.resolve(args[0]) : path.join(home, "deployer")));
+    const deployRoots = list(await askValid("  deploy roots — project folders go inside these (comma-separated)", "/var/node",
+        v => !list(v).length ? "required" : boundsProblems({ deploy_roots: list(v) })[0] ?? null));
+
+    const sshKeys: string[] = [];
+    const admin = process.env.SUDO_USER && process.env.SUDO_USER !== "root" ? passwd(process.env.SUDO_USER) : null;
+    const adminKeysFile = path.join(admin?.home ?? "/root", ".ssh", "authorized_keys");
+    const adminKeys = read(adminKeysFile).split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("#") && !sshKeyProblem(l));
+    console.log(dim(`\n  SSH: you log in as ${user} with a key. The key pair is made on your computer, never here:`));
+    console.log(dim("    ssh-keygen -t ed25519 && cat ~/.ssh/id_ed25519.pub   (if you have none)"));
+    if (adminKeys.length && await yes(`  copy the ${adminKeys.length} key(s) of ${adminKeysFile} to ${user}?`, true)) sshKeys.push(...adminKeys);
+    while (await yes(sshKeys.length ? "  add another public key?" : "  paste a public key?", !sshKeys.length))
+        sshKeys.push(await askValid("  public key", "", sshKeyProblem));
+    if (!sshKeys.length) console.log(yellow(`  ! no SSH key: log in as ${user} with sudo machinectl shell ${user}@ /bin/bash`));
+
+    let nginx: IServerPrep["nginx"] = null;
+    const nginxBin = findBin("nginx"), systemctl = findBin("systemctl"), sudo = findBin("sudo");
+    if (nginxBin && systemctl && sudo) {
+        console.log(dim("\n  nginx: the deployer writes the configs of the projects (and its own) into a folder of its own,"));
+        console.log(dim("  and may reload nginx — only that, through a sudoers rule. Needed for blue-green."));
+        const dir = await askValid("  nginx folder for the deployer (empty = none)", "/etc/nginx/node-projects",
+            v => !v ? null : boundsProblems({ nginx_dirs: [v] })[0] ?? null);
+        if (dir) {
+            const confD = "/etc/nginx/conf.d";
+            const include = fs.existsSync(confD) ? path.join(confD, `bmfk-${path.basename(dir)}.conf`) : null;
+            if (!include) console.log(yellow(`  ! no ${confD}: add  include ${dir}/*.conf;  to the http block of nginx.conf yourself`));
+            nginx = { dir: path.resolve(dir), include, sudo, systemctl };
+        }
+    } else console.log(dim("\n  nginx is not installed: the deployer's site and the projects' nginx configs are left to you."));
+    const publicUrl = (await askValid("\n  public address of the deployer (https://<domain>; empty = later)", "", publicUrlProblem)).replace(/\/$/, "");
+
+    // ---- plan ----
+    const p: IServerPrep = { user, home, exists: !!found, folder, deployRoots, sshKeys, nginx, publicUrl };
+    const steps = prepSteps(p, {
+        authorizedKeys: read(path.join(home, ".ssh", "authorized_keys")), npmrc: read(path.join(home, ".npmrc")), profile: read(path.join(home, ".profile")),
+    });
+    const version = ownVersion();
+    const asUser = [
+        `npm i -g @bmfk/api@${version}            (bmfk for ${user}, without npx)`,
+        `cd ${folder} && npm init -y && npm i @bmfk/api@${version}`,
+        `bmfk deployer-init ${folder}             (the questions about the deployer)`,
+    ];
+    console.log(bold("\nAs root"));
+    steps.forEach(s => console.log("  " + showStep(s)));
+    console.log(bold(`Then as ${user}`));
+    asUser.forEach(s => console.log("  $ " + s));
+    if (nginx && publicUrl) console.log(bold("Then as root") + `\n  $ certbot --nginx -d ${new URL(publicUrl).hostname}   ${dim("(if certbot is installed)")}`);
+    if (!(await yes("\nDo it?", true))) return;
+
+    // ---- root ----
+    for (const s of steps) {
+        console.log(dim("  " + showStep(s)));
+        if ("cmd" in s) {
+            const target = s.cmd[0] === "install" ? s.cmd[s.cmd.length - 1] : null;
+            if (target && fs.existsSync(target) && fs.realpathSync(target) !== target) {
+                console.error(red(`  ✗ ${target}: a symlink on the way — not changed`));
+                process.exit(1);
+            }
+            const r = spawnSync(s.cmd[0], s.cmd.slice(1), { stdio: "inherit" });
+            if (r.status !== 0) {
+                if (s.cmd[0] === "nginx" && nginx?.include) { fs.rmSync(nginx.include, { force: true }); console.error(red(`  ✗ nginx -t failed: ${nginx.include} removed again`)); }
+                else if (s.cmd[0] === "visudo") { fs.rmSync(s.cmd[2], { force: true }); console.error(red(`  ✗ the sudoers rule didn't pass visudo: ${s.cmd[2]} removed again`)); }
+                else console.error(red(`  ✗ failed: ${s.cmd.join(" ")}`));
+                process.exit(1);
+            }
+        } else {
+            // Root writing into a folder the user may own: no symlink on the way, and the temp file made with O_EXCL.
+            const parent = path.dirname(s.file);
+            fs.mkdirSync(parent, { recursive: true });
+            if (fs.realpathSync(parent) !== parent || (fs.existsSync(s.file) && fs.lstatSync(s.file).isSymbolicLink())) {
+                console.error(red(`  ✗ ${s.file}: a symlink on the way — not written`));
+                process.exit(1);
+            }
+            const tmp = s.file + ".bmfk-tmp";
+            fs.rmSync(tmp, { force: true });
+            fs.writeFileSync(tmp, s.content, { mode: s.mode, flag: "wx" });
+            fs.chmodSync(tmp, s.mode);
+            fs.renameSync(tmp, s.file);
+        }
+    }
+    const pw = passwd(user);
+    if (!pw) { console.error(red(`✗ ${user} is not there after useradd`)); process.exit(1); }
+    spawnSync("systemctl", ["start", `user@${pw.uid}.service`], { stdio: "inherit" });
+
+    // ---- as the user ----
+    const run = (cmd: string[], cwd = folder) => {
+        const env: Record<string, string> = {
+            HOME: pw.home, USER: user, LOGNAME: user, SHELL: "/bin/bash",
+            PATH: [path.dirname(process.execPath), path.join(pw.home, ".npm-global", "bin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
+            XDG_RUNTIME_DIR: `/run/user/${pw.uid}`, DBUS_SESSION_BUS_ADDRESS: `unix:path=/run/user/${pw.uid}/bus`,
+            TERM: process.env.TERM ?? "xterm", LANG: process.env.LANG ?? "C.UTF-8",
+            BMFK_INIT_PREP: JSON.stringify(prepared(p)),
+        };
+        console.log(dim(`  ${user}$ ${cmd.join(" ")}`));
+        return spawnSync("runuser", ["-u", user, "--", "env", "-i", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), ...cmd], { stdio: "inherit", cwd }).status === 0;
+    };
+    if (!run(["node", "-v"])) { console.error(red(`✗ ${user} can't run ${process.execPath}`)); process.exit(1); }
+    if (!run(["npm", "i", "-g", `@bmfk/api@${version}`])) console.log(yellow(`  ! bmfk not installed globally for ${user} — npx bmfk works too`));
+    if (!fs.existsSync(path.join(folder, "package.json")) && !run(["npm", "init", "-y"])) process.exit(1);
+    if (!run(["npm", "i", `@bmfk/api@${version}`])) process.exit(1);
+    console.log("");
+    if (!run([path.join(folder, "node_modules", ".bin", "bmfk"), "deployer-init", folder])) process.exit(1);
+
+    // ---- TLS for the deployer's site ----
+    if (nginx && publicUrl) {
+        const domain = new URL(publicUrl).hostname;
+        const certbot = findBin("certbot");
+        if (certbot && await yes(`\nGet a TLS certificate for ${domain} now (certbot --nginx)?`, true))
+            spawnSync(certbot, ["--nginx", "-d", domain], { stdio: "inherit" });
+        else console.log(`\n  TLS: ${bold(`sudo certbot --nginx -d ${domain}`)}${certbot ? "" : dim("  (install certbot first)")}`);
+    }
+    console.log(green(`\n✓ Done. From now on, as ${user}: ssh ${user}@<server>, bmfk ps list, bmfk setup-config, bmfk project-config\n`));
+}

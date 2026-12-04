@@ -385,7 +385,8 @@ export class MonitorAuth {
     }
 
     /** Checks a 6-digit code against ±1 time step (clock skew) and refuses a code already used. */
-    static verifyTotp(login: string, secretBase32: string, code: string): string | null {
+    // `claim`: records the step outside this process too (false = already used there).
+    static verifyTotp(login: string, secretBase32: string, code: string, claim?: (counter: number) => boolean): string | null {
         if (!/^\d{6}$/.test(String(code || "").trim()))
             return "TOTP code must be 6 digits";
         let secret: Buffer;
@@ -400,6 +401,7 @@ export class MonitorAuth {
             if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
                 const last = MonitorAuth.usedTotpCounter.get(login);
                 if (last !== undefined && c <= last) return "TOTP code already used";
+                if (claim && !claim(c)) return "TOTP code already used";
                 MonitorAuth.usedTotpCounter.set(login, c);
                 return null;
             }

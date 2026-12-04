@@ -21,10 +21,11 @@ test("names that would break package.json or folders are refused", () => {
 
 test("the deployer's own files in the projects folder are not reported; a bad name is reported once", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "projects-"));
-    fs.writeFileSync(path.join(dir, "shop.json"), JSON.stringify({ name: "shop", token: "scrypt$1" }));
+    fs.writeFileSync(path.join(dir, "shop.json"), JSON.stringify({ name: "shop", token: "scrypt$1", deployers: ["ci"] }));
     fs.writeFileSync(path.join(dir, "gate_state_.json"), JSON.stringify({ active: "blue", lastDeployed: "blue", history: [] }));
     fs.writeFileSync(path.join(dir, "setup.json"), JSON.stringify({ users: [] }));
     fs.writeFileSync(path.join(dir, "bad.json"), JSON.stringify({ name: "Bad Name" }));
+    fs.writeFileSync(path.join(dir, "old.json"), JSON.stringify({ name: "old", token: "scrypt$1" }));   // before 1.5: no deployers
     const errors: string[] = [];
     const listener = (l: any) => { if (l.level === LOG_LEVEL.ERROR) errors.push(String(l.data[0])); };
     const id = S_LOG.subscribe(listener);
@@ -33,8 +34,9 @@ test("the deployer's own files in the projects folder are not reported; a bad na
         cs.getConfig();
         cs.getConfig();                                   // the 60 s rescan
         assert.deepEqual([...cs.configurations.keys()], ["shop"]);
-        assert.equal(errors.filter(e => e.includes("ignored")).length, 1);
-        assert.ok(errors[0].includes("bad.json"));
+        assert.equal(errors.filter(e => e.includes("ignored")).length, 2);
+        assert.ok(errors.some(e => e.includes("bad.json")));
+        assert.ok(errors.some(e => e.includes("old.json") && e.includes("migrate-configs")));
     } finally {
         S_LOG.unsubscribe(id);
     }

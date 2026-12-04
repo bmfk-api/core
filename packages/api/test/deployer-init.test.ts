@@ -8,7 +8,7 @@ import { adminGroups, deployerUnit, deployerInitFiles, findDeployer, nginxSnippe
 import { SETUP_MODEL } from "../src/apiServer/deployment/DeployerService";
 import { Validator } from "../src/apiServer/helper/Validator";
 import { PasswordHash } from "../src/apiServer/helper/PasswordHash";
-import { operatorProblems } from "../src/apiServer/hub/HubAuth";
+import { userProblems } from "../src/apiServer/deployment/ConfigRules";
 import { InterceptorSignedAuth } from "../src/apiServer/interceptors/InterceptorSignedAuth";
 import { exitWhenDone, waitFor } from "./helpers";
 
@@ -31,12 +31,13 @@ test("input checks: public keys and the base path", () => {
     assert.deepEqual(adminGroups("dev wheel"), ["wheel"]);
 });
 
-test("deployer-init: nginx proxies deploys, the review page and the hub; setup.json gets operators, hub addresses, review_url", async () => {
+test("deployer-init: nginx proxies deploys, the review page and the hub; setup.json gets users with rights, hub addresses, review_url", async () => {
     const a: IDeployerInitAnswers = {
         name: "bmfk-deployer", port: 9915, baseEndPoint: "/api/", maxArchiveMb: 100,
         projectsPath: "/home/bmfk/.bmfk/bmfk-deployer/projects", setupPath: "/home/bmfk/.bmfk/bmfk-deployer/setup",
-        users: [{ login: "ci", publicKey: keys.publicKey }], allowedIps: ["203.0.113.7"], hubAllowedIps: ["10.8.0.0/24"],
-        operators: [{ login: "ops", password: await PasswordHash.hash("a long operator password"), projects: { "*": "admin" } }],
+        users: [{ login: "ci", public_key: keys.publicKey, can_deploy: true },
+            { login: "ops", password: await PasswordHash.hash("a long operator password"), hub_access: true }],
+        allowedIps: ["203.0.113.7"], hubAllowedIps: ["10.8.0.0/24"],
         publicUrl: "https://deploy.example.com",
     };
     const nginx = nginxSnippet(a);
@@ -47,14 +48,15 @@ test("deployer-init: nginx proxies deploys, the review page and the hub; setup.j
     const setup = JSON.parse(deployerInitFiles(a, null)[path.join(a.setupPath, "setup.json")].content);
     assert.deepEqual(setup.hub_allowed_ips, ["10.8.0.0/24"]);
     assert.equal(setup.review_url, "https://deploy.example.com/api/review/html");
-    assert.equal(setup.operators[0].login, "ops");
-    assert.ok(PasswordHash.isHash(setup.operators[0].password));
-    assert.deepEqual(operatorProblems(setup.operators), []);
+    assert.deepEqual(setup.users[0], { login: "ci", public_key: keys.publicKey, can_deploy: true, can_review: false, hub_access: false });
+    assert.equal(setup.users[1].hub_access, true);
+    assert.ok(PasswordHash.isHash(setup.users[1].password));
+    assert.deepEqual(userProblems(setup.users), []);
     const errors = await Validator.validateStructure(SETUP_MODEL, setup);
     assert.ok(!errors?.length, String(errors));
 
-    const bare = JSON.parse(deployerInitFiles({ ...a, hubAllowedIps: [], operators: [], publicUrl: "" }, null)[path.join(a.setupPath, "setup.json")].content);
-    for (const k of ["hub_allowed_ips", "operators", "review_url"]) assert.equal(bare[k], undefined, k);
+    const bare = JSON.parse(deployerInitFiles({ ...a, hubAllowedIps: [], publicUrl: "" }, null)[path.join(a.setupPath, "setup.json")].content);
+    for (const k of ["hub_allowed_ips", "review_url"]) assert.equal(bare[k], undefined, k);
 
     // No deploy user yet: the deployer still accepts the file (and refuses every deploy).
     const noUsers = JSON.parse(deployerInitFiles({ ...a, users: [] }, null)[path.join(a.setupPath, "setup.json")].content);
@@ -68,7 +70,7 @@ test("the wizards find the deployer's folders in the generated bin/Main.js", () 
     const a: IDeployerInitAnswers = {
         name: "d", port: 9915, baseEndPoint: "/deploy/", maxArchiveMb: 10,
         projectsPath: "/srv/my \"deployer\"/projects", setupPath: "/srv/my \"deployer\"/setup",
-        users: [{ login: "ci", publicKey: keys.publicKey }], allowedIps: [],
+        users: [{ login: "ci", public_key: keys.publicKey, can_deploy: true }], allowedIps: [],
     };
     fs.mkdirSync(path.join(dir, "bin"));
     fs.writeFileSync(path.join(dir, "bin", "Main.js"), deployerInitFiles(a, null)["bin/Main.js"].content);
@@ -95,7 +97,7 @@ test("the generated deployer starts, reads its setup.json and refuses unsigned d
     const a: IDeployerInitAnswers = {
         name: "test-deployer", port: 18815, baseEndPoint: "/api/", maxArchiveMb: 50,
         projectsPath: path.join(data, "projects"), setupPath: path.join(data, "setup"),
-        users: [{ login: "ci", publicKey: keys.publicKey }], allowedIps: [], telegram: { bot: "1:x", chat: "-1001" },
+        users: [{ login: "ci", public_key: keys.publicKey, can_deploy: true }], allowedIps: [], telegram: { bot: "1:x", chat: "-1001" },
     };
     const files = deployerInitFiles(a, JSON.stringify({ name: "tmp", version: "1.0.0", scripts: { test: "echo" } }, null, 2));
     for (const [rel, f] of Object.entries(files)) {
@@ -136,7 +138,7 @@ test("deployer-init with systemd: a unit without sandbox (it writes the projects
     const a: IDeployerInitAnswers = {
         name: "bmfk-deployer", runner: "systemd", port: 9915, baseEndPoint: "/api/", maxArchiveMb: 100,
         projectsPath: "/home/deploy/.bmfk/bmfk-deployer/projects", setupPath: "/home/deploy/.bmfk/bmfk-deployer/setup",
-        users: [{ login: "ci", publicKey: keys.publicKey }], allowedIps: [],
+        users: [{ login: "ci", public_key: keys.publicKey, can_deploy: true }], allowedIps: [],
     };
     const u = deployerUnit(a, "/home/deploy/deployer", "/usr/bin/node", unitDir);
     assert.equal(u.file, path.join(unitDir, "bmfk-bmfk-deployer.service"));

@@ -8,7 +8,7 @@ import { Validator, ValidationModel } from "../helper/Validator";
 import { logError, logWarn } from "../LogService";
 import DefaultErrors from "../structures/DefaultErrors";
 import { PasswordHash } from "../helper/PasswordHash";
-import { projectNameProblem } from "./ConfigRules";
+import { oldProjectFormat, projectNameProblem } from "./ConfigRules";
 import { DeployLog } from "./DeployLog";
 
 //["--cron-restart", "10 0 * * *"]
@@ -138,23 +138,27 @@ const _TConfig={
     // Absent: https://<nginx.domain> with the app's own monitor path.
     monitor_url:"",
     $__monitor_url_optional:true,
-    // Who may deploy, switch and restore this project: logins from the deployer's setup.json "users".
-    // Absent or empty: every deployer user.
-    users:[""],
-    $__users_optional:true,
+    // Who may deploy, switch and restore this project: setup.json users with can_deploy.
+    // Absent or empty: nobody.
+    deployers:[""],
+    $__deployers_optional:true,
     // Addresses that may deploy, switch and restore this project (IPs and CIDR subnets), checked on top
     // of setup.json allowed_ips. Absent or empty: setup.json alone decides.
     allowed_ips:[""],
     $__allowed_ips_optional:true,
-    // Deploys wait for approval: the archive is held and each reviewer (defined in the deployer's
-    // setup.json) gets a link by email. "any" — one accept is enough; "all" — everyone must accept.
-    // One decline rejects the deploy. A new upload replaces the pending one and voids old links.
+    // Deploys wait for approval when this lists anyone: setup.json users with can_review. The archive is
+    // held and each reviewer gets a link by email. One decline rejects the deploy; a new upload replaces
+    // the pending one and voids old links.
+    reviewers:[""],
+    $__reviewers_optional:true,
+    // "any" (default) — one accept is enough; "all" — everyone must accept. ttl_hours: how long the links
+    // live, 1–168, default 24.
     review:{
-        reviewers:[""],
         mode:"",
         $__mode_values:["any","all"],
-        ttlHours:24,
-        $__ttlHours_optional:true,
+        $__mode_optional:true,
+        ttl_hours:24,
+        $__ttl_hours_optional:true,
     },
     $__review_optional:true,
 
@@ -252,11 +256,14 @@ export class ConfigService extends BaseService{
                     // A bad name is refused here, so no operation (deploy, switch, restore) can see it.
                     // Said once per file and name, not at every rescan.
                     const nameProblem = projectNameProblem(config.name);
-                    if(nameProblem){
-                        const key = f + "\0" + String(config.name);
+                    // A config from before 1.5 is refused as a whole: its "users" meant something else.
+                    const oldFormat = nameProblem ? null : oldProjectFormat(config);
+                    if(nameProblem || oldFormat){
+                        const key = f + "\0" + String(config.name) + "\0" + oldFormat;
                         if(!this.reportedNames.has(key)){
                             this.reportedNames.add(key);
-                            logError(`Deployer: ${f} ignored — ${nameProblem}`);
+                            logError(nameProblem ? `Deployer: ${f} ignored — ${nameProblem}`
+                                : `Deployer: ${f} ignored — the project config format before 1.5 (${oldFormat}); convert it: npx bmfk migrate-configs ${this.dir}`);
                         }
                         continue;
                     }

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import http from "http";
 import { sendTelegram, telegramText } from "../src/apiServer/deployment/TelegramNotifier";
 import { validateConfig } from "../src/apiServer/deployment/resolveConfig";
+import { InterceptorSignedAuth } from "../src/apiServer/interceptors/InterceptorSignedAuth";
 import { S_LOG } from "../src/apiServer/LogService";
 import { Http } from "../src/apiServer/http/Http";
 import { exitWhenDone } from "./helpers";
@@ -56,7 +57,7 @@ test("sends to the bot API; a refusal is logged without the token", async () => 
 });
 
 test("versionBump must be a boolean", () => {
-    const base = { name: "x", host: "https://d/api/pckg/add", token: "t", username: "u", password: "p" };
+    const base = { name: "x", host: "https://d/api/pckg/add", token: "t", username: "u", privateKey: InterceptorSignedAuth.generateKeyPair().privateKey };
     assert.equal(validateConfig({ ...base, versionBump: false }), null);
     assert.match(String(validateConfig({ ...base, versionBump: "no" })), /versionBump/);
 });

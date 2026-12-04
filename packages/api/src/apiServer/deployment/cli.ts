@@ -22,6 +22,7 @@ import { Backups } from "./Backups";
 import { Restore } from "./Restore";
 import { BackupManager } from "./BackupManager";
 import { HashPassword, ProjectToken } from "./HashPassword";
+import { Approve } from "./Approve";
 import { ProjectConfigWizard } from "./ProjectConfigWizard";
 import { AccessConfigWizard } from "./AccessConfigWizard";
 import { MigrateConfigsWizard } from "./MigrateConfigsWizard";
@@ -42,16 +43,17 @@ function usage(): never {
     console.error("  bmfk history [config.json] [--all] [-n N] — who deployed, switched, restored what and when");
     console.error("  bmfk backups [config.json]                — list deploy backups");
     console.error("  bmfk restore [config.json] [backup] [--yes] — restore a backup (asks which, and confirms)");
-    console.error("  bmfk hash-password [--deployer]          — hash a password for the monitor (or deployer setup.json)");
+    console.error("  bmfk hash-password                        — hash a password (monitor access.json, deployer setup.json users)");
     console.error("  bmfk project-token [--hash]               — new project token + its hash (or hash an existing one)");
     console.error("  bmfk project-config                       — build a project config for the deployer, step by step");
     console.error("  bmfk access-config [file]                 — create or edit access.json (found in the project's code if omitted)");
-    console.error("  bmfk migrate-configs [folder] [--yes]     — hash the secrets of old setup.json, project configs and access.json files");
-    console.error("  bmfk setup-config [file|folder]           — edit the deployer's setup.json: users, reviewers, hub operators, allowed IPs");
+    console.error("  bmfk migrate-configs [folder] [--yes]     — convert setup.json and project configs to the 1.5 format, hash plain secrets");
+    console.error("  bmfk setup-config [file|folder]           — edit the deployer's setup.json: users and what they may do, allowed IPs");
+    console.error("  bmfk approve [folder]                     — approve or decline projects and users proposed in the hub (can_approve + 2FA)");
     console.error("  bmfk deploy-key [deploy.json]             — a signing key pair: private key into deploy.json, public key for setup.json");
     console.error("  bmfk ms-key                               — a signing key pair for a microservice host or caller");
     console.error("  bmfk migrate [folder] [--write]           — move a project from the legacy server 6.x (shows the plan; --write applies it)");
-    console.error("  bmfk deployer-init [folder]               — set up a deployer on this server: service (systemd or pm2), setup.json, nginx");
+    console.error("  bmfk deployer-init [folder]               — set up a deployer on this server: service (systemd or pm2), setup.json, nginx; with sudo also its user, folders, SSH keys");
     console.error("  bmfk data move [--yes]                    — move the data folders from /var/bmfk (1.0/1.1) to ~/.bmfk");
     console.error("  bmfk ps [list|log|show|start|stop|restart|startup|boot-check] — processes run by the deployer under systemd (bmfk ps help)");
     console.error("");
@@ -127,12 +129,15 @@ async function main() {
         }
 
         case "hash-password": {
-            const unknown = rest.filter(a => a !== "--deployer");
-            if (unknown.length) {
-                console.error("hash-password takes no arguments except --deployer — the password is asked interactively.");
+            if (rest.includes("--deployer")) {
+                console.error("--deployer is gone: deployer users deploy with a key (npx bmfk deploy-key), and the password of a setup.json user (review page, hub) is a plain hash — run: npx bmfk hash-password");
                 process.exit(1);
             }
-            await HashPassword(rest.includes("--deployer") ? "deployer" : "monitor");
+            if (rest.length) {
+                console.error("hash-password takes no arguments — the password is asked interactively.");
+                process.exit(1);
+            }
+            await HashPassword();
             break;
         }
 
@@ -160,6 +165,15 @@ async function main() {
                 process.exit(1);
             }
             MicroserviceKey();
+            break;
+        }
+
+        case "approve": {
+            if (rest.length > 1 || rest.some(a => a.startsWith("-"))) {
+                console.error("Usage: bmfk approve [deployer folder]");
+                process.exit(1);
+            }
+            await Approve(rest[0]);
             break;
         }
 

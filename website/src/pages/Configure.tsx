@@ -1,8 +1,8 @@
 import { useEffect, useState, type InputHTMLAttributes, type ReactNode } from "react";
 import {
     buildProject, projectConfigPath, projectNameProblem, deployUrlProblem, deployerLoginProblem, accessLoginProblem,
-    passwordProblem, MONITOR_ROLES, type TMonitorRoleName, parseDoc, addDeployerUser, addReviewer, addMonitorUser,
-    addDocumentationUser, listOf, shellWrite, settingsProblems, type IUnitSettings, addOperator, operatorProjects, monitorUrlProblem,
+    passwordProblem, MONITOR_ROLES, type TMonitorRoleName, parseDoc, addUser, addMonitorUser,
+    addDocumentationUser, listOf, shellWrite, settingsProblems, type IUnitSettings, monitorUrlProblem,
 } from "../../../packages/api/src/apiServer/deployment/ConfigRules";
 import { ed25519Pair, ed25519Supported, hashSecret, isPublicKey, publicKeyOf, randomHex } from "../lib/keys";
 import { IconCheck, IconCopy, IconShield } from "../components/icons";
@@ -140,7 +140,7 @@ function ProjectTab() {
     const [reviewers, setReviewers] = useState("");
     const [mode, setMode] = useState<"any" | "all">("any");
     const [emails, setEmails] = useState("");
-    const [deployers, setDeployers] = useState("");
+    const [deployers, setDeployers] = useState("ci");
     const [projectIps, setProjectIps] = useState("");
     const [busy, setBusy] = useState(false);
     const [out, setOut] = useState<{ project: string, deploy: string, user?: string, path: string, runner: "pm2" | "systemd" | null } | null>(null);
@@ -168,9 +168,9 @@ function ProjectTab() {
         login: deployerLoginProblem(login),
         keys: keys.find(k => !/^[A-Za-z0-9_]+$/.test(k)) ? "letters, digits and _ only" : null,
         ports: bg && (!/^\d{2,5}$/.test(bluePort) || !/^\d{2,5}$/.test(greenPort) || bluePort === greenPort) ? "two different ports" : null,
-        reviewers: review && !listOf(reviewers).length ? "at least one reviewer login from setup.json" : null,
+        reviewers: review && !listOf(reviewers).length ? "at least one setup.json user with can_review" : null,
         monitorUrl: service && monitorUrl.trim() ? monitorUrlProblem(monitorUrl.trim()) : null,
-        deployers: listOf(deployers).find(u => deployerLoginProblem(u)) ? "logins: letters, digits, . _ - @" : listOf(deployers).length && !listOf(deployers).includes(login) ? `add "${login}" too — deploy.json signs in as that user` : null,
+        deployers: !listOf(deployers).length ? "at least one — nobody else may deploy it" : listOf(deployers).find(u => deployerLoginProblem(u)) ? "logins: letters, digits, . _ - @" : !listOf(deployers).includes(login) ? `add "${login}" too — deploy.json signs in as that user` : null,
         projectIps: listOf(projectIps).find(ip => !/^[0-9a-fA-F:.]+(\/\d{1,3})?$/.test(ip)) ? "IPs or CIDR subnets" : null,
         projectsPath: absProblem(projectsPath),
         systemd: systemdProblem,
@@ -195,11 +195,11 @@ function ProjectTab() {
                 bluegreen: service && bg ? { bluePort, greenPort, onSwitch: onSwitch.trim().split(/\s+/).filter(Boolean) } : undefined,
                 nginx: nginx ? { configDir: nginxDir, domain: domain.trim() || undefined } : undefined,
                 monitorUrl: monitorUrl.trim() || undefined,
-                users: listOf(deployers), allowedIps: listOf(projectIps),
-                review: review ? { reviewers: listOf(reviewers), mode, ttlHours: 24 } : undefined,
+                deployers: listOf(deployers), allowedIps: listOf(projectIps),
+                reviewers: review ? listOf(reviewers) : undefined, review: review ? { mode } : undefined,
             }, { token, tokenHash: await hashSecret(token), privateKey });
             const path = projectConfigPath(projectsPath, name);
-            setOut({ project: json(project), deploy: json(deploy), path, runner: service ? runner : null, user: publicKey ? json({ login, publicKey }) : undefined });
+            setOut({ project: json(project), deploy: json(deploy), path, runner: service ? runner : null, user: publicKey ? json({ login, public_key: publicKey, can_deploy: true, can_review: false, hub_access: false }) : undefined });
         } catch (e: any) { setFailure(e?.message ?? String(e)); setOut(null); }
         setBusy(false);
     };
@@ -269,12 +269,12 @@ function ProjectTab() {
                 </Field>}
                 <Check checked={review} set={setReview}>Deploys wait for a reviewer's approval</Check>
                 {review && <div className="cfg-row">
-                    <Field label="Reviewers" hint="Logins from setup.json" error={problems.reviewers}><Input value={reviewers} set={setReviewers} placeholder="lead, cto" /></Field>
+                    <Field label="Reviewers" hint="setup.json users with can_review" error={problems.reviewers}><Input value={reviewers} set={setReviewers} placeholder="lead, cto" /></Field>
                     <Field label="Approval" group><Choice value={mode} set={setMode} options={[["any", "Any one"], ["all", "All"]]} /></Field>
                 </div>}
                 <Field label="Emails for deploy events" hint="Optional, comma-separated"><Input value={emails} set={setEmails} /></Field>
-                <h3>Who may deploy it <span className="cfg-optional">optional</span></h3>
-                <Field label="Deployer users" hint="Logins from setup.json, comma-separated; empty — every user" error={problems.deployers}><Input value={deployers} set={setDeployers} placeholder="ci, igor" /></Field>
+                <h3>Who may deploy it</h3>
+                <Field label="Deployers" hint="setup.json users with can_deploy, comma-separated; nobody else may deploy it" error={problems.deployers}><Input value={deployers} set={setDeployers} placeholder="ci, igor" /></Field>
                 <Field label="Addresses" hint="IPs and subnets, on top of setup.json allowed_ips; empty — those only" error={problems.projectIps}><Input value={projectIps} set={setProjectIps} placeholder="203.0.113.7, 10.8.0.0/24" /></Field>
 
                 <button className="btn btn-primary" type="submit" disabled={!ready || busy}>{busy ? "Generating…" : out ? "Generate again" : "Generate"}</button>
@@ -285,7 +285,7 @@ function ProjectTab() {
                     <Output title="1. Project config" where={`On the deployer, as the user it runs as: paste into an SSH session (writes ${out.path}, mode 600). It is picked up without a restart.`} text={shellWrite(out.path, out.project)} />
                     {keys.length > 0 && <div className="cfg-note">Then fill in the <code>config</code> values in that file on the server.</div>}
                     {out.runner === "systemd" && <div className="cfg-note">For the service to start at boot, the deployer's user needs linger, once per server: <code>sudo loginctl enable-linger &lt;user&gt;</code>. <code>npx {site.cli} ps startup</code> checks this and prints what is missing.</div>}
-                    {out.user && <Output title="2. Deployer user" where="Add to the deployer's setup.json (or use the Deployer setup tab): the public half of the new key." text={out.user} />}
+                    {out.user && <Output title="2. Deployer user" where="Add to users in the deployer's setup.json (npx bmfk setup-config → 1, or the Deployer setup tab): the public half of the new key." text={out.user} />}
                     <Output title={`${out.user ? "3" : "2"}. deploy.json`} where="On your machine, in the project folder. It can deploy on its own: never commit or share it." text={out.deploy} file="deploy.json" secret />
                     <div className="cfg-note">Deploy with <code>npx {site.cli} deploy</code>.</div>
                 </>}
@@ -299,58 +299,54 @@ function ProjectTab() {
 function SetupTab() {
     const d = useDoc();
     const [login, setLogin] = useState("");
+    const [canDeploy, setCanDeploy] = useState(true);
+    const [canReview, setCanReview] = useState(false);
+    const [hubAccess, setHubAccess] = useState(false);
+    const [canAdmin, setCanAdmin] = useState(false);
+    const [canApprove, setCanApprove] = useState(false);
+    const [roots, setRoots] = useState("/var/node, /var/www");
+    const [nginxDirs, setNginxDirs] = useState("");
+    const [secretsRoots, setSecretsRoots] = useState("");
+    const [switchCmds, setSwitchCmds] = useState("");
     const [keyMode, setKeyMode] = useState<"new" | "paste">("new");
     const [publicKey, setPublicKey] = useState("");
     const [madeKey, setMadeKey] = useState<{ login: string, privateKey: string } | null>(null);
-    const [rLogin, setRLogin] = useState("");
-    const [rEmail, setREmail] = useState("");
-    const [rPass, setRPass] = useState("");
-    const [oLogin, setOLogin] = useState("");
-    const [oPass, setOPass] = useState("");
-    const [oProjects, setOProjects] = useState("*:analytic");
+    const [email, setEmail] = useState("");
+    const [pass, setPass] = useState("");
     const [ips, setIps] = useState("");
     const [hubIps, setHubIps] = useState("");
     const [reviewUrl, setReviewUrl] = useState("");
     const [watchdog, setWatchdog] = useState(true);
     const [setupPath, setSetupPath] = useState("~/.bmfk/bmfk-deployer/setup/setup.json");
     const [busy, setBusy] = useState(false);
+    const needsPassword = canReview || hubAccess || canApprove;
 
-    const addUser = async () => {
-        if (keyMode === "paste") {
-            if (!isPublicKey(publicKey)) return d.setError("not an Ed25519 public key — paste what `npx bmfk deploy-key` printed");
-            if (d.apply(addDeployerUser(d.doc, { login, publicKey: publicKey.trim() }))) { setLogin(""); setPublicKey(""); }
-            return;
-        }
-        const pair = await ed25519Pair();
-        if (d.apply(addDeployerUser(d.doc, { login, publicKey: pair.publicKey }))) { setMadeKey({ login, privateKey: pair.privateKey }); setLogin(""); }
-    };
-    const addRev = async () => {
-        const p = passwordProblem(rPass);
-        if (p) return d.setError("reviewer password: " + p);
+    const add = async () => {
+        if (needsPassword && passwordProblem(pass)) return d.setError("password: " + passwordProblem(pass));
+        if (canDeploy && keyMode === "paste" && !isPublicKey(publicKey)) return d.setError("not an Ed25519 public key — paste what `npx bmfk deploy-key` printed");
         setBusy(true);
-        if (d.apply(addReviewer(d.doc, { login: rLogin, passwordHash: await hashSecret(rPass), email: rEmail.trim() }))) { setRLogin(""); setREmail(""); setRPass(""); }
-        setBusy(false);
+        try {
+            const pair = canDeploy && keyMode === "new" ? await ed25519Pair() : null;
+            const ok = d.apply(addUser(d.doc, {
+                login: login.trim(), can_deploy: canDeploy, can_review: canReview, hub_access: hubAccess,
+                can_admin: hubAccess && canAdmin, can_approve: canApprove,
+                public_key: canDeploy ? (pair?.publicKey ?? publicKey.trim()) : undefined,
+                password: needsPassword ? await hashSecret(pass) : undefined,
+                email: canReview ? email.trim() : undefined,
+            }));
+            if (ok) { setMadeKey(pair ? { login: login.trim(), privateKey: pair.privateKey } : null); setLogin(""); setPublicKey(""); setPass(""); setEmail(""); }
+        } finally { setBusy(false); }
     };
-    // A reviewer's login with an empty password: the operator reuses the reviewer's password and 2FA.
-    const sameReviewer = (d.doc.reviewers ?? []).find((r: any) => r.login === oLogin.trim());
-    const addOp = async () => {
-        const projects = operatorProjects(oProjects);
-        if (projects.error) return d.setError("operator projects: " + projects.error);
-        let passwordHash: string;
-        if (sameReviewer && !oPass) passwordHash = sameReviewer.password;
-        else {
-            const p = passwordProblem(oPass);
-            if (p) return d.setError("operator password: " + p);
-            setBusy(true);
-            passwordHash = await hashSecret(oPass);
-            setBusy(false);
-        }
-        if (d.apply(addOperator(d.doc, { login: oLogin.trim(), passwordHash, projects: projects.projects! }))) { setOLogin(""); setOPass(""); }
-    };
+    const rights = (u: any) => [u.can_deploy && (u.public_key ? "deploys" : "deploys (no key!)"), u.can_review && `reviews (${u.email ?? "no email"})`, u.hub_access && "hub", u.can_admin && "proposes", u.can_approve && "approves"].filter(Boolean).join(", ") || "nothing";
 
     const doc: Doc = { ...d.doc };
     if (listOf(ips).length) doc.allowed_ips = listOf(ips);
     if (listOf(hubIps).length) doc.hub_allowed_ips = listOf(hubIps);
+    if (listOf(roots).length) doc.deploy_roots = listOf(roots);
+    if (listOf(nginxDirs).length) doc.nginx_dirs = listOf(nginxDirs);
+    if (listOf(secretsRoots).length) doc.secrets_roots = listOf(secretsRoots);
+    const cmds = switchCmds.split(";").map(s => s.trim()).filter(Boolean);
+    if (cmds.length) doc.switch_commands = cmds;
     if (reviewUrl.trim()) doc.review_url = reviewUrl.trim();
     if (watchdog) doc.watchdog = true; else delete doc.watchdog;
     const text = json(doc);
@@ -359,34 +355,27 @@ function SetupTab() {
         <div className="cfg-grid">
             <div className="cfg-form">
                 <Existing d={d} what="setup.json" />
-                <h3>Who may deploy</h3>
-                <Field label="Login" error={login ? deployerLoginProblem(login) : null}><Input value={login} set={setLogin} placeholder="ci" /></Field>
-                <Field label="Key" group><Choice value={keyMode} set={setKeyMode} options={[["new", "Generate a key pair"], ["paste", "Paste a public key"]]} /></Field>
-                {keyMode === "paste" && <Field label="Public key" hint="From npx bmfk deploy-key"><Input value={publicKey} set={setPublicKey} /></Field>}
-                <button type="button" className="btn" disabled={!login || !!deployerLoginProblem(login)} onClick={addUser}>Add user</button>
-                <Entries items={d.doc.users} list="users" d={d} describe={u => u.publicKey ? "signing key" : "password"} />
-
-                <h3>Reviewers <span className="cfg-optional">optional</span></h3>
-                <div className="cfg-row">
-                    <Field label="Login"><Input value={rLogin} set={setRLogin} /></Field>
-                    <Field label="Email"><Input value={rEmail} set={setREmail} type="email" /></Field>
-                </div>
-                <Field label="Password" hint={`At least 12 characters. 2FA is set up at the first sign-in.`}><Input value={rPass} set={setRPass} type="password" autoComplete="new-password" /></Field>
-                <button type="button" className="btn" disabled={!rLogin || busy} onClick={addRev}>{busy ? "Hashing…" : "Add reviewer"}</button>
-                <Entries items={d.doc.reviewers} list="reviewers" d={d} describe={r => r.email} />
+                <h3>Users</h3>
+                <div className="cfg-note">One entry per person; what they may do is set below. 2FA for the review page and the hub is set up at the first sign-in, one code for both.</div>
+                <Field label="Login" error={login ? deployerLoginProblem(login.trim()) : null}><Input value={login} set={setLogin} placeholder="ci" /></Field>
+                <Check checked={canDeploy} set={setCanDeploy}>Deploys — the projects that list them in <code>deployers</code></Check>
+                {canDeploy && <Field label="Key" group><Choice value={keyMode} set={setKeyMode} options={[["new", "Generate a key pair"], ["paste", "Paste a public key"]]} /></Field>}
+                {canDeploy && keyMode === "paste" && <Field label="Public key" hint="From npx bmfk deploy-key"><Input value={publicKey} set={setPublicKey} /></Field>}
+                <Check checked={canReview} set={setCanReview}>Reviews deploys — the projects that list them in <code>reviewers</code></Check>
+                {canReview && <Field label="Email" hint="The review links go here"><Input value={email} set={setEmail} type="email" /></Field>}
+                <Check checked={hubAccess} set={setHubAccess}>Opens the hub — every project, its monitor as admin</Check>
+                {hubAccess && <Check checked={canAdmin} set={setCanAdmin}>Proposes new projects and users in the hub (<code>can_admin</code>)</Check>}
+                <Check checked={canApprove} set={setCanApprove}>Approves proposals on the server with 2FA: <code>npx {site.cli} approve</code> (<code>can_approve</code>)</Check>
+                {needsPassword && <Field label="Password" hint="At least 12 characters: the review page and the hub"><Input value={pass} set={setPass} type="password" autoComplete="new-password" /></Field>}
+                <button type="button" className="btn" disabled={!login.trim() || !!deployerLoginProblem(login.trim()) || busy} onClick={add}>{busy ? "Hashing…" : "Add user"}</button>
+                <Entries items={d.doc.users} list="users" d={d} describe={rights} />
                 <Field label="Review page URL" hint="https://<deployer domain>/api/review/html"><Input value={reviewUrl} set={setReviewUrl} /></Field>
 
-                <h3>Hub operators <span className="cfg-optional">optional</span></h3>
-                <Field label="Login" hint={sameReviewer ? "A reviewer: leave the password empty to reuse theirs, with the same 2FA" : "The same login as a reviewer shares their 2FA"}
-                    error={oLogin && deployerLoginProblem(oLogin.trim())}><Input value={oLogin} set={setOLogin} /></Field>
-                <Field label="Password" hint={sameReviewer ? "Empty — the reviewer's password" : "At least 12 characters. 2FA is set up at the first sign-in."}><Input value={oPass} set={setOPass} type="password" autoComplete="new-password" /></Field>
-                <Field label="Projects and monitor roles" hint={<>project:role, comma-separated; <code>*</code> — every project. Roles: {Object.entries(MONITOR_ROLES).map(([r, w]) => `${r} (${w})`).join(", ")}</>}>
-                    <Input value={oProjects} set={setOProjects} placeholder="shop:admin, *:analytic" />
-                </Field>
-                <button type="button" className="btn" disabled={!oLogin.trim() || busy} onClick={addOp}>{busy ? "Hashing…" : "Add operator"}</button>
-                <Entries items={d.doc.operators} list="operators" d={d} describe={o => Object.entries(o.projects ?? {}).map(([p, r]) => `${p}: ${r}`).join(", ")} />
-
                 <h3>Settings</h3>
+                <Field label="Deploy roots" hint="Project folders go inside these, comma-separated; required — the deployer doesn't start without them" error={!listOf(roots).length ? "at least one" : null}><Input value={roots} set={setRoots} placeholder="/var/node, /var/www" /></Field>
+                <Field label="nginx folders" hint="Where the deployer may write project nginx configs; empty — none"><Input value={nginxDirs} set={setNginxDirs} placeholder="/etc/nginx/node-projects" /></Field>
+                <Field label="Secrets roots" hint="Folders for secrets files outside the data folder; empty — the data folder only"><Input value={secretsRoots} set={setSecretsRoots} placeholder="/etc/node-secrets" /></Field>
+                <Field label="Switch commands" hint="Commands allowed after a blue-green switch, separated by ;"><Input value={switchCmds} set={setSwitchCmds} placeholder="/usr/sbin/nginx -s reload" /></Field>
                 <Field label="Addresses allowed to deploy" hint="IPs and subnets, comma-separated; empty — any (not recommended)"><Input value={ips} set={setIps} placeholder="203.0.113.7, 10.8.0.0/24" /></Field>
                 <Field label="Addresses that may open the hub" hint="IPs and subnets, e.g. the office and the VPN; empty — the addresses above"><Input value={hubIps} set={setHubIps} placeholder="10.8.0.0/24" /></Field>
                 <Check checked={watchdog} set={setWatchdog}>Watch the projects: crashes, readiness and health alerts go to Telegram and the projects' emails</Check>

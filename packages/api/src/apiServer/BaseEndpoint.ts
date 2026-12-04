@@ -25,6 +25,9 @@ export type IHandler = Record<HTTPMethod, ((req: IRequest) => Promise<IResponse<
 	validationDetails?: boolean,
 	resultModel?: any, // documentation only: shown as "returns"; the response is not validated or filtered
 	asStream?: boolean
+	// Only these addresses may call this method: IPs and CIDR subnets, IPv4 and IPv6. With allowedIps on the
+	// endpoint too, both must allow it.
+	allowedIps?: string[]
 	ignoreInDocumentation?: boolean // if true - will not be shown in documentation
 	ignoreHttpLogging?: boolean // if true - will not be shown in http logging
 	description?: string, // description for documentation
@@ -42,6 +45,10 @@ export interface IEndpointHandler {
 	independed?: boolean // if true - will allow absolute path linke http://localhost:3000/endepended_endpoint
 	allowInterceptorError?: boolean
 	asStream?: boolean,
+	// Only these addresses may call it (the client's address as req.ip has it: X-Real-IP from a trusted proxy):
+	// IPs and CIDR subnets, IPv4 and IPv6 — ["203.0.113.7", "10.8.0.0/24", "2001:db8::/48"]. Others get 403
+	// before the interceptor. An invalid entry stops the start.
+	allowedIps?: string[],
 	description?: string, // description for documentation
 	title?: string, // title for documentation
 	validationModel?: any,
@@ -151,6 +158,7 @@ export class BaseEndpoint implements IBaseEndpoint {
 			ignoreHttpLogging: boolean,
 			independed: boolean,
 			asStream: boolean,
+			ipRestricted: boolean,
 			hasValidationModel: boolean,
 			hasResultModel: boolean,
 			description?: string,
@@ -160,6 +168,7 @@ export class BaseEndpoint implements IBaseEndpoint {
 		for (const i of this.endpoints ?? []) {
 			let methods: string[] = [];
 			let asStream = i.asStream === true;
+			let ipRestricted = (i.allowedIps ?? []).length > 0;
 			let hasVm = i.validationModel !== undefined;
 			let hasRm = i.resultModel !== undefined;
 
@@ -173,6 +182,7 @@ export class BaseEndpoint implements IBaseEndpoint {
 					} else if (h && typeof h === "object" && typeof h.controller === "function") {
 						methods.push(key);
 						if (h.asStream) asStream = true;
+						if ((h.allowedIps ?? []).length) ipRestricted = true;
 						if (h.validationModel !== undefined) hasVm = true;
 						if (h.resultModel !== undefined) hasRm = true;
 					}
@@ -187,6 +197,7 @@ export class BaseEndpoint implements IBaseEndpoint {
 				ignoreHttpLogging: i.ignoreHttpLogging === true,
 				independed: i.independed === true,
 				asStream,
+				ipRestricted,
 				hasValidationModel: hasVm,
 				hasResultModel: hasRm,
 				description: i.description,

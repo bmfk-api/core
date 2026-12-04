@@ -21,15 +21,15 @@ under requirement 6: changes reviewed by someone other than the author (6.2.3.1)
 | Requirement | What the framework does | What stays with you |
 |---|---|---|
 | 6.2.4 — software techniques against common attacks | request validation before handlers; archive path-traversal and symlink checks; origin checks for WebSockets | validation models on every endpoint; your business logic |
-| 6.5.1 — changes follow change control | every deploy is signed, versioned and recorded; [deploy review](/docs/deploy-review) holds it until approval | your change-control procedure and its records |
-| 6.5.4 — separated roles so only reviewed changes are deployed | reviewers approve with password and 2FA; the archive deployed must match the one reviewed | assigning reviewers other than the deployer |
+| 6.5.1 — changes follow change control | every deploy is signed, versioned and recorded; [deploy review](/docs/deploy-review) holds it until approval; projects and users proposed in the hub wait for approval on the server (`bmfk approve`), recorded with who proposed and who approved | your change-control procedure and its records |
+| 6.5.4 — separated roles so only reviewed changes are deployed | reviewers approve with password and 2FA; the archive deployed must match the one reviewed; nobody approves their own proposal; `setup.json` bounds where projects may go and what runs after a switch | assigning reviewers and approvers other than the deployer and the proposer |
 | 6.5.6 — test data and accounts removed before production | blue-green lets you test the new version on its own port before switching | your test data management |
 
 ## Access control and authentication
 
 | Requirement | What the framework does | What stays with you |
 |---|---|---|
-| 7.2.1, 7.2.2 — access by role, least privilege | monitor roles `admin`, `it`, `analytic`; hub operators get a role per project; a project can name the deployer users and addresses that may deploy it; per-endpoint documentation access; per-caller microservice permissions | role assignment and periodic review |
+| 7.2.1, 7.2.2 — access by role, least privilege | monitor roles `admin`, `it`, `analytic`; each deployer user has explicit rights (`can_deploy`, `can_review`, `hub_access`) and each project names its `deployers` and `reviewers` — nobody else, by default nobody; per-project deploy addresses; per-endpoint documentation access; per-caller microservice permissions | role assignment and periodic review |
 | 8.2.8 — re-authentication after 15 minutes idle | monitor, API-documentation and review sessions end after 15 minutes idle | the same for your own application |
 | 8.3.2 — authentication factors unreadable in storage | passwords and project tokens stored only as scrypt hashes; plain text refused | your application’s user store |
 | 8.3.4 — lockout after at most 10 attempts, for at least 30 minutes | monitor, API-documentation and reviewer accounts lock for 30 minutes after 10 failures | the same for your own application |

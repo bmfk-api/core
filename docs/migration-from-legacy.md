@@ -101,7 +101,7 @@ extend the new ones) and are marked `@deprecated`, so editors strike them throug
 | `"*"` in `corsHostWhiteList` | any origin, **with** credentials | any origin, without credentials |
 | `isProductionEnvironment` | `false` | `true` unless `NODE_ENV=development` |
 | WebSocket without `onAuthorize` | public, a warning | does not start; `public: true` to allow |
-| deployer `require_signature` | `false` | signed only; `"require_signature": false` lets password users in |
+| deployer password users | accepted | none: every deploy is signed with a key (`npx bmfk deploy-key`) |
 | `fileTempDir` | `/tmp` | `/var/bmfk/<project>/uploads` (0700) |
 | deployer address (`host` in `deploy.json`, `review_url`) | any | https; http only to localhost (SSH tunnel) |
 | `fileTempDir` | `/tmp` | `~/.bmfk/<project>/uploads` (0700) |
@@ -149,6 +149,25 @@ when it exits, kept in a filesystem sandbox, with its log in the journal. `bmfk 
 these processes (`list`, `watch`, `log`, `show`, `restart`, `loglevel`, `startup`). Without `"runner"`
 nothing changes: `"pm2": true` still means pm2. `bmfk deployer-init` sets the deployer itself up as a
 systemd unit on Linux.
+
+## Deployer users: one per person, signed deploys only
+
+Since 1.5 `setup.json` has one entry per person with what they may do — `can_deploy` (with a `public_key`),
+`can_review` (password hash and email), `hub_access` (password hash) — instead of `users`, `reviewers` and
+`operators`. A project names its `deployers` (nobody else may deploy it) and its `reviewers`. Deploys are signed
+only: a deploy password in `deploy.json` is refused. After copying the 6.x `setup.json` and project configs to a
+1.5 deployer:
+
+```bash
+npx bmfk migrate-configs <folder>   # converts setup.json and the project configs, hashes plain secrets
+npx bmfk deploy-key deploy.json     # on each machine that deploys; then setup-config → k on the deployer
+```
+
+A deployer with the old format refuses to start and says the same.
+
+`setup.json` also lists where projects may go (`deploy_roots`, `nginx_dirs`, `secrets_roots`,
+`switch_commands`): `deploy_roots` is required, the deployer doesn't start without it. `migrate-configs` takes them from the projects
+you copied; check them before the first deploy (`npx bmfk setup-config` → `b`).
 
 ## Stopping and readiness
 

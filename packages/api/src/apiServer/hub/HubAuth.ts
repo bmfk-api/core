@@ -7,34 +7,12 @@ import { FailureCounter } from "../helper/FailureCounter";
 import { DeployerTotp } from "../review/DeployerTotp";
 import { logError } from "../LogService";
 
-// An operator of the deployer's hub (setup.json "operators").
-export interface IOperator { login: string; password: string; projects: Record<string, string> }
+// Who may open the hub: a setup.json user with hub_access (and a password).
+export interface IOperator { login: string; password?: string; can_admin?: boolean }
 
 export interface IHubSession { token: string; login: string; createdAt: number; lastSeenAt: number }
 
 export const OPERATOR_LOGIN = /^[A-Za-z0-9._@-]{1,64}$/;
-
-// What is wrong with the operators list — said at start and on every reload of setup.json.
-export function operatorProblems(operators: IOperator[] | undefined): string[] {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    for (const o of operators ?? []) {
-        if (!OPERATOR_LOGIN.test(o?.login ?? "")) { out.push(`login ${JSON.stringify(o?.login)}: 1-64 of A-Z a-z 0-9 . _ @ -`); continue; }
-        if (seen.has(o.login)) out.push(`"${o.login}" is listed twice`);
-        seen.add(o.login);
-        if (!PasswordHash.isHash(o.password)) out.push(`"${o.login}": the password is stored as plain text — this operator can't sign in; store a hash: npx bmfk hash-password`);
-        for (const [project, role] of Object.entries(o.projects ?? {}))
-            if (!MonitorAuth.isRole(role)) out.push(`"${o.login}": role ${JSON.stringify(role)} for "${project}" — use admin, it or analytic`);
-    }
-    return out;
-}
-
-/** The monitor role of an operator in a project, or null when the project isn't theirs. */
-export function operatorRole(o: IOperator, project: string): TMonitorRole | null {
-    const p = o.projects ?? {};
-    const role = Object.prototype.hasOwnProperty.call(p, project) ? p[project] : p["*"];
-    return MonitorAuth.isRole(role) ? role : null;
-}
 
 // Sign-in to the hub: login, password and a second factor — a TOTP code (the same enrollment as a
 // reviewer of the same login) or a passkey (Face ID, Touch ID), added from the hub after a TOTP
@@ -71,7 +49,7 @@ export class HubAuth {
         if (locked > 0) return { error: `Account locked, try again in ${Math.ceil(locked / 60000)} min.` };
 
         const op = this.operator(login);
-        const passwordOk = op && PasswordHash.isHash(op.password) && await PasswordHash.verify(String(password ?? ""), op.password);
+        const passwordOk = op?.password && PasswordHash.isHash(op.password) && await PasswordHash.verify(String(password ?? ""), op.password);
         if (!passwordOk) {
             this.failures.fail(login);
             return { error: "Invalid login or password." };
@@ -94,7 +72,7 @@ export class HubAuth {
 
         const err = second.passkey
             ? (second.rp ? this.passkeys.verifyLogin(login, second.passkey, second.rp) : "passkeys need the deployer on https (or localhost)")
-            : MonitorAuth.verifyTotp(DeployerTotp.replayKey(login), secret, String(second.totp ?? ""));
+            : this.totp.verify(login, secret, String(second.totp ?? ""));
         if (err) {
             this.failures.fail(login);
             return { error: err };
@@ -119,7 +97,7 @@ export class HubAuth {
             logError(`Hub 2FA enrollment of "${e.login}" refused: ${err?.message ?? err}`);
             return { error: HubAuth.STORE_BROKEN };
         }
-        const err = MonitorAuth.verifyTotp(DeployerTotp.replayKey(e.login), e.secret, String(totp ?? ""));
+        const err = this.totp.verify(e.login, e.secret, String(totp ?? ""));
         if (err) return { error: err };
         this.totp.save(e.login, e.secret);
         this.enrollments.delete(enrollmentToken);
@@ -132,7 +110,7 @@ export class HubAuth {
         let secret: string | null;
         try { secret = this.totp.secretFor(login); } catch { return HubAuth.STORE_BROKEN; }
         if (!secret) return "no 2FA enrollment";
-        const err = MonitorAuth.verifyTotp(DeployerTotp.replayKey(login), secret, String(code ?? ""));
+        const err = this.totp.verify(login, secret, String(code ?? ""));
         if (err) this.failures.fail(login);
         return err;
     }
@@ -157,7 +135,7 @@ export class HubAuth {
         const operator = this.operator(s.login);
         if (!operator) {
             this.sessions.delete(s.token);
-            return { error: "You are no longer an operator of this deployer." };
+            return { error: "You no longer have hub access on this deployer." };
         }
         s.lastSeenAt = now;
         return { session: s, operator };

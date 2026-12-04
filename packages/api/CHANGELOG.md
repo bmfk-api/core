@@ -1,5 +1,93 @@
 # Changelog
 
+## 1.5.0 — 2026-12-03
+
+### Breaking: deployer users
+
+- **One user per person in `setup.json`, with what they may do as flags.** `users`, `reviewers` and `operators`
+  become one list: `{ login, public_key, password, email, can_deploy, can_review, hub_access }`. `can_deploy`
+  needs `public_key`; `can_review` a password hash and an email; `hub_access` a password hash. One password and
+  one 2FA for the review page and the hub. What keeps a user from doing what their flags say is logged at start.
+- **Deploys are signed only.** Deploy passwords, `require_signature` and `hash-password --deployer` are gone:
+  a `deploy.json` with a `password` instead of a `privateKey` is refused with `npx bmfk deploy-key deploy.json`
+  as the fix. The deployer keeps no secret that deploys.
+- **Each project names its `deployers`** (users with `can_deploy`); a project without them can't be deployed by
+  anyone — before, no list meant every user. **`reviewers`** moves to the top of the project config, and a
+  non-empty list turns review on; `review` keeps `mode` and `ttl_hours` (was `ttlHours`).
+- **The hub is for users with `hub_access`:** every project, each monitor opened as admin. Roles per project
+  (`operators[].projects`) are gone.
+- **Converting:** `npx bmfk migrate-configs <folder>` turns a `setup.json` and project configs from before 1.5
+  into the new format (a project without `users` gets every deploy user by name), hashes plain passwords left
+  in them, copies the originals aside and verifies the result. A deployer with an old `setup.json` refuses to
+  start, and an old project config is ignored — both with that command in the log. `setup-config` refuses an old
+  file with the same advice.
+- **`IDeployerUser`** (exported type) is the new user shape.
+- **Tools follow:** `bmfk setup-config` (add a user and choose what they may do; set a key, a password, an
+  email), `deployer-init` (the first users with their rights), `project-config` (deployers and reviewers picked
+  from the users who may), the hub's new project and Users and secrets (one kind, "Deployer user", with
+  checkboxes), the site's config generator.
+
+### Breaking: bounds — where projects may go
+
+- **`setup.json` says where projects may go:** `deploy_roots` (a project's `destination` must be inside one),
+  `nginx_dirs` (`nginx.config_dir`), `secrets_roots` (`secrets.dir`, `secrets.file`) and `switch_commands`
+  (`bluegreen.on_switch`, word for word). **`deploy_roots` is required:** without it the deployer doesn't start
+  (a reload without it keeps the previous setup). Paths are compared after
+  resolving symlinks; projects can't overlap each other or the deployer's own folders; system folders can't be
+  roots, and a setup with one is refused as a whole.
+- **Checked** at start (in the log), on every deploy, switch and restore (`403`, code 72), in the hub's new
+  project, in `project-config` and in `approve`. `setup-config` → `b` sets them, `deployer-init` asks for them,
+  and `migrate-configs` takes them from the existing projects (and adds `deployers` to projects that had none).
+
+### Deployer hub: proposals, approved on the server
+
+- **`can_admin`** (with `hub_access`): the hub's new project and Users and secrets can **send to the server for
+  approval** — a new project (with its deploy user's new key) or a user (new, or new rights, key, password or
+  email; only what is given changes). Proposals wait in `<projects_path>/.pending/` (`600`), which the deployer
+  never reads, for at most 14 days; a project or login waits once at a time.
+- **`bmfk approve`** (with **`can_approve`**): in the deployer's folder, asks the approver's login and 2FA code (the
+  hub's and the review page's), shows each proposal with what the deployer would refuse, asks for the project's
+  config values (never sent from the browser), and applies or declines it. Nobody approves their own proposal.
+  Proposals, approvals and declines go to the deploy journal.
+- **A 2FA code works once** across the hub, the review page and `bmfk approve`, though they run in different
+  processes: the used step is recorded in `<projects_path>/.review/2fa-used/` (`600`).
+- **`can_admin` and `can_approve` can be proposed too**, like any right: the approver sees them called out. Nobody
+  approves a change of their own user; the first approver is set in `setup.json` (by hand or `setup-config`).
+
+### Deployer setup: one command on a fresh server
+
+- **`sudo npx bmfk deployer-init`** prepares the server first, showing the commands and asking before them: the
+  deployer's user (no password, no sudo, linger), the deploy roots, its SSH keys (copied from the admin's or
+  pasted; never made on the server), `bmfk` without npx for it (`~/.npm-global`), and, with nginx, a folder for
+  the deployer's configs (included from `conf.d`, `nginx -t`) with a sudoers rule only for
+  `systemctl reload nginx` (`visudo`-checked). Then it continues as that user (`runuser`): installs
+  `@bmfk/api`, asks the usual questions with these filled in, writes the deployer's own nginx site and reloads
+  nginx; at the end `certbot --nginx` for its domain. Run again, it adds only what is missing; root writes into the
+  user's home only through real folders. Before, deployer-init refused to run as root.
+- **`project-config`** offers the nginx folder and the switch command of `setup.json`.
+
+### Endpoints
+
+- **`allowedIps`** on an endpoint or on one method: only these client addresses may call it — IPs and CIDR
+  subnets, IPv4 and IPv6. The address is `req.ip` (`X-Real-IP` from a trusted proxy, the connection's address
+  otherwise), so a client can't fake it. Others get `403` before the interceptor and the handler, logged with the
+  address; with lists on both the endpoint and the method, both must allow it. An invalid entry stops the start.
+  The monitor's inventory shows `ipRestricted`.
+
+### Fixed
+
+- **`deployer-init` fell back to pm2 silently** when systemd's user manager was out of reach on Linux. It now
+  says why, how to fix it (linger, SSH as that user, `machinectl shell`) and asks before using pm2; the pm2
+  next steps repeat how to move to systemd.
+
+### Deployer
+
+- **`bmfk project-config` lists the deployer's users** who may deploy and review, with numbers — pick by number
+  or login; a login not there is kept with a warning. The deploy user of `deploy.json` is picked the same way,
+  and the upload address comes from `review_url`.
+- **`bmfk project-config` asks what runs the project** — systemd (the default), pm2 or none — and the monitor
+  page the hub opens (`monitor_url`); before, it offered pm2 only.
+
 ## 1.4.2 — 2026-12-02
 
 ### Fixed

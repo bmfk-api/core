@@ -33,8 +33,8 @@ framework running on the target server with the `deployer` option, so there is n
 | `doc/*` | [API documentation](/docs/api-documentation) | developers and partners |
 | `sm/*` | [monitor console](/docs/monitor) | your operations team, with 2FA |
 | `pckg/*` | [deployer](/docs/deployer), if configured | CI and developers, with signed requests |
-| `review/*` | [deploy review](/docs/deploy-review), if configured | reviewers, with 2FA |
-| `hub/*` | [deployer hub](/docs/hub), on a deployer | operators, with 2FA or a passkey |
+| `review/*` | [deploy review](/docs/deploy-review), if configured | deployer users with `can_review`, with 2FA |
+| `hub/*` | [deployer hub](/docs/hub), on a deployer | deployer users with `hub_access`, with 2FA or a passkey |
 
 The built-in routes are always hidden from the API documentation.
 

@@ -25,8 +25,9 @@ import { BLUEGREEN_FILE } from "./BlueGreenState";
 import { BackupManager, MAX_BACKUPS } from "./BackupManager";
 import { PasswordHash } from "../helper/PasswordHash";
 import { IPendingReview, ReviewStore } from "./ReviewStore";
-import { operatorProblems } from "../hub/HubAuth";
 import { DeployLog, IDeployEvent } from "./DeployLog";
+import { ISetupUser, oldSetupFormat, userProblems } from "./ConfigRules";
+import { boundsProblems, projectBoundsProblems } from "./DeployBounds";
 import { SecretsInjector } from "./SecretsInjector";
 import { IProcessRunner, Pm2Runner, runnerKind } from "./ProcessRunner";
 import { SystemdRunner } from "./SystemdRunner";
@@ -37,21 +38,40 @@ import { ISignedAuthVerdict } from "../interceptors/InterceptorSignedAuth";
 
 const _TSetup={
     
-    // A user signs in with a signature (publicKey: base64 SPKI Ed25519, made by `bmfk deploy-key`)
-    // or, until moved over, a password hash. With a publicKey, the password is not accepted.
-    // Absent: nobody may deploy yet (deployer-init can start without users).
+    // One entry per person; what they may do is set by the flags. public_key (base64 SPKI Ed25519, made
+    // by `bmfk deploy-key`) signs their deploys; password (a hash from `bmfk hash-password`) signs them
+    // in to the review page and the hub, with 2FA enrolled at the first sign-in; email gets review links.
+    // Absent: nobody may do anything yet (deployer-init can start without users).
     users:[{
         login:"",
+        public_key:"",
+        $__public_key_optional:true,
         password:"",
         $__password_optional:true,
-        publicKey:"",
-        $__publicKey_optional:true,
+        email:"",
+        $__email_optional:true,
+        can_deploy:false,       // the projects that list them in "deployers"
+        $__can_deploy_optional:true,
+        can_review:false,       // the projects that list them in "reviewers"
+        $__can_review_optional:true,
+        hub_access:false,       // the hub: every project, its monitor as admin
+        $__hub_access_optional:true,
+        can_admin:false,        // proposes projects and users in the hub
+        $__can_admin_optional:true,
+        can_approve:false,      // approves proposals on the server: bmfk approve
+        $__can_approve_optional:true,
     }] as const,
     $__users_optional:true,
 
-    // Default (absent or true): only signed requests are accepted. false lets password users in too.
-    require_signature:true,
-    $__require_signature_optional:true,
+    // Where projects may go (see DeployBounds.ts). deploy_roots is required: checked in _loadSetup.
+    deploy_roots:[""],
+    $__deploy_roots_optional:true,
+    nginx_dirs:[""],
+    $__nginx_dirs_optional:true,
+    secrets_roots:[""],
+    $__secrets_roots_optional:true,
+    switch_commands:[""],
+    $__switch_commands_optional:true,
 
     watchdog:true,
     $__watchdog_optional:true,
@@ -85,30 +105,10 @@ const _TSetup={
     allowed_ips:[""],
     $__allowed_ips_optional:true,
 
-    // Deploy reviewers (projects opt in with "review" in their config). The password is a hash from
-    // `npx bmfk hash-password`; 2FA is enrolled at the first sign-in on the review page.
-    reviewers:[{
-        login:"",
-        password:"",
-        email:"",
-    }] as const,
-    $__reviewers_optional:true,
-
     // Public address of the review page, reachable by reviewers (e.g. over VPN, within allowed_ips):
     // "https://deployer.example.com/api/review/html" (<baseEndPoint>review/html). Links are <review_url>#<token>.
     review_url:"",
     $__review_url_optional:true,
-
-    // Operators of the hub (<baseEndPoint>hub/html): every project's status and its monitor in one
-    // click. The password is a hash from `npx bmfk hash-password`; 2FA (shared with a reviewer of the
-    // same login) is enrolled at the first sign-in, Face ID / Touch ID can then replace the code.
-    // projects: project name (or "*" for every project) → monitor role: "admin", "it" or "analytic".
-    operators:[{
-        login:"",
-        password:"",
-        projects:{},
-    }] as const,
-    $__operators_optional:true,
 
     // Addresses the hub is served to and used from (IPs and CIDR subnets), e.g. the office and the VPN.
     // Set: the hub answers only these, whatever allowed_ips says. Absent or empty: allowed_ips decides.
@@ -239,39 +239,66 @@ export class DeployerService extends BaseService{
         REQ_DEPLOYMENT_BACKUPS.listener=async data=>this.listBackups(data);
         REQ_DEPLOYMENT_RESTORE.listener=async data=>this.restoreBackup(data);
         REQ_DEPLOYMENT_HISTORY.listener=async data=>this.history(data);
-        REQ_DEPLOYER_PUBLIC_KEY.listener=async login=>(this.setup?.users ?? []).find(u => u.login === login)?.publicKey || null;
+        REQ_DEPLOYER_PUBLIC_KEY.listener=async login=>{
+            const u = (this.setup?.users ?? []).find(u => u.login === login);
+            return u?.can_deploy && u.public_key ? u.public_key : null;
+        };
 
         // Review settings span setup.json and the project configs: re-check whenever either changes.
         await this._checkReviewSetup();
         S_CONFIG_UPDATED.subscribe(() => { this._checkReviewSetup(); });
     }
 
-    // Says at startup (not at the first upload) when a project's review can't work, and which
-    // reviewers would be refused at sign-in.
+    // Says at startup (not at the first upload) what keeps users and projects from working.
     private async _checkReviewSetup(){
         try{
-            const plain = (this.setup?.reviewers ?? []).filter(r => r?.login && !PasswordHash.isHash(r.password)).map(r => r.login);
-            if(plain.length)
-                logError(`Deployer: reviewer password stored as plain text for ${plain.map(l=>'"'+l+'"').join(", ")} — these reviewers can't sign in; store a hash: npx bmfk hash-password`);
-            for(const problem of operatorProblems(this.setup?.operators as any))
-                logError(`Deployer: hub operators — ${problem}`);
+            for(const problem of userProblems(this.setup?.users as ISetupUser[]))
+                logError(`Deployer: setup.json users — ${problem}`);
             const configurations = await REQ_DEPLOYMENT_CONFIG.request();
-            const known = new Set((this.setup?.users ?? []).map(u => u?.login));
             for(const c of configurations.values()){
-                const unknown = ((c as any).users ?? []).filter((u: string) => u && !known.has(u));
-                if(unknown.length) logError(`Deployer: "${c.name}" lists users not in setup.json: ${unknown.join(", ")} — they can't deploy it`);
+                const outside = this.boundsProblems(c, configurations);
+                if(outside.length) logError(`Deployer: "${c.name}" is outside the deployer's bounds — ${outside.join("; ")}. Its deploys, switches and restores are refused.`);
+            }
+            const deployers = new Set((this.setup?.users ?? []).filter(u => u?.can_deploy).map(u => u.login));
+            for(const c of configurations.values()){
+                const listed = (c.deployers ?? []).filter(Boolean);
+                if(!listed.length) logWarn(`Deployer: "${c.name}" has no deployers — nobody may deploy it`);
+                const unknown = listed.filter(u => !deployers.has(u));
+                if(unknown.length) logError(`Deployer: "${c.name}" lists deployers who aren't setup.json users with can_deploy: ${unknown.join(", ")} — they can't deploy it`);
                 const ips = ((c as any).allowed_ips ?? []).filter(Boolean);
                 const built = ips.length ? IpAllowList.build(ips) : null;
                 if(built?.error) logError(`Deployer: allowed_ips of "${c.name}" is not valid (${built.error}) — every deploy, switch and restore of it is refused until it is fixed`);
             }
             for(const c of configurations.values()){
-                if(!c?.review) continue;
+                if(!DeployerService.reviewed(c)) continue;
                 const problem = this._reviewSetup(c).error;
                 if(problem) logError(`Deployer: review of "${c.name}" can't work — ${problem}. Uploads of this project will be refused until it is fixed.`);
             }
         }catch(e:any){
-            logWarn("Deployer: can't check the review setup: " + (e?.message ?? e));
+            logWarn("Deployer: can't check the setup: " + (e?.message ?? e));
         }
+    }
+
+    /** Deploys of this project wait for approval: it lists reviewers. */
+    static reviewed(found: IConfig): boolean {
+        return (found.reviewers ?? []).some(r => typeof r === "string" && r.trim());
+    }
+
+    // The folders no project may touch: this deployer's own.
+    deployerDirs(): string[] {
+        return [this.options.projects_path, this.options.setup_path, process.cwd()].filter(d => d && path.resolve(d) !== "/");
+    }
+
+    /** Why the project is outside the bounds of setup.json (deploy_roots, nginx_dirs, …), or nothing. */
+    boundsProblems(found: IConfig, configurations: Map<string, IConfig>): string[] {
+        return projectBoundsProblems(found, this.setup as any, [...configurations.values()], this.deployerDirs());
+    }
+
+    private _outOfBounds(found: IConfig, configurations: Map<string, IConfig>, what: string) {
+        const problems = this.boundsProblems(found, configurations);
+        if (!problems.length) return null;
+        logError(`${what} of "${found.name}" refused — outside the deployer's bounds: ${problems.join("; ")}`);
+        return {error:{code:72,message:"The project is outside the deployer's bounds.",details:problems.join("; "),httpStatus:403}};
     }
 
     // Reads, parses and validates setup.json. Returns the parsed setup on success.
@@ -298,6 +325,11 @@ export class DeployerService extends BaseService{
             logError("Failed to parse setup.json: " + e.message);
             return null;
         }
+        const old = parsed && typeof parsed === "object" ? oldSetupFormat(parsed) : null;
+        if (old) {
+            logError(`setup.json is in the format before 1.5 (${old}) — convert it: npx bmfk migrate-configs ${this.options.setup_path}`);
+            return null;
+        }
         const errors = await Validator.validateStructure(_TSetup, parsed);
         if (errors && errors.length > 0) {
             logError("Setup validation failed: " + JSON.stringify(errors));
@@ -313,6 +345,14 @@ export class DeployerService extends BaseService{
         const hubIps = DeployerService.buildAllowList(parsed.hub_allowed_ips);
         if (hubIps.error) {
             logError("Setup validation failed: hub_allowed_ips — " + hubIps.error);
+            return null;
+        }
+        // Like the allow-lists: a bad bound must not quietly widen (or close) where projects go.
+        const bounds = boundsProblems(parsed);
+        if (!(parsed.deploy_roots ?? []).some((r: unknown) => typeof r === "string" && r.trim()))
+            bounds.unshift("deploy_roots is required — the folders projects may go to (npx bmfk setup-config → b)");
+        if (bounds.length) {
+            logError("Setup validation failed: " + bounds.join("; "));
             return null;
         }
         return parsed as TDeployerSetup;
@@ -362,7 +402,7 @@ export class DeployerService extends BaseService{
         // First gate: caller must be one of the configured deployer users.
         // Silent on failure (log only) — mailing on this would let anyone flood the
         // notification channel by hammering the endpoint.
-        const auth = await this._checkUserAuth(data.auth, data.authLogin, data.ip, data.sig);
+        const auth = await this._checkUserAuth(data.ip, data.sig);
         const user = auth.user;
         if (!user) {
             logError("Deploy rejected: user auth failed")
@@ -381,14 +421,14 @@ export class DeployerService extends BaseService{
             logError("Deploy rejected: wrong token and/or name")
             return {error:{code:12,message:"Wrong token and/or name.",httpStatus:400}}
         }
-        const deployRefused = this._refusedForProject(found, user.login, data.ip, "Deploy");
+        const deployRefused = this._refusedForProject(found, user.login, data.ip, "Deploy") ?? this._outOfBounds(found, configurations, "Deploy");
         if(deployRefused) return deployRefused;
 
         if(this.busy.get(found.name))
             return {error:{code:13,message:"Deployment already in progress.",httpStatus:400}}
 
         // Under review: hold the archive and ask the reviewers instead of deploying now.
-        if(found.review)
+        if(DeployerService.reviewed(found))
             return await this._queueForReview(found, user, data.files.file as UploadedFile, data.ip);
 
         return await this._deploy(found, user, configurations, data.name, { file: data.files.file as UploadedFile }, data.ip);
@@ -443,6 +483,9 @@ export class DeployerService extends BaseService{
 
         if(this.busy.get(found.name))
             return {error:{code:13,message:"Deployment already in progress.",httpStatus:400}}
+        // Again here: an approved review comes this way without the checks of proceed().
+        const outside = this._outOfBounds(found, configurations, "Deploy");
+        if(outside) return outside;
 
         const realName = found.name;
         const data = { name };
@@ -827,25 +870,24 @@ export class DeployerService extends BaseService{
 
     // Who reviews this project and how, resolved against setup.json — or why it can't work.
     private _reviewSetup(found:IConfig): { reviewers?: { login:string, email:string }[], mode?: "any"|"all", ttlMs?: number, error?: string } {
-        const review = found.review;
-        const logins = Array.from(new Set((review?.reviewers ?? []).map(l => String(l).trim()).filter(Boolean)));
-        if(logins.length === 0) return { error: "review.reviewers is empty" };
+        const logins = Array.from(new Set((found.reviewers ?? []).map(l => String(l).trim()).filter(Boolean)));
+        if(logins.length === 0) return { error: "reviewers is empty" };
         const url = String(this.setup?.review_url ?? "");
         if(!/^https?:\/\/[^\s#]+$/.test(url)) return { error: "review_url is not set in setup.json" };
         const insecure = transportProblem(url);
         if(insecure) return { error: "review_url: " + insecure };
         if(!this.notifier) return { error: "the notifier is not configured in setup.json — reviewers can't be emailed" };
-        const known = new Map((this.setup?.reviewers ?? []).map(r => [r.login, r]));
+        const known = new Map((this.setup?.users ?? []).map(u => [u.login, u]));
         const reviewers: { login:string, email:string }[] = [];
         for(const login of logins){
             const r = known.get(login);
-            if(!r) return { error: `reviewer "${login}" is not defined in setup.json` };
+            if(!r?.can_review) return { error: `"${login}" is not a setup.json user with can_review` };
             if(!PasswordHash.isHash(r.password)) return { error: `reviewer "${login}" has no password hash in setup.json` };
             if(!/^[^\s@]+@[^\s@]+$/.test(String(r.email ?? ""))) return { error: `reviewer "${login}" has no valid email` };
-            reviewers.push({ login, email: r.email });
+            reviewers.push({ login, email: r.email! });
         }
-        const hours = Math.min(Math.max(Number(review?.ttlHours) || 24, 1), 168);
-        return { reviewers, mode: review?.mode === "all" ? "all" : "any", ttlMs: hours * 3600_000 };
+        const hours = Math.min(Math.max(Number(found.review?.ttl_hours) || 24, 1), 168);
+        return { reviewers, mode: found.review?.mode === "all" ? "all" : "any", ttlMs: hours * 3600_000 };
     }
 
     // Holds an uploaded archive until the reviewers decide. Nothing in the destination is touched.
@@ -999,11 +1041,11 @@ export class DeployerService extends BaseService{
         }
         const configurations = await REQ_DEPLOYMENT_CONFIG.request();
         const found = configurations.get(project);
-        if(!found || !found.review){
+        if(!found || !DeployerService.reviewed(found)){
             logError(`Approved deploy of "${project}" stopped: the project or its review setting is gone`);
             return finish("failed", { message: "The project or its review setting was removed — nothing was deployed." });
         }
-        const actor = { login: `${pending.uploadedBy} (approved by ${approvers.join(", ")})`, password: "" } as IDeployerUser;
+        const actor: IDeployerUser = { login: `${pending.uploadedBy} (approved by ${approvers.join(", ")})` };
         try{
             release();
             const res:any = await this._deploy(found, actor, configurations, project, { archivePath: this.reviews.archivePath(project) }, null);
@@ -1044,7 +1086,7 @@ export class DeployerService extends BaseService{
     //   - omitted → switch to `lastDeployed` (normal forward move after a fresh deploy);
     //   - "blue"/"green" explicit → allows rollback to a specific slot.
     async switchSlot(data:{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name:string,token:string,scheme?:"blue"|"green"}){
-        const auth = await this._checkUserAuth(data.auth, data.authLogin, data.ip, data.sig);
+        const auth = await this._checkUserAuth(data.ip, data.sig);
         const user = auth.user;
         if (!user) {
             logError("Switch rejected: user auth failed")
@@ -1060,7 +1102,7 @@ export class DeployerService extends BaseService{
             logError("Switch rejected: wrong token and/or name")
             return {error:{code:41,message:"Wrong token and/or name.",httpStatus:400}}
         }
-        const switchRefused = this._refusedForProject(found, user.login, data.ip, "Switch");
+        const switchRefused = this._refusedForProject(found, user.login, data.ip, "Switch") ?? this._outOfBounds(found, configurations, "Switch");
         if(switchRefused) return switchRefused;
         if(!found.bluegreen || !found.bluegreen.blue_config || !found.bluegreen.green_config){
             return {error:{code:42,message:"Project has no blue-green configuration.",httpStatus:400}}
@@ -1174,7 +1216,7 @@ export class DeployerService extends BaseService{
     // Read-only snapshot of state for one or all projects. Used by the UI to show
     // "who's in production" and whether there's an un-switched slot waiting.
     async status(data:{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name?:string}){
-        const auth = await this._checkUserAuth(data.auth, data.authLogin, data.ip, data.sig);
+        const auth = await this._checkUserAuth(data.ip, data.sig);
         const user = auth.user;
         if (!user) {
             return {error:{code:50,message:auth.error ?? "Unauthorized.",httpStatus:auth.status ?? 401}}
@@ -1210,7 +1252,7 @@ export class DeployerService extends BaseService{
 
     // The deploy journal, newest first: who deployed, switched, restored what and when.
     async history(data:{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name?:string,before?:number,limit?:number}){
-        const auth = await this._checkUserAuth(data.auth, data.authLogin, data.ip, data.sig);
+        const auth = await this._checkUserAuth(data.ip, data.sig);
         if (!auth.user) {
             return {error:{code:50,message:auth.error ?? "Unauthorized.",httpStatus:auth.status ?? 401}}
         }
@@ -1231,7 +1273,7 @@ export class DeployerService extends BaseService{
 
     // Read-only, like status: deployer user auth is enough, no project token.
     async listBackups(data:{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name:string}){
-        const auth = await this._checkUserAuth(data.auth, data.authLogin, data.ip, data.sig);
+        const auth = await this._checkUserAuth(data.ip, data.sig);
         const user = auth.user;
         if (!user) {
             return {error:{code:50,message:auth.error ?? "Unauthorized.",httpStatus:auth.status ?? 401}}
@@ -1266,7 +1308,7 @@ export class DeployerService extends BaseService{
 
     // Destructive, like switch: deployer user auth AND the project token, under the deploy lock.
     async restoreBackup(data:{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name:string,token:string,backup:string}){
-        const auth = await this._checkUserAuth(data.auth, data.authLogin, data.ip, data.sig);
+        const auth = await this._checkUserAuth(data.ip, data.sig);
         const user = auth.user;
         if (!user) {
             logError("Restore rejected: user auth failed")
@@ -1282,7 +1324,7 @@ export class DeployerService extends BaseService{
             logError("Restore rejected: wrong token and/or name")
             return {error:{code:41,message:"Wrong token and/or name.",httpStatus:400}}
         }
-        const restoreRefused = this._refusedForProject(found, user.login, data.ip, "Restore");
+        const restoreRefused = this._refusedForProject(found, user.login, data.ip, "Restore") ?? this._outOfBounds(found, configurations, "Restore");
         if(restoreRefused) return restoreRefused;
         if(this.busy.get(found.name))
             return {error:{code:43,message:"Deployment in progress, try again shortly.",httpStatus:409}}
@@ -1494,11 +1536,11 @@ export class DeployerService extends BaseService{
         return IpAllowList.allows(IpAllowList.build(this.setup?.allowed_ips).list, ip);
     }
 
-    // The project's own limits on who and from where ("users", "allowed_ips" in its config), or why
+    // The project's own limits on who and from where ("deployers", "allowed_ips" in its config), or why
     // this request is refused. A broken list refuses everything: it must not silently open the project.
     static projectAccessProblem(found: IConfig, login: string, ip: string | undefined): string | null {
-        const users = ((found as any).users ?? []).filter((u: unknown) => typeof u === "string" && u);
-        if (users.length && !users.includes(login)) return `user "${login}" is not in the users of "${found.name}"`;
+        const deployers = (found.deployers ?? []).filter((u: unknown) => typeof u === "string" && u);
+        if (!deployers.includes(login)) return deployers.length ? `user "${login}" is not in the deployers of "${found.name}"` : `"${found.name}" has no deployers`;
         const ips = ((found as any).allowed_ips ?? []).filter((x: unknown) => typeof x === "string" && x);
         if (ips.length) {
             const built = IpAllowList.build(ips);
@@ -1518,27 +1560,15 @@ export class DeployerService extends BaseService{
     private _warnPlaintextUsers(){
         if (!DeployerService.buildAllowList(this.setup?.allowed_ips).list)
             logWarn("Deployer: allowed_ips is not set in setup.json — deploys are accepted from any address");
-        if ((this.setup?.operators ?? []).length && !DeployerService.buildAllowList(this.setup?.hub_allowed_ips).list && !DeployerService.buildAllowList(this.setup?.allowed_ips).list)
-            logWarn("Deployer: neither hub_allowed_ips nor allowed_ips is set in setup.json — the hub is served to any address");
         const users = this.setup?.users ?? [];
-        if (!users.length)
-            logWarn("Deployer: no users in setup.json — nobody can deploy yet; add one: npx bmfk setup-config → k (login and public key)");
-        const plain = users.filter(u => u?.login && !u.publicKey && u.password && !PasswordHash.isHash(u.password)).map(u => u.login);
-        const keyless = users.filter(u => u?.login && !u.publicKey && !u.password).map(u => u.login);
-        if(keyless.length)
-            logError(`Deployer: ${keyless.map(l=>'"'+l+'"').join(", ")} in setup.json have neither a password nor a publicKey — they can't sign in`);
-        const passwordUsers = users.filter(u => u?.login && !u.publicKey && u.password).map(u => u.login);
-        if(this.setup?.require_signature !== false && passwordUsers.length)
-            logWarn(`Deployer: only signed requests are accepted — password users ${passwordUsers.map(l=>'"'+l+'"').join(", ")} can't sign in until they get a publicKey (npx bmfk deploy-key), or set "require_signature": false`);
-        else if(this.setup?.require_signature === false && passwordUsers.length)
-            logWarn(`Deployer: "require_signature": false — ${passwordUsers.length} user(s) sign in with a password; give them a publicKey (npx bmfk deploy-key) and remove the setting`);
-        if(plain.length)
-            logError(`Deployer: password stored as plain text in setup.json for ${plain.map(l=>'"'+l+'"').join(", ")} — these users are refused; store a hash instead: npx bmfk hash-password --deployer`);
+        if (users.some(u => u?.hub_access) && !DeployerService.buildAllowList(this.setup?.hub_allowed_ips).list && !DeployerService.buildAllowList(this.setup?.allowed_ips).list)
+            logWarn("Deployer: neither hub_allowed_ips nor allowed_ips is set in setup.json — the hub is served to any address");
+        if (!users.some(u => u?.can_deploy && u.public_key))
+            logWarn("Deployer: no user in setup.json may deploy yet — add one: npx bmfk setup-config → 1 (login and public key)");
     }
 
-
-    private async _checkUserAuth(authHeader: string | undefined, loginHeader?: string, ip?: string, sig?: ISignedAuthVerdict): Promise<{ user?: IDeployerUser, error?: string, status?: number }> {
-        // Before credentials: a caller from elsewhere learns nothing about them, and costs no scrypt.
+    // Only signed requests: the endpoint has checked the signature against the user's public key.
+    private async _checkUserAuth(ip?: string, sig?: ISignedAuthVerdict): Promise<{ user?: IDeployerUser, error?: string, status?: number }> {
         if (!this._ipAllowed(ip)) {
             logWarn(`Deployer: request refused from ${ip ?? "unknown"} — not in allowed_ips`);
             return { error: "Forbidden.", status: 403 };
@@ -1550,54 +1580,11 @@ export class DeployerService extends BaseService{
         const refuse = (reason: string) => { logWarn(`Deployer auth failed from ${from}: ${reason}`); return {}; };
 
         if(!this.setup) return refuse("setup.json is not loaded");
-
-        // Signed request (checked by the endpoint against the user's public key).
-        if (sig?.present) {
-            if (sig.error || !sig.kid) return refuse(`signature refused — ${sig.error ?? "no key id"}`);
-            const user = (this.setup.users ?? []).find(u => u.login === sig.kid);
-            if (!user?.publicKey) return refuse(`signature by ${shown(sig.kid)}, who has no publicKey in setup.json`);
-            return { user: user as IDeployerUser };
-        }
-        if (this.setup.require_signature !== false)
-            return refuse("unsigned request — only signed requests are accepted; the client needs a privateKey in deploy.json (npx bmfk deploy-key)");
-
-        if (!authHeader) return refuse("no Authorization header");
-
-        const token = authHeader.split(" ").pop() ?? "";
-        if (!token) return refuse("empty Authorization header");
-        const users = this.setup.users ?? [];
-        if (users.length === 0) return refuse("no users in setup.json");
-
-        // Users keep scrypt(sha256(login:password)) — the wire protocol (Bearer sha256) is
-        // unchanged, only what sits in setup.json is. The client must name itself in
-        // X-Deployer-Login so at most ONE scrypt runs per request: trying every hashed user would
-        // let any unauthenticated caller burn CPU on the host at will.
-        const login = typeof loginHeader === "string" ? loginHeader.trim() : "";
-        if (login) {
-            const user = users.find(u => u.login === login);
-            if (!user) return refuse(`unknown login ${shown(login)}`);
-            if (user.publicKey) return refuse(`${shown(login)} has a publicKey — only signed requests are accepted for them; the client needs its privateKey in deploy.json`);
-            if (!user.password) return refuse(`${shown(login)} has neither a password nor a publicKey in setup.json`);
-            if (PasswordHash.isHash(user.password))
-                return (await PasswordHash.verify(token, user.password)) ? { user: user as IDeployerUser } : refuse(`wrong password for ${shown(login)} (or the client's login/password differ from setup.json)`);
-        }
-
-        // Plain-text users are refused. The explicit reason is only given to a caller holding the
-        // right credentials (constant-work walk, no scrypt), so it doesn't reveal which logins exist.
-        let plainMatch: string | null = null;
-        for (const user of users) {
-            if (user.publicKey || !user.password || PasswordHash.isHash(user.password)) continue;
-            const expected = crypto.createHash("sha256").update(user.login + ":" + user.password).digest("hex");
-            if (this.tokensMatch(token, expected)) plainMatch = user.login;
-        }
-        if (plainMatch) {
-            // Same answer as wrong credentials; the reason is for the operator, in the log.
-            logError(`Deployer: "${plainMatch}" sent the right credentials, but setup.json stores the password as plain text — refused; store a hash: npx bmfk hash-password --deployer`);
-            return {};
-        }
-        if (!login)
-            return refuse("no X-Deployer-Login header — the client runs an old CLI; update it");
-        return refuse(`wrong password for ${shown(login)}`);
+        if (!sig?.present) return refuse("unsigned request — the client needs a privateKey in deploy.json (npx bmfk deploy-key deploy.json)");
+        if (sig.error || !sig.kid) return refuse(`signature refused — ${sig.error ?? "no key id"}`);
+        const user = (this.setup.users ?? []).find(u => u.login === sig.kid);
+        if (!user?.can_deploy || !user.public_key) return refuse(`signature by ${shown(sig.kid)}, who is not a setup.json user with can_deploy and a public_key`);
+        return { user: user as IDeployerUser };
     }
 
     // Two-file nginx integration:

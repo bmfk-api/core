@@ -9,18 +9,20 @@ import DefaultErrors from "../structures/DefaultErrors";
 import { DeployerService } from "../deployment/DeployerService";
 import { IConfig, REQ_DEPLOYMENT_CONFIG } from "../deployment/ConfigService";
 import { relyingParty } from "../helper/WebAuthn";
-import { HubAuth, IOperator, operatorRole } from "./HubAuth";
+import { HubAuth, IOperator } from "./HubAuth";
 import { Fleet } from "./Fleet";
 import { DeployLog } from "../deployment/DeployLog";
 import { PasswordHash } from "../helper/PasswordHash";
 import { IpAllowList } from "../helper/IpAllowList";
 import { Validator } from "../helper/Validator";
 import { PROJECT_CONFIG_MODEL } from "../deployment/ConfigService";
-import { accessLoginProblem, deployerLoginProblem, deployUrlProblem, monitorUrlProblem, projectConfigPath, projectNameProblem, settingsProblems } from "../deployment/ConfigRules";
-import { MonitorAuth } from "../monitor/MonitorAuth";
+import { ED25519_PUBLIC_KEY, ISetupUser, accessLoginProblem, deployerLoginProblem, deployUrlProblem, monitorUrlProblem, projectConfigPath, projectNameProblem, settingsProblems, userProblems } from "../deployment/ConfigRules";
+import { projectBoundsProblems } from "../deployment/DeployBounds";
+import { Proposals } from "../deployment/Proposals";
+import { MonitorAuth, TMonitorRole } from "../monitor/MonitorAuth";
 
-// The deployer's hub: the operators (setup.json "operators") see every project of theirs — up or
-// down, alerts, load — and open its monitor in one click, without signing in there again.
+// The deployer's hub: setup.json users with hub_access see every project — up or down, alerts, load —
+// and open its monitor as admin in one click, without signing in there again.
 //   <baseEndPoint>hub/html            the page (one self-contained file)
 //   hub/login     {login, password, totp? | passkey?}
 //   hub/enroll2fa {enrollmentToken, totp}
@@ -38,13 +40,15 @@ export class Hub extends BaseEndpoint {
     ignoreInDocumentation = true;
     private indexHtmlFile: string | null = null;
     readonly auth: HubAuth;
+    readonly proposals: Proposals;
     fleet: Fleet;
 
     constructor(private deployer: DeployerService, private apiServiceOptions: APIServiceOptions, private projectsPath: string) {
         super("hub");
         this.auth = new HubAuth(path.join(projectsPath, ".review"), path.join(projectsPath, ".hub"),
-            () => ((deployer.setup as any)?.operators ?? []) as IOperator[], apiServiceOptions.projectName || "Deployer");
+            () => (this.deployer.setup?.users ?? []).filter(u => u?.hub_access) as IOperator[], apiServiceOptions.projectName || "Deployer");
         this.fleet = new Fleet(projectsPath);
+        this.proposals = new Proposals(path.join(projectsPath, ".pending"));
         const passkeyModel = { id: "", authenticatorData: "", clientDataJSON: "", signature: "" };
         // Bodies carry passwords, TOTP codes and passkey assertions: kept out of the request log.
         const e = (endpoint: string, handler: (req: IRequest) => Promise<IResponse>, validationModel?: any) =>
@@ -59,6 +63,8 @@ export class Hub extends BaseEndpoint {
             e("history", this.history, { project: "", $__project_optional: true, before: 0, $__before_optional: true, limit: 0, $__limit_optional: true }),
             // Checked field by field in the handler (a free-form model would drop the fields).
             e("project/draft", this.projectDraft),
+            e("project/propose", this.projectPropose),
+            e("user/propose", this.userPropose),
             e("project/hints", this.projectHints),
             // Bodies carry the passwords to hash: like every hub endpoint, kept out of the request log.
             e("credentials", this.credentials),
@@ -93,11 +99,11 @@ export class Hub extends BaseEndpoint {
         return rp && rp.rpId.toLowerCase() === host ? rp : null;
     }
 
-    private async mine(operator: IOperator): Promise<{ cfg: IConfig, role: NonNullable<ReturnType<typeof operatorRole>> }[]> {
+    // Every project of this deployer: hub access opens each monitor as admin.
+    private async mine(_operator: IOperator): Promise<{ cfg: IConfig, role: TMonitorRole }[]> {
         const configs = await REQ_DEPLOYMENT_CONFIG.request();
         return [...configs.values()]
-            .map(cfg => ({ cfg, role: operatorRole(operator, cfg.name) }))
-            .filter((p): p is { cfg: IConfig, role: NonNullable<ReturnType<typeof operatorRole>> } => !!p.role)
+            .map(cfg => ({ cfg, role: "admin" as TMonitorRole }))
             .sort((a, b) => a.cfg.name.localeCompare(b.cfg.name));
     }
 
@@ -152,8 +158,8 @@ export class Hub extends BaseEndpoint {
     }
 
     async me(req: IRequest): Promise<IResponse> {
-        const { session } = this.session(req);
-        return { data: { login: session.login, passkeys: this.auth.passkeys.list(session.login).length, passkeysAvailable: !!this.relyingPartyOf(req) } };
+        const { session, operator } = this.session(req);
+        return { data: { login: session.login, canAdmin: !!operator.can_admin, passkeys: this.auth.passkeys.list(session.login).length, passkeysAvailable: !!this.relyingPartyOf(req) } };
     }
 
     async projects(req: IRequest): Promise<IResponse> {
@@ -185,15 +191,15 @@ export class Hub extends BaseEndpoint {
         return { data: log.list({ project: project || undefined, projects: mine, before, limit: Number(req.data.limit) || 50 }) };
     }
 
-    // What the new-project form offers: reviewers and deployer users from setup.json, the upload URL.
+    // What the new-project form offers: who may deploy and review (setup.json users), the upload URL.
     async projectHints(req: IRequest): Promise<IResponse> {
         this.session(req);
-        const setup: any = this.deployer.setup ?? {};
+        const users = this.deployer.setup?.users ?? [];
         return { data: {
-            reviewers: (setup.reviewers ?? []).map((r: any) => String(r?.login ?? "")).filter(Boolean),
-            users: (setup.users ?? []).map((u: any) => String(u?.login ?? "")).filter(Boolean),
+            reviewers: users.filter(u => u?.can_review).map(u => u.login),
+            deployers: users.filter(u => u?.can_deploy).map(u => u.login),
             uploadUrl: this.uploadUrl(req),
-            reviewReady: !!setup.review_url,
+            reviewReady: !!this.deployer.setup?.review_url,
         } };
     }
 
@@ -203,12 +209,10 @@ export class Hub extends BaseEndpoint {
         return origin ? origin + base + "pckg/add" : "";
     }
 
-    // A new project, as text to paste: the config (written on the server by whoever has SSH there),
-    // the deploy.json for the developer's machine. The deployer writes nothing: a hub session can't
-    // change what runs on this server. Config values and the deploy key stay in the browser: only the
-    // keys come here, the page fills the values in.
-    async projectDraft(req: IRequest): Promise<IResponse> {
-        const { operator } = this.session(req);
+    // A new project: the config, as text to paste over SSH (draft) or as a proposal approved on the server
+    // (propose), and the deploy.json for the developer's machine. Nothing here changes what runs. Config
+    // values and the deploy key stay in the browser: only the keys come here.
+    private async draft(req: IRequest): Promise<{ data: any }> {
         const a = req.data.project ?? {};
         const s = (v: unknown) => String(v ?? "").trim();
         const list = (v: unknown) => (Array.isArray(v) ? v : String(v ?? "").split(/[\s,]+/)).map(x => String(x).trim()).filter(Boolean);
@@ -279,22 +283,23 @@ export class Hub extends BaseEndpoint {
         if (monitorUrl) p("monitorUrl", monitorUrlProblem(monitorUrl));
 
         // Who and from where may deploy this project, on top of setup.json.
-        const users = Array.from(new Set(list(a.users)));
-        const knownUsers = new Set((setup.users ?? []).map((u: any) => u?.login));
-        p("users", users.find(u => !knownUsers.has(u)) ? `"${users.find(u => !knownUsers.has(u))}" is not a deployer user in setup.json` : null);
-        if (users.length && !users.includes(login)) p("users", `add "${login}" too — deploy.json signs in as that user`);
+        const users: any[] = setup.users ?? [];
+        const deployers = Array.from(new Set(list(a.deployers)));
+        const canDeploy = new Set(users.filter(u => u?.can_deploy).map(u => u.login));
+        p("deployers", !deployers.length ? "at least one — nobody else may deploy it"
+            : deployers.find(u => !canDeploy.has(u)) ? `"${deployers.find(u => !canDeploy.has(u))}" is not a setup.json user with can_deploy`
+            : !deployerLoginProblem(login) && !deployers.includes(login) ? `add "${login}" too — deploy.json signs in as that user` : null);
         const allowedIps = Array.from(new Set(list(a.allowedIps)));
         p("allowedIps", allowedIps.length ? IpAllowList.build(allowedIps).error : null);
 
+        const reviewers = Array.from(new Set(list(a.reviewers)));
         let review: Record<string, unknown> | null = null;
-        if (a.review) {
-            const reviewers = Array.from(new Set(list(a.review.reviewers)));
-            const known = new Set((setup.reviewers ?? []).map((r: any) => r?.login));
-            const hours = Number(a.review.ttlHours) || 24;
-            p("review", !reviewers.length ? "add at least one reviewer"
-                : reviewers.find(r => !known.has(r)) ? `"${reviewers.find(r => !known.has(r))}" is not a reviewer in setup.json — uploads would be refused`
+        if (reviewers.length) {
+            const canReview = new Set(users.filter(u => u?.can_review).map(u => u.login));
+            const hours = Number(a.reviewHours) || 24;
+            p("review", reviewers.find(r => !canReview.has(r)) ? `"${reviewers.find(r => !canReview.has(r))}" is not a setup.json user with can_review — uploads would be refused`
                 : hours < 1 || hours > 168 ? "links live 1 to 168 hours" : null);
-            review = { reviewers, mode: a.review.mode === "all" ? "all" : "any", ttlHours: hours };
+            review = { mode: a.reviewMode === "all" ? "all" : "any", ...(hours !== 24 ? { ttl_hours: hours } : {}) };
         }
         let secrets: Record<string, string> | null = null;
         if (service && configKeys.length && a.secrets && a.secrets.mode !== "off") {
@@ -322,27 +327,88 @@ export class Hub extends BaseEndpoint {
             ...(bluegreen ? { bluegreen } : {}),
             ...(nginx ? { nginx } : {}),
             ...(monitorUrl ? { monitor_url: monitorUrl } : {}),
-            ...(users.length ? { users } : {}),
+            deployers,
             ...(allowedIps.length ? { allowed_ips: allowedIps } : {}),
-            ...(review ? { review } : {}),
+            ...(review ? { reviewers, review } : {}),
             ...(secrets ? { secrets } : {}),
         };
         const errors = await Validator.validateStructure(PROJECT_CONFIG_MODEL, structuredClone(project));
         if (errors?.length) return { data: { problems: { form: errors.join("; ") } } };
+        // Where it may go is the deployer's call (setup.json): checked as a deploy will check it.
+        const configs = await REQ_DEPLOYMENT_CONFIG.request();
+        for (const b of projectBoundsProblems(project, setup, [...configs.values()], this.deployer.deployerDirs()))
+            p(/nginx/.test(b) ? "nginx" : /secrets/.test(b) ? "secrets" : /on_switch/.test(b) ? "bluegreen" : /^destination/.test(b) ? "destination" : "form", b);
+        if (Object.keys(problems).length) return { data: { problems } };
 
         const deploy = { name, host, token, username: login, privateKey: "__PRIVATE_KEY__", ...(service ? {} : { versionBump: false }) };
-        const user = (setup.users ?? []).find((u: any) => u?.login === login);
-        logInfo(`Hub: "${operator.login}" made a draft config for a new project "${name}" (nothing written)`);
+        const user = users.find((u: any) => u?.login === login);
         return { data: {
             path: projectConfigPath(this.projectsPath, name),
             project, deploy,
-            user: user ? { known: true, hasKey: !!user.publicKey } : { known: false, hasKey: false },
+            user: user ? { known: true, hasKey: !!user.public_key } : { known: false, hasKey: false },
             notes: [
                 ...(review && !setup.review_url ? ["review_url is not set in setup.json — reviewed uploads will be refused until it is"] : []),
                 ...(review && !setup.notifier?.URL ? ["the notifier is not set in setup.json — reviewers can't get their links"] : []),
                 ...(runner === "systemd" ? ["systemd: the deployer's user needs linger once per server — npx bmfk ps startup checks it"] : []),
             ],
         } };
+    }
+
+    async projectDraft(req: IRequest): Promise<IResponse> {
+        const { operator } = this.session(req);
+        const r = await this.draft(req);
+        if (!r.data.problems) logInfo(`Hub: "${operator.login}" made a draft config for a new project "${r.data.project.name}" (nothing written)`);
+        return r;
+    }
+
+    private admin(req: IRequest) {
+        const s = this.session(req);
+        if (!s.operator.can_admin) throw { ...DefaultErrors.FORBIDDEN, details: "Proposals need can_admin in setup.json" };
+        return s;
+    }
+
+    // A new project for approval on the server (bmfk approve): kept in .pending, never read by the deployer.
+    async projectPropose(req: IRequest): Promise<IResponse> {
+        const { operator } = this.admin(req);
+        const r = await this.draft(req);
+        if (r.data.problems) return r;
+        const added = this.proposals.add({ kind: "project", by: operator.login, ip: req.ip ?? null, project: r.data.project });
+        if (added.error) return { data: { problems: { form: added.error } } };
+        logInfo(`Hub: "${operator.login}" proposed a new project "${r.data.project.name}" (${added.proposal!.id}) — waits for bmfk approve`);
+        DeployLog.current?.add({ project: r.data.project.name, action: "config", result: "waiting", user: operator.login, ip: req.ip ?? null, detail: `new project proposed (${added.proposal!.id})` });
+        return { data: { ...r.data, proposal: added.proposal!.id } };
+    }
+
+    // A new user, or new rights, key, password or email of one, for approval on the server.
+    async userPropose(req: IRequest): Promise<IResponse> {
+        const { operator } = this.admin(req);
+        const d = req.data ?? {};
+        const s = (v: unknown) => String(v ?? "").trim();
+        const login = s(d.login), password = String(d.password ?? "");
+        const problems: Record<string, string> = {};
+        const p = (field: string, problem: string | null | undefined) => { if (problem && !problems[field]) problems[field] = problem; };
+        p("login", deployerLoginProblem(login));
+        const current = (this.deployer.setup?.users ?? []).find(u => u?.login === login);
+        // Only what is given changes: approval merges it into the user as they are then.
+        const user: ISetupUser = { login };
+        for (const k of ["can_deploy", "can_review", "hub_access"] as const)
+            if (typeof d[k] === "boolean") user[k] = d[k]; else if (!current) user[k] = false;
+        for (const k of ["can_admin", "can_approve"] as const)
+            if (typeof d[k] === "boolean" && (d[k] || current?.[k])) user[k] = d[k];
+        const key = s(d.public_key), email = s(d.email);
+        if (key) { p("rights", ED25519_PUBLIC_KEY.test(key) ? null : "not an Ed25519 public key"); user.public_key = key; }
+        if (email) { p("email", /^[^\s@]+@[^\s@]+$/.test(email) ? null : "not an email address"); user.email = email; }
+        if (password) { p("password", MonitorAuth.passwordPolicyError(password)); }
+        if (Object.keys(problems).length) return { data: { problems } };
+        if (password) user.password = await PasswordHash.hash(password);
+        const merged: ISetupUser = { ...(current ?? {}), ...user };
+        const left = userProblems([merged]);
+        if (left.length) return { data: { problems: { rights: left.join("; ") } } };
+        const added = this.proposals.add({ kind: "user", by: operator.login, ip: req.ip ?? null, user });
+        if (added.error) return { data: { problems: { form: added.error } } };
+        logInfo(`Hub: "${operator.login}" proposed ${current ? "a change of" : "a new"} user "${login}" (${added.proposal!.id}) — waits for bmfk approve`);
+        DeployLog.current?.add({ project: "setup.json", action: "config", result: "waiting", user: operator.login, ip: req.ip ?? null, detail: `${current ? "change of" : "new"} user "${login}" proposed (${added.proposal!.id})` });
+        return { data: { proposal: added.proposal!.id, entry: user, existing: !!current } };
     }
 
     // Credentials for every kind of user and secret, as entries to paste: passwords become hashes here
@@ -354,27 +420,28 @@ export class Hub extends BaseEndpoint {
         const kind = s(d.kind), login = s(d.login), password = String(d.password ?? "");
         const problems: Record<string, string> = {};
         const p = (field: string, problem: string | null | undefined) => { if (problem && !problems[field]) problems[field] = problem; };
-        const needsPassword = ["reviewer", "operator", "monitor", "documentation"].includes(kind);
-        if (!["reviewer", "operator", "monitor", "documentation", "token"].includes(kind)) p("kind", "unknown kind");
+        const needsPassword = kind === "monitor" || kind === "documentation";
+        if (!["user", "monitor", "documentation", "token"].includes(kind)) p("kind", "unknown kind");
         if (needsPassword) {
-            p("login", kind === "monitor" || kind === "documentation" ? (login ? accessLoginProblem(login) : "required") : deployerLoginProblem(login));
+            p("login", login ? accessLoginProblem(login) : "required");
             p("password", MonitorAuth.passwordPolicyError(password));
         }
         let entry: Record<string, unknown> | null = null;
-        if (kind === "reviewer") {
-            const email = s(d.email);
-            p("email", /^[^\s@]+@[^\s@]+$/.test(email) ? null : "the review links go to this address");
-            entry = { login, password: "", email };
-        } else if (kind === "operator") {
-            const projects: Record<string, string> = {};
-            for (const [name, role] of (Array.isArray(d.projects) ? d.projects : []) as [string, string][]) {
-                const n = s(name), r = s(role);
-                if (n !== "*" && projectNameProblem(n)) p("projects", `"${n}" is not a project name (or * for every project)`);
-                if (!MonitorAuth.isRole(r)) p("projects", `"${n}": role admin, it or analytic`);
-                projects[n] = r;
-            }
-            if (!Object.keys(projects).length) p("projects", "at least one project (or *) with a role");
-            entry = { login, password: "", projects };
+        let hashPassword = needsPassword;
+        if (kind === "user") {
+            // A person in setup.json: the public key comes from the browser, the password is hashed here.
+            const flags = { can_deploy: !!d.can_deploy, can_review: !!d.can_review, hub_access: !!d.hub_access };
+            const extra = { ...(d.can_admin === true ? { can_admin: true } : {}), ...(d.can_approve === true ? { can_approve: true } : {}) };
+            const publicKey = s(d.public_key), email = s(d.email);
+            hashPassword = flags.can_review || flags.hub_access || !!extra.can_approve;
+            p("login", deployerLoginProblem(login));
+            p("rights", !flags.can_deploy && !flags.can_review && !flags.hub_access && !extra.can_approve ? "choose what they may do" : null);
+            p("rights", extra.can_admin && !flags.hub_access ? "can_admin needs hub access" : null);
+            if (flags.can_deploy) p("rights", ED25519_PUBLIC_KEY.test(publicKey) ? null : "no public key — this browser makes it");
+            if (hashPassword) p("password", MonitorAuth.passwordPolicyError(password));
+            if (flags.can_review) p("email", /^[^\s@]+@[^\s@]+$/.test(email) ? null : "the review links go to this address");
+            entry = { login, ...(flags.can_deploy ? { public_key: publicKey } : {}), ...(hashPassword ? { password: "" } : {}),
+                ...(flags.can_review ? { email } : {}), ...flags, ...extra };
         } else if (kind === "monitor") {
             const role = s(d.role);
             p("role", MonitorAuth.isRole(role) ? null : "admin, it or analytic");
@@ -385,12 +452,12 @@ export class Hub extends BaseEndpoint {
         }
         if (Object.keys(problems).length) return { data: { problems } };
 
-        logInfo(`Hub: "${operator.login}" made ${kind === "token" ? "a project token" : `credentials for a ${kind} "${login}"`} (nothing stored)`);
+        logInfo(`Hub: "${operator.login}" made ${kind === "token" ? "a project token" : `credentials for a ${kind === "user" ? "deployer user" : kind + " user"} "${login}"`} (nothing stored)`);
         if (kind === "token") {
             const token = crypto.randomBytes(32).toString("hex");
             return { data: { token, hash: await PasswordHash.hash(token) } };
         }
-        entry!.password = await PasswordHash.hash(password);
+        if (hashPassword) entry!.password = await PasswordHash.hash(password);
         return { data: { entry } };
     }
 

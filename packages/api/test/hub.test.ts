@@ -8,7 +8,8 @@ import { PasswordHash } from "../src/apiServer/helper/PasswordHash";
 import { MonitorAuth } from "../src/apiServer/monitor/MonitorAuth";
 import { Hub } from "../src/apiServer/hub/Hub";
 import { Fleet } from "../src/apiServer/hub/Fleet";
-import { operatorProblems, operatorRole } from "../src/apiServer/hub/HubAuth";
+import { InterceptorSignedAuth } from "../src/apiServer/interceptors/InterceptorSignedAuth";
+import { userProblems } from "../src/apiServer/deployment/ConfigRules";
 import { DeployerTotp } from "../src/apiServer/review/DeployerTotp";
 import { DeployLog } from "../src/apiServer/deployment/DeployLog";
 import { REQ_DEPLOYMENT_CONFIG, PROJECT_CONFIG_MODEL } from "../src/apiServer/deployment/ConfigService";
@@ -17,25 +18,6 @@ import { ControlError } from "../src/apiServer/control/Control";
 import { Authenticator, totpCode } from "./softAuthenticator";
 
 exitWhenDone();
-
-test("operators: problems are named, roles come from the project or \"*\"", async () => {
-    const hash = await PasswordHash.hash("a long operator password");
-    assert.deepEqual(operatorProblems([{ login: "igor", password: hash, projects: { "*": "analytic" } }]), []);
-    const problems = operatorProblems([
-        { login: "igor", password: "plain", projects: {} },
-        { login: "igor", password: hash, projects: { shop: "root" } },
-        { login: "a b", password: hash, projects: {} },
-    ]);
-    assert.equal(problems.length, 4, problems.join("\n"));
-    assert.match(problems.join("\n"), /plain text/);
-    assert.match(problems.join("\n"), /twice/);
-    assert.match(problems.join("\n"), /"root"/);
-    const op = { login: "igor", password: hash, projects: { "*": "analytic", shop: "admin", ledger: "nobody" } };
-    assert.equal(operatorRole(op, "shop"), "admin");
-    assert.equal(operatorRole(op, "blog"), "analytic");
-    assert.equal(operatorRole(op, "ledger"), null);
-    assert.equal(operatorRole({ ...op, projects: { shop: "it" } }, "blog"), null);
-});
 
 // ---- through the hub ----
 
@@ -62,15 +44,19 @@ const fakeCall = (async (socket: string, op: string, args?: any) => {
     throw new Error("unexpected " + op);
 }) as any;
 
-const deployer: any = { setup: { operators: [], users: [{ login: "ci", publicKey: "MCowBQYDK2VwAyEA" }] }, isHubIpAllowed: (ip?: string) => deployer.allow };
+const ciKey = InterceptorSignedAuth.generateKeyPair().publicKey;
+const deployer: any = { setup: { deploy_roots: ["/var/node", "/var/www"], nginx_dirs: ["/etc/nginx/node-projects"], switch_commands: ["/usr/sbin/nginx -s reload"],
+    users: [{ login: "ci", public_key: ciKey, can_deploy: true, can_review: false, hub_access: false }] },
+    isHubIpAllowed: (ip?: string) => deployer.allow, deployerDirs: () => [] };
 deployer.allow = true;
 
 const ready = (async () => {
     const hash = await PasswordHash.hash(password);
-    deployer.setup.operators = [
-        { login: "igor", password: hash, projects: { "*": "analytic", shop: "admin" } },
-        { login: "ann", password: hash, projects: { ledger: "it" } },
-    ];
+    deployer.setup.users.push(
+        { login: "igor", password: hash, email: "igor@example.com", can_deploy: false, can_review: true, hub_access: true, can_admin: true },
+        { login: "ann", password: hash, can_deploy: false, can_review: false, hub_access: true },
+        { login: "lead", password: hash, email: "lead@example.com", can_deploy: false, can_review: true, hub_access: false },
+    );
     REQ_DEPLOYMENT_CONFIG.listener = async () => new Map<string, any>([
         ["shop", { name: "shop", description: "The shop", pm2: false, runner: "systemd", nginx: { domain: "shop.example.com" } }],
         ["ledger", { name: "ledger", description: "", pm2: false, runner: "systemd", monitor_url: "https://ledger.example.com/api/sm/html" }],
@@ -86,7 +72,7 @@ const call = async (ep: string, body: unknown = {}, token?: string) => {
     return { status: r.status, body: await r.json() as any };
 };
 
-test("hub: an enrolled reviewer signs in with the same code, sees their projects and opens a monitor", async () => {
+test("hub: an enrolled reviewer signs in with the same code, sees every project and opens a monitor as admin", async () => {
     await ready;
     assert.equal((await call("login", { login: "igor", password: "wrong password!!", totp: totpCode(igorSecret) })).status, 401);
     const s = await call("login", { login: "igor", password, totp: totpCode(igorSecret) });
@@ -101,7 +87,7 @@ test("hub: an enrolled reviewer signs in with the same code, sees their projects
     assert.equal(byName.shop.health, "warning");
     assert.equal(byName.shop.processes[0].version, "1.2.3");
     assert.equal(byName.shop.processes[0].heapPct, 50);
-    assert.equal(byName.ledger.role, "analytic");
+    assert.equal(byName.ledger.role, "admin");
     assert.equal(byName.ledger.health, "down");
     assert.equal(byName.blog.health, "unknown");
     assert.equal(byName.blog.monitor, false);
@@ -136,8 +122,9 @@ test("hub: an enrolled reviewer signs in with the same code, sees their projects
     assert.equal((await call("projects", {}, token)).status, 401);
 });
 
-test("hub: first sign-in enrolls 2FA; only the operator's own projects; removed from setup.json means signed out", async () => {
+test("hub: first sign-in enrolls 2FA; every project; hub_access taken away means signed out", async () => {
     await ready;
+    assert.equal((await call("login", { login: "lead", password })).status, 401);   // can_review only: no hub
     const first = await call("login", { login: "ann", password });
     assert.equal(first.status, 200);
     assert.equal(first.body.data.enrollmentRequired, true);
@@ -149,25 +136,23 @@ test("hub: first sign-in enrolls 2FA; only the operator's own projects; removed 
     const token = enrolled.body.data.token;
 
     const list = await call("projects", {}, token);
-    assert.deepEqual(list.body.data.projects.map((p: any) => p.name), ["ledger"]);
-    assert.equal((await call("open", { project: "shop" }, token)).status, 404);
+    assert.deepEqual(list.body.data.projects.map((p: any) => p.name), ["blog", "ledger", "shop"]);
 
-    // The journal: only the operator's projects.
     DeployLog.current = new DeployLog(path.join(dir, ".audit"));
     DeployLog.current.add({ project: "shop", action: "deploy", result: "ok", user: "ci" });
     DeployLog.current.add({ project: "ledger", action: "switch", result: "ok", user: "igor", slot: "green" });
     const hist = await call("history", {}, token);
-    assert.deepEqual(hist.body.data.events.map((e: any) => e.project), ["ledger"]);
-    assert.equal((await call("history", { project: "shop" }, token)).status, 404);
+    assert.deepEqual(hist.body.data.events.map((e: any) => e.project), ["ledger", "shop"]);
+    assert.equal((await call("history", { project: "nope" }, token)).status, 404);
 
     deployer.allow = false;
     assert.equal((await call("projects", {}, token)).status, 403);
     deployer.allow = true;
 
-    const before = deployer.setup.operators;
-    deployer.setup.operators = before.filter((o: any) => o.login !== "ann");
+    const ann = deployer.setup.users.find((u: any) => u.login === "ann");
+    ann.hub_access = false;
     assert.equal((await call("projects", {}, token)).status, 401);
-    deployer.setup.operators = before;
+    ann.hub_access = true;
 });
 
 test("hub: Face ID / Touch ID instead of the code — with the password, for its own operator only", async () => {
@@ -186,10 +171,10 @@ test("hub: Face ID / Touch ID instead of the code — with the password, for its
 
     // A new project: text to paste, nothing written on the deployer.
     const token = ok.body.data.token;
-    const bad = await call("project/draft", { project: { name: "Shop!", destination: "/var" }, login: "a b" }, token);
+    const bad = await call("project/draft", { project: { name: "Shop!", destination: "/var", deployers: ["ci"] }, login: "a b" }, token);
     assert.deepEqual(Object.keys(bad.body.data.problems).sort(), ["destination", "login", "name"]);
-    assert.match((await call("project/draft", { project: { name: "shop" }, login: "ci" }, token)).body.data.problems.name, /already exists/);
-    const more = await call("project/draft", { project: { name: "blog3", review: { reviewers: ["nobody"] }, phones: ["call me"], emails: ["ops@example.com"],
+    assert.match((await call("project/draft", { project: { name: "shop", deployers: ["ci"] }, login: "ci" }, token)).body.data.problems.name, /already exists/);
+    const more = await call("project/draft", { project: { name: "blog3", reviewers: ["nobody"], deployers: ["ci"], phones: ["call me"], emails: ["ops@example.com"],
         bluegreen: { blueKeys: ["PORT"], greenKeys: ["PORT"], onSwitch: "nginx -s reload" }, systemd: { memory_max: "lots" } }, login: "ci" }, token);
     assert.deepEqual(Object.keys(more.body.data.problems).sort(), ["bluegreen", "phones", "review", "systemd"]);
     const before = fs.readdirSync(dir).sort();
@@ -199,7 +184,7 @@ test("hub: Face ID / Touch ID instead of the code — with the password, for its
         bluegreen: { blueKeys: ["PORT"], greenKeys: ["PORT"], onSwitch: "/usr/sbin/nginx -s reload" },
         nginx: { configDir: "/etc/nginx/node-projects", domain: "blog.example.com" },
         emails: ["ops@example.com", "lead@example.com"], phones: ["+37120000000"], liveness: "http://127.0.0.1:8055/api/liveness", chmod: "750",
-        users: ["ci"], allowedIps: ["10.8.0.0/24", "203.0.113.7"],
+        deployers: ["ci"], allowedIps: ["10.8.0.0/24", "203.0.113.7"], reviewers: ["lead", "igor"], reviewMode: "all", reviewHours: "48",
     }, login: "ci" }, token);
     assert.equal(draft.status, 200, JSON.stringify(draft.body));
     const p = draft.body.data.project;
@@ -213,10 +198,12 @@ test("hub: Face ID / Touch ID instead of the code — with the password, for its
     assert.deepEqual(p.phone, ["+37120000000"]);
     assert.equal(p.chmod, 750);
     assert.deepEqual(p.secrets, {});
-    assert.deepEqual(p.users, ["ci"]);
+    assert.deepEqual(p.deployers, ["ci"]);
+    assert.deepEqual([p.reviewers, p.review], [["lead", "igor"], { mode: "all", ttl_hours: 48 }]);
     assert.deepEqual(p.allowed_ips, ["10.8.0.0/24", "203.0.113.7"]);
-    const refused = await call("project/draft", { project: { name: "blog4", users: ["igor"], allowedIps: ["10.8.0.0/99"] }, login: "ci" }, token);
-    assert.deepEqual(Object.keys(refused.body.data.problems).sort(), ["allowedIps", "users"]);
+    const refused = await call("project/draft", { project: { name: "blog4", deployers: ["igor"], allowedIps: ["10.8.0.0/99"] }, login: "ci" }, token);
+    assert.deepEqual(Object.keys(refused.body.data.problems).sort(), ["allowedIps", "deployers"]);
+    assert.match((await call("project/draft", { project: { name: "blog5" }, login: "ci" }, token)).body.data.problems.deployers, /at least one/);
     assert.equal(await Validator.validateStructure(PROJECT_CONFIG_MODEL, structuredClone(p)), undefined);
     assert.equal(await PasswordHash.verify(draft.body.data.deploy.token, p.token), true);
     assert.equal(draft.body.data.deploy.host, `${ORIGIN}/api/pckg/add`);
@@ -224,18 +211,62 @@ test("hub: Face ID / Touch ID instead of the code — with the password, for its
     assert.deepEqual(fs.readdirSync(dir).sort(), before);
     const hints = await call("project/hints", {}, token);
     assert.equal(hints.body.data.uploadUrl, `${ORIGIN}/api/pckg/add`);
+    assert.deepEqual([hints.body.data.deployers, hints.body.data.reviewers], [["ci"], ["igor", "lead"]]);
 
     // Users and secrets: entries with hashes, nothing stored.
     const pw = "a long generated password";
     const mon = await call("credentials", { kind: "monitor", login: "ops", password: pw, role: "it" }, token);
     assert.equal(mon.body.data.entry.role, "it");
     assert.equal(await PasswordHash.verify(pw, mon.body.data.entry.password), true);
-    const rev = await call("credentials", { kind: "reviewer", login: "lead", password: "short", email: "nope" }, token);
+    const rev = await call("credentials", { kind: "user", login: "lead2", password: "short", email: "nope", can_review: true }, token);
     assert.deepEqual(Object.keys(rev.body.data.problems).sort(), ["email", "password"]);
-    const opr = await call("credentials", { kind: "operator", login: "ann", password: pw, projects: [["*", "analytic"], ["shop", "admin"]] }, token);
-    assert.deepEqual(opr.body.data.entry.projects, { "*": "analytic", shop: "admin" });
-    assert.deepEqual(operatorProblems([opr.body.data.entry]), []);
+    assert.match((await call("credentials", { kind: "user", login: "x" }, token)).body.data.problems.rights, /may do/);
+    const key = InterceptorSignedAuth.generateKeyPair().publicKey;
+    const person = await call("credentials", { kind: "user", login: "dana", password: pw, email: "dana@example.com", can_deploy: true, can_review: true, hub_access: true, public_key: key }, token);
+    const entry = person.body.data.entry;
+    assert.deepEqual({ ...entry, password: "" }, { login: "dana", public_key: key, password: "", email: "dana@example.com", can_deploy: true, can_review: true, hub_access: true });
+    assert.equal(await PasswordHash.verify(pw, entry.password), true);
+    assert.deepEqual(userProblems([entry]), []);
+    // Deploying only: a key, no password.
+    const ci2 = await call("credentials", { kind: "user", login: "ci2", can_deploy: true, public_key: key }, token);
+    assert.deepEqual(ci2.body.data.entry, { login: "ci2", public_key: key, can_deploy: true, can_review: false, hub_access: false });
     const tok = await call("credentials", { kind: "token" }, token);
     assert.equal(await PasswordHash.verify(tok.body.data.token, tok.body.data.hash), true);
     assert.deepEqual(fs.readdirSync(dir).sort(), before);
+});
+
+test("hub: proposals — only with can_admin, kept in .pending until bmfk approve; bounds and rights checked", async () => {
+    await ready;
+    const ch = await call("passkey/challenge");
+    const token = (await call("login", { login: "igor", password, passkey: igorKey.get(ch.body.data.challenge, ORIGIN, "localhost") })).body.data.token;
+    assert.equal((await call("me", {}, token)).body.data.canAdmin, true);
+
+    const outside = await call("project/draft", { project: { name: "tool", destination: "/opt/tool", deployers: ["ci"] }, login: "ci" }, token);
+    assert.match(outside.body.data.problems.destination, /not inside deploy_roots/);
+
+    const prop = await call("project/propose", { project: { name: "shop2", deployers: ["ci"], configKeys: ["DB_PASS"] }, login: "ci" }, token);
+    assert.equal(prop.status, 200, JSON.stringify(prop.body));
+    const id = prop.body.data.proposal;
+    const stored = JSON.parse(fs.readFileSync(path.join(dir, ".pending", `${id}.json`), "utf-8"));
+    assert.deepEqual([stored.kind, stored.by, stored.project.name, stored.project.config], ["project", "igor", "shop2", { DB_PASS: "" }]);
+    assert.equal(fs.existsSync(path.join(dir, "shop2.json")), false);
+    assert.match((await call("project/propose", { project: { name: "shop2", deployers: ["ci"] }, login: "ci" }, token)).body.data.problems.form, /already waiting/);
+
+    // A change of a user: only what is given; can_admin / can_approve too, checked like the rest.
+    const key = InterceptorSignedAuth.generateKeyPair().publicKey;
+    const bad = await call("user/propose", { login: "ci", public_key: key, can_admin: true, can_approve: true }, token);
+    assert.match(bad.body.data.problems.rights, /can_admin but no hub_access/);
+    const change = await call("user/propose", { login: "ci", public_key: key, can_admin: false }, token);
+    assert.equal(change.status, 200, JSON.stringify(change.body));
+    assert.deepEqual(change.body.data.entry, { login: "ci", public_key: key });
+    assert.equal(change.body.data.existing, true);
+    const fresh = await call("user/propose", { login: "eve", hub_access: true }, token);
+    assert.match(fresh.body.data.problems.rights, /needs a password for the hub/);
+
+    // Without can_admin: no proposals.
+    const igor = deployer.setup.users.find((u: any) => u.login === "igor");
+    igor.can_admin = false;
+    assert.equal((await call("project/propose", { project: { name: "shop3", deployers: ["ci"] }, login: "ci" }, token)).status, 403);
+    assert.equal((await call("user/propose", { login: "x", can_deploy: true, public_key: key }, token)).status, 403);
+    igor.can_admin = true;
 });

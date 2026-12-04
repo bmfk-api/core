@@ -4,15 +4,17 @@ production.
 
 ## Setup
 
-Reviewers are defined in the deployer’s `setup.json`, with password hashes from `npx {{cli}} hash-password`.
-They set up 2FA at the first sign-in. A reviewer who is also an operator of the [deployer's hub](/docs/hub)
-(the same login) uses the same 2FA code there.
+Reviewers are users in the deployer's `setup.json` with `can_review`, a password hash from
+`npx {{cli}} hash-password` and an email. They set up 2FA at the first sign-in; with `hub_access` too, the
+[deployer's hub](/docs/hub) takes the same password and code.
 
 ```jsonc
 {
-  "reviewers": [
-    { "login": "lead", "password": "scrypt$16384$8$1$…", "email": "lead@example.com" },
-    { "login": "cto",  "password": "scrypt$16384$8$1$…", "email": "cto@example.com" }
+  "users": [
+    { "login": "lead", "password": "scrypt$16384$8$1$…", "email": "lead@example.com",
+      "can_deploy": false, "can_review": true, "hub_access": true },
+    { "login": "cto",  "password": "scrypt$16384$8$1$…", "email": "cto@example.com",
+      "can_deploy": false, "can_review": true, "hub_access": false }
   ],
   "review_url": "https://deployer.example.com/api/review/html",
   "notifier": { "URL": "…", "KEY": "…" },      // sends the emails
@@ -20,17 +22,18 @@ They set up 2FA at the first sign-in. A reviewer who is also an operator of the 
 }
 ```
 
-A project opts in from its config:
+A project opts in by listing its reviewers:
 
 ```jsonc
-"review": { "reviewers": ["lead", "cto"], "mode": "all", "ttlHours": 24 }
+"reviewers": ["lead", "cto"],
+"review": { "mode": "all", "ttl_hours": 24 }     // optional
 ```
 
-- **`mode`.** `"any"`: one accept is enough. `"all"`: every reviewer must accept. Either way a single decline rejects.
-- **`ttlHours`.** How long links stay valid: 1 to 168 hours, 24 by default.
+- **`mode`.** `"any"` (default): one accept is enough. `"all"`: every reviewer must accept. Either way a single decline rejects.
+- **`ttl_hours`.** How long links stay valid: 1 to 168 hours, 24 by default.
 
-If a project’s review can’t work — an unknown reviewer, no `review_url`, no notifier — the deployer says so at
-startup and refuses that project’s uploads until it is fixed.
+If a project’s review can’t work — a reviewer who isn't a user with `can_review`, no `review_url`, no notifier —
+the deployer says so at startup and refuses that project’s uploads until it is fixed.
 
 ## How it works
 
@@ -70,4 +73,4 @@ All review data lives in `<projects_path>/.review/`, with permissions `600`:
 | `<project>.history.jsonl` | every upload, decision and result, with IP addresses and the archive SHA-256 |
 | `<project>.pending.*` | the archive waiting for review and its state |
 | `<project>.last.tgz` | the last successful deploy’s archive, the “before” of the next diff |
-| `reviewers-2fa.json` | reviewers’ 2FA enrollments, shared with [hub operators](/docs/hub) of the same login; delete an entry to reset it |
+| `reviewers-2fa.json` | the 2FA enrollments of the deployer's users, shared by the review page and the [hub](/docs/hub); delete an entry to reset it |

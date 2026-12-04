@@ -13,9 +13,8 @@ export interface IDeployerConfig {
     token: string,
     host: string,
     username: string,
-    // Either a password (the old way) or an Ed25519 private key (base64 PKCS#8, from
-    // `bmfk deploy-key`) to sign every request. Both are secrets: keep this file out of git.
-    password?: string,
+    // The Ed25519 private key (base64 PKCS#8, from `bmfk deploy-key`) that signs every request.
+    // A secret: keep this file out of git.
     privateKey?: string,
     // Deploy: extra files/dirs to ship beyond ./bin (or ./dist).
     //   "certs"                                   → archived at its own path: certs/
@@ -54,8 +53,10 @@ export function validateConfig(cfg: any): string | null {
         const s = transportProblem(cfg.switch_host);
         if (s) return "switch_host: " + s;
     }
-    if (!cfg.password && !cfg.privateKey)
-        return "missing credentials: privateKey (signed requests) or password";
+    if (!cfg.privateKey)
+        return cfg.password
+            ? "passwords no longer deploy — make a signing key: npx bmfk deploy-key deploy.json"
+            : "missing privateKey — make one: npx bmfk deploy-key deploy.json";
     if (cfg.privateKey) {
         try { InterceptorSignedAuth.publicKeyOf(cfg.privateKey); }
         catch { return "privateKey is not a valid Ed25519 key (base64 PKCS#8)"; }

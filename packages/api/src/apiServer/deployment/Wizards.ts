@@ -8,6 +8,7 @@ import { SetupConfigWizard } from "./SetupConfigWizard";
 import { MigrateConfigsWizard } from "./MigrateConfigsWizard";
 import { DeployKeyWizard } from "./DeployKeyWizard";
 import { DeployerInit } from "./DeployerInit";
+import { Approve } from "./Approve";
 
 interface IWizard {
     command: string;     // the direct way to run it, shown for later
@@ -19,28 +20,32 @@ interface IWizard {
 
 const WIZARDS: IWizard[] = [
     { command: "bmfk deployer-init [folder]", title: "New deployer on this server",
-      what: "Checks Node, systemd or pm2, the data folder and the user (warns about sudo), asks for port, folders, the first deploy users' public keys, allowed addresses, hub operators and the hub's addresses, the public https address and Telegram, then writes the service, its systemd unit (started at boot) or pm2 file and setup.json, and prints the nginx block (deploys, review page, hub) and the next steps.",
-      where: "on the server, in an empty folder with @bmfk/api installed",
+      what: "Checks Node, systemd or pm2, the data folder and the user (warns about sudo), asks for port, folders, where projects may go (deploy roots, nginx folders, switch commands), the first users and what each may do, allowed addresses and the hub's addresses, the public https address and Telegram, then writes the service, its systemd unit (started at boot) or pm2 file and setup.json, and prints the nginx block (deploys, review page, hub) and the next steps. With sudo on a fresh server it first makes the deployer's user (no sudo, linger), the deploy roots, its SSH keys, an nginx folder with a reload-only sudoers rule, installs bmfk for that user and continues as it; certbot at the end.",
+      where: "on the server: with sudo on a fresh one, or as the deployer's user in a folder with @bmfk/api installed",
       run: () => DeployerInit([]) },
     { command: "bmfk project-config", title: "New project config for the deployer",
       what: "Asks for everything a project needs (folder, token, deploy steps, config values, blue-green, nginx, secrets file, review) and writes the deployer's project config plus a matching deploy.json.",
       where: "anywhere; copy the config to the deployer's projects folder",
       run: () => ProjectConfigWizard() },
-    { command: "bmfk setup-config [file|folder]", title: "Deployer users, reviewers and allowed IPs",
-      what: "Edits the deployer's setup.json from a menu: add, rename or remove deployer users, change passwords or set their public signing keys, require signed requests, manage reviewers, allowed addresses and the review page URL.",
+    { command: "bmfk setup-config [file|folder]", title: "Deployer users, rights and bounds",
+      what: "Edits the deployer's setup.json from a menu: users and what each may do (deploy with a public key, review and open the hub with a password, propose and approve changes), where projects may go, allowed addresses, the hub's addresses and the review page URL.",
       where: "on the deployer server",
       run: () => SetupConfigWizard() },
+    { command: "bmfk approve [folder]", title: "Approve proposals from the hub",
+      what: "Shows the projects and users proposed in the hub, checks them against setup.json, and applies or declines each one; you confirm with your login (can_approve) and 2FA code. Nobody approves their own proposal.",
+      where: "on the deployer server, in the deployer's folder",
+      run: () => Approve() },
     { command: "bmfk deploy-key [deploy.json]", title: "Signing key for deploys",
-      what: "Generates an Ed25519 key pair: writes the private key into deploy.json (instead of the password) and prints the public key for the deployer's setup.json. Signed requests can't be replayed or altered.",
+      what: "Generates an Ed25519 key pair: writes the private key into deploy.json and prints the public key for the user's public_key in the deployer's setup.json. Signed requests can't be replayed or altered.",
       where: "in the project folder you deploy from",
       run: () => DeployKeyWizard() },
     { command: "bmfk access-config [file]", title: "Monitor and documentation access",
       what: "Creates or edits an app's access.json: monitor users with roles and passwords, documentation users, the monitor's allowed addresses. Finds the file named in the project's code.",
       where: "on the app server, or in the project folder",
       run: () => AccessConfigWizard() },
-    { command: "bmfk migrate-configs [folder] [--yes]", title: "Upgrade old configs to hashed secrets",
-      what: "Hashes the plain passwords and tokens in old setup.json, project configs and access.json files, computing each hash from the value already there; clients keep their deploy.json.",
-      where: "on the servers, right after upgrading to 6.x",
+    { command: "bmfk migrate-configs [folder] [--yes]", title: "Convert older deployer configs",
+      what: "Converts setup.json and project configs to the 1.5 format (one user per person with can_deploy, can_review, hub_access; deployers and reviewers in each project) and hashes plain passwords and tokens left in them or in access.json files.",
+      where: "on the deployer server, after upgrading",
       run: () => MigrateConfigsWizard() },
     { command: "bmfk project-token", title: "New project token",
       what: "Generates a random project token: the token itself for deploy.json and its hash for the project config.",
@@ -50,14 +55,10 @@ const WIZARDS: IWizard[] = [
       what: "Asks for a token you already use and prints its hash for the project config.",
       where: "anywhere",
       run: () => ProjectToken("hash") },
-    { command: "bmfk hash-password", title: "Hash a monitor password",
-      what: "Prints a monitor user entry with a hashed password, to paste into access.json or the access option.",
+    { command: "bmfk hash-password", title: "Hash a password",
+      what: "Prints an entry with a hashed password: a monitor user for access.json, or the password of a setup.json user (review page and hub).",
       where: "anywhere",
-      run: () => HashPassword("monitor") },
-    { command: "bmfk hash-password --deployer", title: "Hash a deployer password",
-      what: "Prints a deployer user entry with a hashed password, to paste into setup.json.",
-      where: "anywhere",
-      run: () => HashPassword("deployer") },
+      run: () => HashPassword() },
 ];
 
 /** `bmfk wizards` — every interactive tool of the package in one list, each runnable from here. */

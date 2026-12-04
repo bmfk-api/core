@@ -32,6 +32,8 @@ import { AccessStore, IAccess } from './monitor/AccessStore'
 import { BlockedIps } from './security/BlockedIps'
 import { MonitorAuth } from './monitor/MonitorAuth'
 import { clientIp, fromTrustedProxy, DEFAULT_TRUSTED_PROXIES } from './helper/ClientIp'
+import { IpAllowList } from './helper/IpAllowList'
+import type { BlockList } from 'net'
 import { Trace, TRACE_HEADER } from './helper/Trace'
 import { ControlServer } from './control/ControlServer'
 import { Alerts, IAlertOptions } from './alerts/Alerts'
@@ -60,8 +62,15 @@ export interface IDocumentationUser extends IMonitorUser {
 	endpoints?:string[]
 }
 
-export interface IDeployerUser extends IMonitorUser {
-
+// A person in the deployer's setup.json (see SETUP_MODEL in DeployerService).
+export interface IDeployerUser {
+	login:string,
+	public_key?:string,
+	password?:string,
+	email?:string,
+	can_deploy?:boolean,
+	can_review?:boolean,
+	hub_access?:boolean
 }
 
 export interface APIServiceNetworkLogItem{	
@@ -366,6 +375,22 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 	 * How a browser Origin is treated: "same" — the API's own page (Origin host equals Host),
 	 * "listed" — in corsHostWhiteList, "any" — allowed only by "*", "denied" otherwise.
 	 */
+	/** The allowedIps of an endpoint and of each of its methods, built once; an invalid entry stops the start. */
+	static endpointAllowLists(ep: string, j: { allowedIps?: string[], handler?: unknown }): { endpointIps: BlockList | null, methodIps: Map<string, BlockList | null> } {
+		const build = (entries: unknown, where: string) => {
+			if (entries === undefined) return null;
+			if (!Array.isArray(entries)) throw new Error(`${where}: allowedIps must be a list of IPs and subnets`);
+			const r = IpAllowList.build(entries);
+			if (r.error) throw new Error(`${where}: allowedIps — ${r.error}`);
+			return r.list;
+		};
+		const methodIps = new Map<string, BlockList | null>();
+		if (j.handler && typeof j.handler === "object")
+			for (const [method, h] of Object.entries(j.handler as Record<string, any>))
+				if (h && typeof h === "object") methodIps.set(method.toUpperCase(), build(h.allowedIps, `${ep} ${method}`));
+		return { endpointIps: build(j.allowedIps, ep), methodIps };
+	}
+
 	static originVerdict(origin: string, host: string | undefined, listed: Set<string>, any: boolean): "same" | "listed" | "any" | "denied" {
 		let o: URL;
 		try { o = new URL(origin); } catch { return "denied"; }
@@ -680,6 +705,7 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 			for(let j of i.endpoints){
 				let ep = BaseEndpoint.getEntryPoint()+j.endpoint;
 				ep = ep.replaceAll("//","/")
+				const { endpointIps, methodIps } = APIService.endpointAllowLists(ep, j);
 				
 
 				// incoming request
@@ -726,6 +752,12 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 							data.ignoreHttpLogging = ignoreHttpLogging || data.ignoreHttpLogging || false;
 							return this.sendResponse(req.get("Referer")??"",res,data,tme,ep,httpRequest);
 						};
+
+						if(!IpAllowList.allows(endpointIps, httpRequest.ip) || !IpAllowList.allows(methodIps.get(httpRequest.method.toUpperCase()) ?? null, httpRequest.ip)){
+							logWarn(`${ep}: request refused from ${httpRequest.ip ?? "an unknown address"} — not in allowedIps`);
+							respond({ error: { ...DefaultErrors.FORBIDDEN } } as any);
+							return;
+						}
 
 						if(this.options.preproducer && ep!=="--sys-monitor"){
 							try{

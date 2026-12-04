@@ -10,7 +10,8 @@ import { IpAllowList } from "../helper/IpAllowList";
 import { PasswordHash } from "../helper/PasswordHash";
 import { MonitorAuth } from "../monitor/MonitorAuth";
 import { projectNameProblem } from "./ConfigService";
-import { operatorProjects } from "./ConfigRules";
+import { ISetupUser } from "./ConfigRules";
+import { IBounds, boundsProblems } from "./DeployBounds";
 import { askHidden } from "./HashPassword";
 import { palette } from "./cliCommon";
 import { ask, askValid, yes, list } from "./cliPrompt";
@@ -18,6 +19,7 @@ import { allocateId, listUnits, renderUnit, unitName, userUnitDir } from "./Syst
 import { realSystemctl, sessionHint } from "./SystemdRunner";
 import { controlSocketPath } from "../control/Control";
 import { Ps } from "./Ps";
+import { IPrepared, ServerPrep } from "./ServerPrep";
 
 // `bmfk deployer-init` — turns an empty folder on the server into a running deployer:
 //   bin/Main.js        the service (public API of @bmfk/api only)
@@ -36,10 +38,10 @@ export interface IDeployerInitAnswers {
     maxArchiveMb: number;
     projectsPath: string;
     setupPath: string;
-    users: { login: string, publicKey: string }[];
+    users: ISetupUser[];          // password: a hash
     allowedIps: string[];
     hubAllowedIps?: string[];
-    operators?: { login: string, password: string, projects: Record<string, string> }[];   // password: a hash
+    bounds?: IBounds;             // deploy_roots, nginx_dirs, secrets_roots, switch_commands
     publicUrl?: string;           // "https://deploy.example.com": the review links and the printed addresses
     telegram?: { bot: string, chat: string };
 }
@@ -125,10 +127,14 @@ module.exports = {
     delete pkg.scripts.test;   // npm init's placeholder
 
     // watchdog: readiness, crash and health alerts of the projects.
-    const setup: any = { ...(a.users.length ? { users: a.users } : {}), watchdog: true };
+    const users = a.users.map(u => ({ login: u.login, ...(u.public_key ? { public_key: u.public_key } : {}), ...(u.password ? { password: u.password } : {}),
+        ...(u.email ? { email: u.email } : {}), can_deploy: !!u.can_deploy, can_review: !!u.can_review, hub_access: !!u.hub_access,
+        ...(u.can_admin ? { can_admin: true } : {}), ...(u.can_approve ? { can_approve: true } : {}) }));
+    const setup: any = { ...(users.length ? { users } : {}), watchdog: true };
+    for (const k of ["deploy_roots", "nginx_dirs", "secrets_roots", "switch_commands"] as const)
+        if (a.bounds?.[k]?.length) setup[k] = a.bounds[k];
     if (a.allowedIps.length) setup.allowed_ips = a.allowedIps;
     if (a.hubAllowedIps?.length) setup.hub_allowed_ips = a.hubAllowedIps;
-    if (a.operators?.length) setup.operators = a.operators;
     if (a.publicUrl) setup.review_url = `${a.publicUrl}${a.baseEndPoint}review/html`;
     if (a.telegram) setup.telegram = a.telegram;
 
@@ -174,7 +180,7 @@ export function findDeployer(dir: string): IDeployerFolders | null {
 
 export function nginxSnippet(a: IDeployerInitAnswers): string {
     const proxy = `    proxy_pass http://127.0.0.1:${a.port};
-    proxy_set_header Host $host;          # passkeys in the hub check it
+    proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;`;
     return `location ${a.baseEndPoint}pckg/ {             # deploys
 ${proxy}
@@ -184,9 +190,22 @@ ${proxy}
 location ${a.baseEndPoint}review/ {           # the reviewers' page
 ${proxy}
 }
-location ${a.baseEndPoint}hub/ {              # the operators' hub
+location ${a.baseEndPoint}hub/ {              # the operators' hub (passkeys check the Host)
 ${proxy}
 }`;
+}
+
+/** The deployer's own nginx site, written into the nginx folder; certbot --nginx adds TLS to it. */
+export function deployerSite(a: IDeployerInitAnswers, domain: string): string {
+    return `# The deployer's site — written by bmfk deployer-init. TLS: sudo certbot --nginx -d ${domain}
+server {
+    server_name ${domain};
+    listen 80;
+
+${nginxSnippet(a).split("\n").map(l => "    " + l).join("\n")}
+    location / { return 404; }
+}
+`;
 }
 
 const portFree = (port: number) => new Promise<boolean>(resolve => {
@@ -208,22 +227,20 @@ export async function DeployerInit(args: string[]): Promise<void> {
     console.log(bold(`\nbmfk deployer-init — ${dir}\n`));
 
     // ---- the machine ----
-    if (process.getuid?.() === 0) {
-        console.error(red("✗ running as root. The deployer runs as the user that owns the deployed projects — log in as that user (e.g. bmfk)."));
-        process.exit(1);
-    }
+    if (process.getuid?.() === 0) return ServerPrep(args);
+    let prep: IPrepared | null = null;
+    try { prep = JSON.parse(process.env.BMFK_INIT_PREP ?? "null"); } catch { }
     const user = os.userInfo().username;
     let groups = "";
     try { groups = execFileSync("id", ["-Gn"], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }); } catch { }
     const admin = adminGroups(groups);
     if (admin.length) {
-        console.log(yellow(`  ! ${user} is in ${admin.join(", ")}: a broken app would get full sudo. Safer, a user of its own without sudo:`));
-        console.log(dim(`      sudo adduser --disabled-password --gecos "" bmfk && sudo loginctl enable-linger bmfk`));
-        console.log(dim(`      (a sudoers rule just for the nginx reload is fine: bmfk ALL=(root) NOPASSWD: /usr/bin/systemctl reload nginx)`));
+        console.log(yellow(`  ! ${user} is in ${admin.join(", ")}: a broken app would get full sudo. Safer, a user of its own without sudo —`));
+        console.log(dim(`      sudo npx bmfk deployer-init  makes one (and its folders, SSH key, nginx reload rule), then continues as it`));
         if (!(await yes(`  continue as ${user}?`, false))) return;
     }
     if (!fs.existsSync(path.join(dir, "node_modules", "@bmfk", "api"))) {
-        console.error(red(`✗ @bmfk/api is not installed in ${dir}. First: npm init -y && npm i @bmfk/api`));
+        console.error(red(`✗ @bmfk/api is not installed in ${dir}. First: npm init -y && npm i @bmfk/api (or, on a fresh server: sudo npx bmfk deployer-init)`));
         process.exit(1);
     }
     const nodeMajor = Number(process.versions.node.split(".")[0]);
@@ -256,7 +273,12 @@ export async function DeployerInit(args: string[]): Promise<void> {
         runner = (await askValid("  run it with systemd (starts at boot, bmfk ps) or pm2", "systemd", v => v === "systemd" || v === "pm2" ? null : "systemd or pm2")) as "systemd" | "pm2";
     else if (!pm2) {
         console.error(red("✗ neither systemd (user manager) nor pm2 is available to run the deployer."));
+        console.error(dim(`  For systemd: ${sessionHint(user)}; then run npx bmfk deployer-init again.`));
         process.exit(1);
+    } else if (process.platform === "linux") {
+        console.log(yellow(`  ! systemd's user manager isn't reachable for ${user}, so the deployer would run under pm2.`));
+        console.log(dim(`    For systemd (recommended): ${sessionHint(user)}; then run npx bmfk deployer-init again.`));
+        if (!(await yes("  continue with pm2?", false))) return;
     }
     const name = await askValid("  name (process, data folder)", "bmfk-deployer", v => projectNameProblem(v));
     let port = 0;
@@ -271,51 +293,72 @@ export async function DeployerInit(args: string[]): Promise<void> {
     const projectsPath = path.resolve(await ask("  project configs folder", path.join(dataDir, "projects")));
     const setupPath = path.resolve(await ask("  setup.json folder", path.join(dataDir, "setup")));
 
+    // ---- where projects may go ----
+    console.log(bold("\nWhere projects may go") + dim("  (setup.json; a project outside these is refused; change later: npx bmfk setup-config → b)"));
+    const roots = (q: string, def: string, key: keyof IBounds, sep = /,/) =>
+        askValid(q, def, v => {
+            const items = v.split(sep).map(s => s.trim()).filter(Boolean);
+            if (key === "deploy_roots" && !items.length) return "required — the deployer doesn't start without them";
+            return boundsProblems({ [key]: items } as IBounds)[0] ?? null;
+        })
+            .then(v => v.split(sep).map(s => s.trim()).filter(Boolean));
+    const bounds: IBounds = {
+        deploy_roots: await roots("  deploy roots — project folders go inside these (comma-separated)", prep?.deploy_roots.join(", ") || "/var/node, /var/www", "deploy_roots"),
+        nginx_dirs: await roots("  nginx folders the deployer may write project configs to (empty = none)", prep?.nginx_dirs.join(", ") ?? "", "nginx_dirs"),
+        secrets_roots: await roots("  folders for secrets files outside the data folder (empty = none)", "", "secrets_roots"),
+        switch_commands: await roots("  commands allowed after a blue-green switch, ';'-separated (empty = none)", prep?.switch_commands.join("; ") ?? "", "switch_commands", /;/),
+    };
+    for (const r of [...bounds.deploy_roots!, ...bounds.nginx_dirs!, ...bounds.secrets_roots!]) {
+        let writable = true;
+        try { fs.accessSync(r, fs.constants.W_OK); } catch { writable = false; }
+        if (!writable) console.log(yellow(`  ! ${r} doesn't exist or isn't writable by ${user}: sudo mkdir -p ${r} && sudo chown ${user} ${r}`));
+    }
+
     // ---- who may deploy ----
-    console.log(bold("\nWho may deploy") + dim("  (signed requests only; can wait — add users any time later)"));
-    console.log(dim("  Each user signs its deploys with an Ed25519 key of its own; the deployer keeps only the public half."));
-    console.log(dim("  The key is made where the deploys come from (CI, a laptop), never here:"));
+    console.log(bold("\nUsers") + dim("  (one per person; what each may do: deploy, review deploys, open the hub — add more any time: npx bmfk setup-config)"));
+    console.log(dim("  Deploying needs the person's public key. The key is made where the deploys come from (CI, a laptop), never here:"));
     console.log(dim("    in the project folder there:  npx bmfk deploy-key deploy.json"));
     console.log(dim("      (no @bmfk/api there: npx -y -p @bmfk/api bmfk deploy-key deploy.json)"));
     console.log(dim("      the private key goes into deploy.json (keep it out of git); the public one (MCowBQYDK2VwAyEA…) is printed"));
-    console.log(dim("    or in the hub: the key button → Deployer user makes the pair in the browser"));
-    const users: { login: string, publicKey: string }[] = [];
-    while (await yes(users.length ? "  add another user?" : "  add a deploy user now (you need its public key)?", false)) {
-        const login = await askValid("  login", users.length ? "" : "ci", v => !v ? "required" : v.includes(":") ? "no ':' in logins" : users.some(u => u.login === v) ? "already added" : null);
-        const publicKey = await askValid("  public key", "", v => publicKeyProblem(v));
-        users.push({ login, publicKey });
+    console.log(dim("  The review page and the hub need a password; 2FA is set up at the first sign-in."));
+    const users: ISetupUser[] = [];
+    while (await yes(users.length ? "  add another user?" : "  add a user now (e.g. yourself, for the hub)?", !users.length)) {
+        const login = await askValid("  login", "", v => !/^[A-Za-z0-9._@-]{1,64}$/.test(v) ? "letters, digits, '.', '_', '-', '@' only" : users.some(u => u.login === v) ? "already added" : null);
+        const u: ISetupUser = { login };
+        u.can_deploy = await yes("  may deploy (you need their public key now)?", false);
+        if (u.can_deploy) u.public_key = await askValid("  public key", "", v => publicKeyProblem(v));
+        u.can_review = await yes("  may review deploys?", false);
+        if (u.can_review) u.email = await askValid("  email (gets the review links)", "", v => /^[^\s@]+@[^\s@]+$/.test(v) ? null : "an email address");
+        u.hub_access = await yes("  may open the hub (every project, its monitor as admin)?", true);
+        if (u.hub_access) u.can_admin = await yes("  may propose new projects and users in the hub (can_admin)?", !users.length) || undefined;
+        u.can_approve = await yes("  may approve those proposals on this server (can_approve: npx bmfk approve, with 2FA)?", !users.length) || undefined;
+        if (!u.can_deploy && !u.can_review && !u.hub_access && !u.can_approve) { console.log(yellow("  nothing to do for them — not added")); continue; }
+        if (u.can_review || u.hub_access || u.can_approve) {
+            for (;;) {
+                const pw = await askHidden(`  password for ${login} (hidden, 12+ characters): `);
+                const policy = MonitorAuth.passwordPolicyError(pw);
+                if (policy) { console.log(red(`  ✗ ${policy}`)); continue; }
+                if (pw !== await askHidden("  repeat: ")) { console.log(red("  ✗ passwords do not match")); continue; }
+                u.password = await PasswordHash.hash(pw);
+                break;
+            }
+        }
+        users.push(u);
+        console.log(green(`  ✓ ${login}`));
     }
-    if (!users.length)
-        console.log(yellow("  ! nobody can deploy yet") + dim(` — later: npx bmfk setup-config ${setupPath} (k: login + public key), or the hub's key button`));
+    if (!users.some(u => u.can_deploy))
+        console.log(yellow("  ! nobody can deploy yet") + dim(` — later: npx bmfk setup-config ${setupPath} (k: login + public key)`));
     const allowedIps = list(await askValid("  addresses allowed to deploy (IPs / subnets, comma-separated; empty = any)", "",
         v => !v.trim() ? null : IpAllowList.build(list(v)).error ?? null));
 
-    // ---- the hub ----
-    console.log(bold("\nThe hub") + dim(`  (${baseEndPoint}hub/html: every project, its state and its monitor; password + 2FA)`));
-    const operators: { login: string, password: string, projects: Record<string, string> }[] = [];
-    while (await yes(operators.length ? "  add another operator?" : "  add an operator (a person who opens the hub)?", !operators.length)) {
-        const login = await askValid("  login", "", v => !/^[A-Za-z0-9._@-]{1,64}$/.test(v) ? "letters, digits, '.', '_', '-', '@' only" : operators.some(o => o.login === v) ? "already added" : null);
-        const projects = operatorProjects(await askValid("  projects and monitor roles (project:role, * for every project; admin, it, analytic)", "*:admin",
-            v => operatorProjects(v).error ?? null)).projects!;
-        let pw = "";
-        for (;;) {
-            pw = await askHidden(`  password for ${login} (hidden, 12+ characters): `);
-            const policy = MonitorAuth.passwordPolicyError(pw);
-            if (policy) { console.log(red(`  ✗ ${policy}`)); continue; }
-            if (pw !== await askHidden("  repeat: ")) { console.log(red("  ✗ passwords do not match")); continue; }
-            break;
-        }
-        operators.push({ login, password: await PasswordHash.hash(pw), projects });
-        console.log(green(`  ✓ ${login}`) + dim(" — 2FA is set up at the first sign-in in the hub"));
-    }
     let hubAllowedIps: string[] = [];
-    if (operators.length) {
-        hubAllowedIps = list(await askValid("  addresses allowed to open the hub (office, VPN; empty = as allowed to deploy)", "",
+    if (users.some(u => u.hub_access)) {
+        hubAllowedIps = list(await askValid(`  addresses allowed to open the hub (${baseEndPoint}hub/html: office, VPN; empty = as allowed to deploy)`, "",
             v => !v.trim() ? null : IpAllowList.build(list(v)).error ?? null));
         if (!hubAllowedIps.length && !allowedIps.length)
             console.log(yellow("  ! the hub answers any address — limit it later: npx bmfk setup-config → h"));
     }
-    const publicUrl = (await askValid("\nPublic address of this deployer (https://<domain>; review links, empty = later)", "", v => publicUrlProblem(v))).replace(/\/$/, "");
+    const publicUrl = (await askValid("\nPublic address of this deployer (https://<domain>; review links, empty = later)", prep?.publicUrl ?? "", v => publicUrlProblem(v))).replace(/\/$/, "");
 
     // ---- telegram ----
     let telegram: { bot: string, chat: string } | undefined;
@@ -325,7 +368,7 @@ export async function DeployerInit(args: string[]): Promise<void> {
         if (bot) telegram = { bot, chat };
     }
 
-    const answers: IDeployerInitAnswers = { name, runner, port, baseEndPoint, maxArchiveMb, projectsPath, setupPath, users, allowedIps, hubAllowedIps, operators, publicUrl, telegram };
+    const answers: IDeployerInitAnswers = { name, runner, port, baseEndPoint, maxArchiveMb, projectsPath, setupPath, users, allowedIps, hubAllowedIps, bounds, publicUrl, telegram };
     const pkgFile = path.join(dir, "package.json");
     const files = deployerInitFiles(answers, fs.existsSync(pkgFile) ? fs.readFileSync(pkgFile, "utf-8") : null);
 
@@ -374,6 +417,26 @@ export async function DeployerInit(args: string[]): Promise<void> {
         await Ps(["startup"]);
     }
 
+    // ---- the deployer's own nginx site, when it may write nginx configs ----
+    let siteWritten = false;
+    const nginxDir = bounds.nginx_dirs![0];
+    let nginxWritable = !!nginxDir;
+    try { if (nginxDir) fs.accessSync(nginxDir, fs.constants.W_OK); } catch { nginxWritable = false; }
+    if (nginxWritable && publicUrl) {
+        const domain = new URL(publicUrl).hostname;
+        const site = path.join(nginxDir, `${name}.server.conf`);
+        if (await yes(`\nWrite the deployer's nginx site (${domain}) to ${site}?`, !fs.existsSync(site))) {
+            fs.writeFileSync(site, deployerSite(answers, domain), { mode: 0o644 });
+            siteWritten = true;
+            console.log(green(`  ✓ ${site}`));
+            const reload = bounds.switch_commands![0]?.trim().split(/\s+/);
+            if (reload) {
+                try { execFileSync(reload[0], reload.slice(1), { stdio: "inherit", timeout: 30_000 }); console.log(green("  ✓ nginx reloaded")); }
+                catch { console.log(yellow(`  ! reload failed: ${reload.join(" ")} — check: sudo nginx -t`)); }
+            } else console.log(yellow("  ! reload nginx to pick it up: sudo nginx -t && sudo systemctl reload nginx"));
+        }
+    }
+
     // ---- next ----
     console.log(bold("\nNext"));
     if (runner === "systemd")
@@ -381,17 +444,21 @@ export async function DeployerInit(args: string[]): Promise<void> {
     else {
         console.log(`  1. Start it:          ${bold("pm2 start ecosystem.config.cjs && pm2 save")}`);
         console.log(`                        ${dim("once per server, to start pm2 at boot: pm2 startup (run the command it prints)")}`);
+        if (process.platform === "linux")
+            console.log(`                        ${dim(`under systemd instead: ${sessionHint(user)}; then npx bmfk deployer-init again`)}`);
     }
     console.log(`  2. Check it:          curl -s http://127.0.0.1:${port}${baseEndPoint}liveness`);
-    console.log(`  3. nginx (TLS site):\n${nginxSnippet(answers).split("\n").map(l => "       " + l).join("\n")}`);
+    if (siteWritten) console.log(`  3. nginx:             ${dim(`the site is in ${nginxDir}; TLS: sudo certbot --nginx -d ${new URL(publicUrl).hostname}`)}`);
+    else console.log(`  3. nginx (TLS site):\n${nginxSnippet(answers).split("\n").map(l => "       " + l).join("\n")}`);
     const site = publicUrl || "https://<this server's domain>";
     const steps: string[] = [];
-    if (!users.length)
+    const deployer = users.find(u => u.can_deploy);
+    if (!deployer)
         steps.push(`Who deploys:        on the deploying machine npx bmfk deploy-key deploy.json, then here npx bmfk setup-config ${setupPath}\n` +
-            `                        ${dim("(k: login + public key) — or the hub's key button")}`);
+            `                        ${dim("(k: login + public key)")}`);
     steps.push(`Each project:      npx bmfk project-config  → put the config into ${projectsPath}\n` +
-        `     and in its deploy.json: "host": "${site}${baseEndPoint}pckg/add", "username": "${users[0]?.login ?? "<the deploy user>"}"`);
-    if (operators.length) steps.push(`The hub:          ${bold(`${site}${baseEndPoint}hub/html`)}  ${dim("(new projects and credentials from there too)")}`);
+        `     and in its deploy.json: "host": "${site}${baseEndPoint}pckg/add", "username": "${deployer?.login ?? "<the deploy user>"}"`);
+    if (users.some(u => u.hub_access)) steps.push(`The hub:          ${bold(`${site}${baseEndPoint}hub/html`)}  ${dim("(new projects and credentials from there too)")}`);
     steps.push(`Who deployed what: npx bmfk history  ${dim("(the deploy journal, also in the hub and the monitor)")}`);
     steps.forEach((s, i) => console.log(`  ${i + 4}. ${s}`));
     console.log("");

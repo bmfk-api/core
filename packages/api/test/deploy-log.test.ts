@@ -66,16 +66,39 @@ test("the hub's addresses: hub_allowed_ips when set, else allowed_ips", () => {
     assert.equal(svc.isHubIpAllowed("198.51.100.1"), true);
 });
 
-test("project access: its own users and addresses, on top of setup.json; a broken list refuses everything", () => {
+test("deployer users: only signed requests, by a user with can_deploy and a public_key; an old setup.json stops the deployer", async () => {
+    const svc = Object.create(DeployerService.prototype) as any;
+    svc.setup = { users: [
+        { login: "ci", public_key: "MCow-ci", can_deploy: true },
+        { login: "lead", public_key: "MCow-lead", password: "scrypt$x", can_deploy: false, can_review: true },
+    ] };
+    const sig = (kid: string) => ({ present: true, kid });
+    assert.equal((await svc._checkUserAuth("10.0.0.1", sig("ci"))).user?.login, "ci");
+    assert.equal((await svc._checkUserAuth("10.0.0.1", sig("lead"))).user, undefined);
+    assert.equal((await svc._checkUserAuth("10.0.0.1", sig("nobody"))).user, undefined);
+    assert.equal((await svc._checkUserAuth("10.0.0.1", undefined)).user, undefined);
+    assert.equal((await svc._checkUserAuth("10.0.0.1", { present: true, kid: "ci", error: "bad signature" })).user, undefined);
+
+    const dir = tmp("setup-old-");
+    svc.options = { setup_path: dir };
+    fs.writeFileSync(path.join(dir, "setup.json"), JSON.stringify({ users: [{ login: "ci", publicKey: "k" }], reviewers: [] }));
+    assert.equal(await svc._loadSetup(), null);
+    fs.writeFileSync(path.join(dir, "setup.json"), JSON.stringify({ deploy_roots: ["/var/node"], users: [{ login: "ci", public_key: "k", can_deploy: true }] }));
+    assert.equal((await svc._loadSetup())?.users[0].login, "ci");
+});
+
+test("project access: its own deployers and addresses, on top of setup.json; no list means nobody; a broken list refuses everything", () => {
     const p = (extra: any) => ({ name: "shop", ...extra }) as any;
     const check = DeployerService.projectAccessProblem;
-    assert.equal(check(p({}), "ci", "198.51.100.1"), null);
-    assert.equal(check(p({ users: ["ci"], allowed_ips: ["10.8.0.0/24"] }), "ci", "10.8.0.9"), null);
-    assert.match(String(check(p({ users: ["ci"] }), "igor", "10.8.0.9")), /not in the users/);
-    assert.match(String(check(p({ allowed_ips: ["10.8.0.0/24"] }), "ci", "198.51.100.1")), /not in the allowed_ips/);
-    assert.match(String(check(p({ allowed_ips: ["10.8.0.0/24"] }), "ci", undefined)), /not in the allowed_ips/);
-    assert.match(String(check(p({ allowed_ips: ["not an ip"] }), "ci", "10.8.0.9")), /not valid/);
-    assert.equal(check(p({ users: [""], allowed_ips: [""] }), "ci", "198.51.100.1"), null);
+    assert.match(String(check(p({}), "ci", "198.51.100.1")), /has no deployers/);
+    assert.match(String(check(p({ deployers: [""] }), "ci", "198.51.100.1")), /has no deployers/);
+    assert.equal(check(p({ deployers: ["ci"] }), "ci", "198.51.100.1"), null);
+    assert.equal(check(p({ deployers: ["ci"], allowed_ips: ["10.8.0.0/24"] }), "ci", "10.8.0.9"), null);
+    assert.match(String(check(p({ deployers: ["ci"] }), "igor", "10.8.0.9")), /not in the deployers/);
+    assert.match(String(check(p({ deployers: ["ci"], allowed_ips: ["10.8.0.0/24"] }), "ci", "198.51.100.1")), /not in the allowed_ips/);
+    assert.match(String(check(p({ deployers: ["ci"], allowed_ips: ["10.8.0.0/24"] }), "ci", undefined)), /not in the allowed_ips/);
+    assert.match(String(check(p({ deployers: ["ci"], allowed_ips: ["not an ip"] }), "ci", "10.8.0.9")), /not valid/);
+    assert.equal(check(p({ deployers: ["ci"], allowed_ips: [""] }), "ci", "198.51.100.1"), null);
 });
 
 test("deploy journal: a deploy is recorded with who, from where, the archive hash and the outcome", async () => {

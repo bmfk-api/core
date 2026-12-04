@@ -1,6 +1,5 @@
 import fs from "fs";
 import path from "path";
-import crypto from "crypto";
 import { stdin as input } from "process";
 import { PasswordHash } from "../helper/PasswordHash";
 import { IpAllowList } from "../helper/IpAllowList";
@@ -11,13 +10,14 @@ import { askHidden } from "./HashPassword";
 import { palette } from "./cliCommon";
 import { ask, askValid, yes, list } from "./cliPrompt";
 import { findDeployer } from "./DeployerInit";
-import { operatorProjects } from "./ConfigRules";
+import { ED25519_PUBLIC_KEY, ISetupUser, oldSetupFormat, userProblems } from "./ConfigRules";
+import { boundsProblems } from "./DeployBounds";
 
 /**
- * `bmfk setup-config [file|folder]` — edits the deployer's setup.json from a menu: deployer users
- * (stored as scrypt(sha256(login:password)), what the deployer checks), reviewers, hub operators, allowed_ips and
- * review_url. The deployer re-reads the file on change. Nothing is written until "save", and the
- * result is checked against the deployer's own schema.
+ * `bmfk setup-config [file|folder]` — edits the deployer's setup.json from a menu: one user per person
+ * and what they may do (deploy with a public key; review and open the hub with a password and 2FA),
+ * allowed_ips, hub_allowed_ips and review_url. The deployer re-reads the file on change. Nothing is
+ * written until "save", and the result is checked against the deployer's own schema.
  */
 export async function SetupConfigWizard(target?: string): Promise<void> {
     const { red, green, yellow, dim, bold } = palette();
@@ -40,43 +40,38 @@ export async function SetupConfigWizard(target?: string): Promise<void> {
     } else {
         console.log(dim(`  New file: ${file}`));
     }
-    doc.users = Array.isArray(doc.users) ? doc.users : [];
-    // Old field name: the deployer reads "login" only.
-    for (const u of doc.users) if (u && u.login === undefined && typeof u.username === "string") {
-        u.login = u.username; delete u.username;
-        console.log(yellow(`  ⚠ "${u.login}": old field "username" renamed to "login" — saved with the next save`));
+    const old = oldSetupFormat(doc);
+    if (old) {
+        console.error(red(`✗ ${file} is in the format before 1.5 (${old}).`));
+        console.error(`  Convert it together with the project configs: ${bold(`npx bmfk migrate-configs ${path.dirname(file)}`)}`);
+        process.exit(1);
     }
+    doc.users = Array.isArray(doc.users) ? doc.users : [];
     let changed = false;
-    const clientsToUpdate = new Set<string>();
 
+    const yesNo = (v: unknown) => v ? green("yes") : dim("—");
     const show = () => {
-        console.log("\n" + bold("Deployer users") + dim("  (in deploy.json: username + password)"));
-        if (!doc.users.length) console.log(red("  none — nobody can deploy"));
-        for (const u of doc.users) {
-            const state = u.publicKey ? green("signing key")
-                : !u.password ? red("no password or key — can't sign in")
-                : doc.require_signature !== false ? yellow("password — refused, only signed requests are accepted")
-                : PasswordHash.isHash(u.password) ? dim("hashed password")
-                : red("PLAIN-TEXT password — refused, set a new one or run migrate-configs");
-            console.log(`  ${String(u.login).padEnd(20)} ${state}`);
+        console.log("\n" + bold("Users") + dim("  (deploy: public_key, deploy.json signs with the private one; review and hub: password + 2FA)"));
+        if (!doc.users.length) console.log(red("  none — nobody can deploy, review or open the hub"));
+        else console.log(dim(`  ${"login".padEnd(20)} ${"deploy".padEnd(8)} ${"review".padEnd(8)} ${"hub".padEnd(6)} password  email`));
+        for (const u of doc.users as ISetupUser[]) {
+            const pw = !u.password ? dim("—       ") : PasswordHash.isHash(u.password) ? dim("hashed  ") : red("PLAIN   ");
+            const extra = [u.can_admin && "admin", u.can_approve && "approve"].filter(Boolean).join(", ");
+            console.log(`  ${String(u.login).padEnd(20)} ${(u.can_deploy ? (u.public_key ? green("yes") : red("no key")) : dim("—")).padEnd(17)} ${yesNo(u.can_review).padEnd(17)} ${yesNo(u.hub_access).padEnd(15)} ${pw}  ${u.email ?? ""}${extra ? "  " + yellow(extra) : ""}`);
         }
-        console.log(bold("Signed requests only") + "  " + (doc.require_signature !== false ? green("yes") : yellow("no — password users still accepted")));
-        console.log(bold("Reviewers"));
-        if (!doc.reviewers?.length) console.log(dim("  none"));
-        for (const r of doc.reviewers ?? [])
-            console.log(`  ${String(r.login).padEnd(20)} ${String(r.email ?? "").padEnd(28)} ${PasswordHash.isHash(r.password) ? dim("hashed password") : red("PLAIN-TEXT password")}`);
+        for (const p of userProblems(doc.users)) console.log(yellow(`  ⚠ ${p}`));
+        const shown = (v: unknown, none: string) => Array.isArray(v) && v.length ? v.join(", ") : none;
+        console.log(bold("Deploy roots") + "       " + shown(doc.deploy_roots, red("not set — required, the deployer doesn't start without them")));
+        console.log(bold("nginx folders") + "      " + shown(doc.nginx_dirs, dim("none")));
+        console.log(bold("Secrets roots") + "      " + shown(doc.secrets_roots, dim("none — the data folder only")));
+        console.log(bold("Switch commands") + "    " + shown(doc.switch_commands, dim("none")));
+        for (const p of boundsProblems(doc)) console.log(red(`  ✗ ${p}`));
         console.log(bold("Allowed addresses") + "  " + (doc.allowed_ips?.length ? doc.allowed_ips.join(", ") : dim("any address")));
         console.log(bold("Hub addresses") + "      " + (doc.hub_allowed_ips?.length ? doc.hub_allowed_ips.join(", ") : dim("as allowed addresses")));
         console.log(bold("Review page URL") + "    " + (doc.review_url || dim("not set")));
-        console.log(bold("Hub operators") + dim("  (<baseEndPoint>hub/html: every project and its monitor)"));
-        if (!doc.operators?.length) console.log(dim("  none"));
-        for (const o of doc.operators ?? [])
-            console.log(`  ${String(o.login).padEnd(20)} ${Object.entries(o.projects ?? {}).map(([p, r]) => `${p}: ${r}`).join(", ").padEnd(28)} ${PasswordHash.isHash(o.password) ? dim("hashed password") : red("PLAIN-TEXT password")}`);
     };
 
-    const user = (login: string) => doc.users.find((u: any) => u.login === login);
-    const reviewer = (login: string) => (doc.reviewers ?? []).find((r: any) => r.login === login);
-    const operator = (login: string) => (doc.operators ?? []).find((o: any) => o.login === login);
+    const user = (login: string): ISetupUser | undefined => doc.users.find((u: any) => u.login === login);
 
     async function password(question: string): Promise<string> {
         for (;;) {
@@ -88,88 +83,80 @@ export async function SetupConfigWizard(target?: string): Promise<void> {
             return p1;
         }
     }
-    // What the deployer compares: the client sends sha256(login:password) — keep that wire format.
-    const deployerHash = (login: string, pw: string) => PasswordHash.hash(crypto.createHash("sha256").update(login + ":" + pw).digest("hex"));
-    const validLogin = (v: string) => /^[A-Za-z0-9._@-]+$/.test(v) ? null : "letters, digits, '.', '_', '-', '@' only";
+    const validLogin = (v: string) => /^[A-Za-z0-9._@-]{1,64}$/.test(v) ? null : "letters, digits, '.', '_', '-', '@' only";
+    const validEmail = (v: string) => /^[^\s@]+@[^\s@]+$/.test(v) ? null : "an email address";
+    const publicKey = () => {
+        console.log(dim("  The key is made on the machine that deploys: npx bmfk deploy-key deploy.json — it prints the public key."));
+        return askValid("  public key (base64, MCowBQYDK2VwAyEA…)", "", v => ED25519_PUBLIC_KEY.test(v) ? null : "not an Ed25519 public key — paste what deploy-key printed");
+    };
+    // Asks for what the user's rights need and they don't have yet: a key, an email, a password.
+    const complete = async (u: ISetupUser) => {
+        if (u.can_deploy && !u.public_key) u.public_key = await publicKey();
+        if (u.can_review && !u.email) u.email = await askValid("  email (gets the review links)", "", validEmail);
+        if ((u.can_review || u.hub_access || u.can_approve) && !u.password)
+            u.password = await PasswordHash.hash(await password(`password of ${u.login} for the ${u.can_review ? "review page" : "hub"}`));
+        if (u.can_review || u.hub_access || u.can_approve) console.log(dim("  2FA is set up at the first sign-in (review page or hub); the same code works for both and for bmfk approve."));
+    };
+    const rights = async (u: ISetupUser) => {
+        u.can_deploy = await yes("  may deploy (projects that list them in \"deployers\")?", !!u.can_deploy);
+        u.can_review = await yes("  may review deploys (projects that list them in \"reviewers\")?", !!u.can_review);
+        u.hub_access = await yes("  may open the hub (every project, its monitor as admin)?", !!u.hub_access);
+        if (u.hub_access) u.can_admin = await yes("  may propose projects and users in the hub (can_admin)?", !!u.can_admin) || undefined;
+        u.can_approve = await yes("  may approve proposals on this server (can_approve: bmfk approve with 2FA)?", !!u.can_approve) || undefined;
+        if (!u.hub_access) delete u.can_admin;
+    };
 
     const actions: Record<string, { title: string, run: () => Promise<void> }> = {
-        "1": { title: "add a deployer user", run: async () => {
+        "1": { title: "add a user", run: async () => {
             const login = await askValid("  login", "", v => !v ? "required" : user(v) ? "already exists" : validLogin(v));
-            doc.users.push({ login, password: await deployerHash(login, await password(`password for ${login}`)) });
-            clientsToUpdate.add(login);
-            console.log(green(`  ✓ ${login} added`));
+            const u: ISetupUser = { login };
+            await rights(u);
+            if (!u.can_deploy && !u.can_review && !u.hub_access && !u.can_approve) { console.log(yellow("  nothing to do for them — not added")); return; }
+            await complete(u);
+            doc.users.push({ login: u.login, ...(u.public_key ? { public_key: u.public_key } : {}), ...(u.password ? { password: u.password } : {}),
+                ...(u.email ? { email: u.email } : {}), can_deploy: !!u.can_deploy, can_review: !!u.can_review, hub_access: !!u.hub_access,
+                ...(u.can_admin ? { can_admin: true } : {}), ...(u.can_approve ? { can_approve: true } : {}) });
+            console.log(green(`  ✓ ${login} added`) + (u.can_deploy ? dim(` — list them in "deployers" of their projects (npx bmfk project-config)`) : ""));
             changed = true;
         }},
-        "2": { title: "change a deployer user's password", run: async () => {
-            const u = user(await askValid("  login", "", v => user(v) ? null : "no such user"));
-            u.password = await deployerHash(u.login, await password(`new password for ${u.login}`));
-            clientsToUpdate.add(u.login);
+        "2": { title: "change what a user may do", run: async () => {
+            const u = user(await askValid("  login", "", v => user(v) ? null : "no such user"))!;
+            await rights(u);
+            await complete(u);
+            console.log(green(`  ✓ ${u.login} updated`));
+            changed = true;
+        }},
+        "k": { title: "set a user's public key (a new deploy key)", run: async () => {
+            const u = user(await askValid("  login", "", v => user(v) ? null : "no such user — add them with 1"))!;
+            u.public_key = await publicKey();
+            if (!u.can_deploy && await yes(`  ${u.login} may not deploy yet — allow it?`, true)) u.can_deploy = true;
+            console.log(green(`  ✓ ${u.login} signs deploys with the new key`) + dim(" — the old private key stops working"));
+            changed = true;
+        }},
+        "p": { title: "set a user's password (review page and hub)", run: async () => {
+            const u = user(await askValid("  login", "", v => user(v) ? null : "no such user"))!;
+            u.password = await PasswordHash.hash(await password(`new password for ${u.login}`));
             console.log(green(`  ✓ password of ${u.login} changed`));
             changed = true;
         }},
-        "3": { title: "rename a deployer user", run: async () => {
-            const u = user(await askValid("  current login", "", v => user(v) ? null : "no such user"));
+        "e": { title: "set a user's email (review links)", run: async () => {
+            const u = user(await askValid("  login", "", v => user(v) ? null : "no such user"))!;
+            u.email = await askValid("  email", u.email ?? "", validEmail);
+            changed = true;
+        }},
+        "3": { title: "rename a user", run: async () => {
+            const u = user(await askValid("  current login", "", v => user(v) ? null : "no such user"))!;
             const login = await askValid("  new login", "", v => !v ? "required" : user(v) ? "already exists" : validLogin(v));
-            // The stored hash covers login:password, so the password is needed again.
-            u.password = await deployerHash(login, await password(`password for ${login} (the same or a new one)`));
-            clientsToUpdate.delete(u.login);
+            console.log(yellow(`  ⚠ Change "${u.login}" to "${login}" in the projects' deployers and reviewers, and "username" in their deploy.json.`));
+            if (u.password) console.log(yellow("  ⚠ 2FA and passkeys are kept per login: they are set up again at the next sign-in."));
             u.login = login;
-            clientsToUpdate.add(login);
             console.log(green(`  ✓ renamed to ${login}`));
             changed = true;
         }},
-        "4": { title: "remove a deployer user", run: async () => {
+        "4": { title: "remove a user", run: async () => {
             const login = await askValid("  login", "", v => user(v) ? null : "no such user");
-            if (doc.users.length === 1) console.log(yellow("  ⚠ This is the last user — nobody will be able to deploy."));
-            if (!(await yes(`  remove ${login}?`, false))) return;
+            if (!(await yes(`  remove ${login}? They can no longer deploy, review or open the hub`, false))) return;
             doc.users = doc.users.filter((u: any) => u.login !== login);
-            clientsToUpdate.delete(login);
-            console.log(green(`  ✓ ${login} removed`));
-            changed = true;
-        }},
-        "k": { title: "add a deployer user with a public key, or set an existing user's key (signed deploys)", run: async () => {
-            const login = await askValid("  login", "", v => !v ? "required" : user(v) ? null : validLogin(v));
-            const key = await askValid("  public key from `npx bmfk deploy-key` (base64)", "", v => {
-                try { crypto.createPublicKey({ key: Buffer.from(v, "base64"), format: "der", type: "spki" }); return /^MCowBQYDK2VwAyEA/.test(v) ? null : "not an Ed25519 public key"; }
-                catch { return "not a public key (base64 SPKI)"; }
-            });
-            let u = user(login);
-            if (!u) { u = { login }; doc.users.push(u); }
-            u.publicKey = key;
-            // A user with a key is only accepted signed; a leftover password hash just sits there.
-            if (u.password) { delete u.password; console.log(dim("  password removed — the user signs in with the key only")); }
-            clientsToUpdate.delete(u.login);
-            console.log(green(`  ✓ ${u.login} signs requests with their key`));
-            changed = true;
-        }},
-        "r": { title: "require signed requests from everyone (on/off)", run: async () => {
-            const passwordUsers = doc.users.filter((x: any) => !x.publicKey).map((x: any) => x.login);
-            const on = doc.require_signature !== false;
-            if (!on && passwordUsers.length)
-                console.log(yellow(`  ⚠ ${passwordUsers.join(", ")} have no key yet — they can't deploy once this is on.`));
-            if (await yes("  only signed requests?", !on)) delete doc.require_signature;
-            else doc.require_signature = false;
-            changed = true;
-        }},
-        "5": { title: "add a reviewer", run: async () => {
-            const login = await askValid("  login", "", v => !v ? "required" : reviewer(v) ? "already exists" : validLogin(v));
-            const email = await askValid("  email (gets the review links)", "", v => /^[^\s@]+@[^\s@]+$/.test(v) ? null : "an email address");
-            doc.reviewers = [...(doc.reviewers ?? []), { login, password: await PasswordHash.hash(await password(`password for ${login}`)), email }];
-            console.log(green(`  ✓ reviewer ${login} added`) + dim(" — 2FA is set up at the first sign-in on the review page"));
-            changed = true;
-        }},
-        "6": { title: "change a reviewer's password or email", run: async () => {
-            const r = reviewer(await askValid("  login", "", v => reviewer(v) ? null : "no such reviewer"));
-            r.email = await askValid("  email", r.email ?? "", v => /^[^\s@]+@[^\s@]+$/.test(v) ? null : "an email address");
-            if (await yes("  set a new password?", false)) r.password = await PasswordHash.hash(await password(`new password for ${r.login}`));
-            console.log(green(`  ✓ ${r.login} updated`));
-            changed = true;
-        }},
-        "7": { title: "remove a reviewer", run: async () => {
-            const login = await askValid("  login", "", v => reviewer(v) ? null : "no such reviewer");
-            if (!(await yes(`  remove ${login}? Projects that list them can't be uploaded until their config is changed`, false))) return;
-            doc.reviewers = doc.reviewers.filter((r: any) => r.login !== login);
-            if (!doc.reviewers.length) delete doc.reviewers;
             console.log(green(`  ✓ ${login} removed`));
             changed = true;
         }},
@@ -194,32 +181,20 @@ export async function SetupConfigWizard(target?: string): Promise<void> {
             if (v) doc.review_url = v; else delete doc.review_url;
             changed = true;
         }},
-        "o": { title: "add a hub operator", run: async () => {
-            const login = await askValid("  login", "", v => !v ? "required" : operator(v) ? "already exists" : validLogin(v));
-            const projects = operatorProjects(await askValid("  projects and monitor roles (project:role, * for every project; roles admin, it, analytic)", "*:analytic",
-                v => operatorProjects(v).error ?? null)).projects!;
-            // The same person as a reviewer: the same password and the same 2FA, no second enrollment.
-            const r = reviewer(login);
-            const password_ = r && PasswordHash.isHash(r.password) && await yes(`  ${login} is a reviewer — use the reviewer's password?`, true)
-                ? r.password : await PasswordHash.hash(await password(`password for ${login}`));
-            doc.operators = [...(doc.operators ?? []), { login, password: password_, projects }];
-            console.log(green(`  ✓ operator ${login} added`) + dim(r ? " — signs in with the reviewer's 2FA" : " — 2FA is set up at the first sign-in in the hub"));
-            changed = true;
-        }},
-        "p": { title: "change a hub operator's projects or password", run: async () => {
-            const o = operator(await askValid("  login", "", v => operator(v) ? null : "no such operator"));
-            const current = Object.entries(o.projects ?? {}).map(([p, r]) => `${p}:${r}`).join(", ");
-            o.projects = operatorProjects(await askValid("  projects and monitor roles", current, v => operatorProjects(v).error ?? null)).projects!;
-            if (await yes("  set a new password?", false)) o.password = await PasswordHash.hash(await password(`new password for ${o.login}`));
-            console.log(green(`  ✓ ${o.login} updated`));
-            changed = true;
-        }},
-        "x": { title: "remove a hub operator", run: async () => {
-            const login = await askValid("  login", "", v => operator(v) ? null : "no such operator");
-            if (!(await yes(`  remove ${login}? They are signed out of the hub at once`, false))) return;
-            doc.operators = doc.operators.filter((o: any) => o.login !== login);
-            if (!doc.operators.length) delete doc.operators;
-            console.log(green(`  ✓ ${login} removed`));
+        "b": { title: "set where projects may go (deploy roots, nginx folders, secrets roots, switch commands)", run: async () => {
+            const setList = async (key: string, question: string, sep: RegExp) => {
+                const v = await askValid(question, (doc[key] ?? []).join(", "), x => {
+                    const items = x.split(sep).map(s => s.trim()).filter(Boolean);
+                    if (key === "deploy_roots" && !items.length) return "required — the deployer doesn't start without them";
+                    return boundsProblems({ [key]: items } as any)[0] ?? null;
+                });
+                const items = v.split(sep).map(s => s.trim()).filter(Boolean);
+                if (items.length) doc[key] = items; else delete doc[key];
+            };
+            await setList("deploy_roots", "  deploy roots — project folders go inside these (comma-separated, e.g. /var/node, /var/www)", /,/);
+            await setList("nginx_dirs", "  nginx folders the deployer may write to (empty = none)", /,/);
+            await setList("secrets_roots", "  folders for secrets files outside the data folder (empty = none)", /,/);
+            await setList("switch_commands", "  commands allowed after a blue-green switch, separated by ';' (e.g. /usr/sbin/nginx -s reload)", /;/);
             changed = true;
         }},
     };
@@ -243,8 +218,6 @@ export async function SetupConfigWizard(target?: string): Promise<void> {
             fs.chmodSync(tmp, 0o600);
             fs.renameSync(tmp, file);
             console.log(green(`✓ Saved ${file}`) + dim(" (0600) — a running deployer picks it up within a second"));
-            if (clientsToUpdate.size)
-                console.log(yellow(`  Update deploy.json wherever these users deploy from (username + password): ${[...clientsToUpdate].join(", ")}`));
             return;
         }
         const action = actions[choice];

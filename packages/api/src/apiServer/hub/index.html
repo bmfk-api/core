@@ -329,7 +329,7 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
       <section id="v-projects">
         <div class="section-head"><h2>Projects</h2><span class="summary" id="summary"></span></div>
         <div class="list" id="projects"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>
-        <div class="empty hidden" id="none">No projects for you here.<br>Your projects are listed under “operators” in the deployer's setup.json.</div>
+        <div class="empty hidden" id="none">No projects on this deployer yet.<br>Make one with +.</div>
       </section>
       <section id="v-history" class="hidden">
         <div class="section-head"><h2>Deploy journal</h2><select id="h-project" aria-label="Project"><option value="">All my projects</option></select></div>
@@ -382,9 +382,7 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
     <section class="sec">
       <label for="c-kind" style="margin-top:0">What</label>
       <select id="c-kind">
-        <option value="deployer">Deployer user — signs deploys (setup.json users)</option>
-        <option value="reviewer">Deploy reviewer (setup.json reviewers)</option>
-        <option value="operator">Hub operator (setup.json operators)</option>
+        <option value="user">Deployer user — deploys, reviews, the hub (setup.json users)</option>
         <option value="monitor">Monitor user (access.json monitor)</option>
         <option value="documentation">API documentation user (access.json documentation)</option>
         <option value="token">Project token (project config)</option>
@@ -394,12 +392,21 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
       <div class="c-login">
         <label for="c-login">Login</label><input id="c-login" autocapitalize="none" spellcheck="false"><div class="f-err" id="c-e-login"></div>
       </div>
+      <div class="c-only" data-for="user">
+        <label>May</label>
+        <label class="check"><input type="checkbox" id="c-deploy" checked> deploy — a key pair is made here</label>
+        <label class="check"><input type="checkbox" id="c-review"> review deploys</label>
+        <label class="check"><input type="checkbox" id="c-hub"> open this hub (every project, as admin)</label>
+        <label class="check"><input type="checkbox" id="c-admin"> propose projects and users here (can_admin; needs the hub)</label>
+        <label class="check"><input type="checkbox" id="c-approve"> approve proposals on the server (can_approve)</label>
+        <div class="f-err" id="c-e-rights"></div>
+      </div>
       <div class="c-pass">
         <label for="c-pass">Password <span class="opt">12+ characters; generated, or type your own</span></label>
         <div class="ed-row"><input id="c-pass" spellcheck="false" autocomplete="off" style="font-family:ui-monospace,Menlo,monospace;font-size:12px"><button class="btn btn-ghost" type="button" id="c-regen">New</button></div>
         <div class="f-err" id="c-e-password"></div>
       </div>
-      <div class="c-only" data-for="reviewer">
+      <div class="c-email">
         <label for="c-email">Email <span class="opt">the review links go here</span></label><input id="c-email" type="email" spellcheck="false"><div class="f-err" id="c-e-email"></div>
       </div>
       <div class="c-only" data-for="monitor">
@@ -407,17 +414,13 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
         <select id="c-role"><option value="analytic">analytic — dashboard only</option><option value="it">it — dashboard and logs</option><option value="admin">admin — everything</option></select>
         <div class="f-err" id="c-e-role"></div>
       </div>
-      <div class="c-only" data-for="operator">
-        <label>Projects and monitor roles <span class="opt">* — every project; role admin, it or analytic</span></label>
-        <div class="kv" id="kv-c-projects" data-add="Add project" data-k="project or *" data-v="analytic"></div>
-        <div class="f-err" id="c-e-projects"></div>
-      </div>
       <div class="c-only" data-for="documentation">
         <label>Endpoints it may see <span class="opt">empty — all</span></label>
         <div class="lst" id="l-c-endpoints" data-add="Add endpoint" data-ph="orders"></div>
       </div>
     </section>
     <button class="btn btn-primary btn-block" type="submit" id="b-cred-go" style="margin-top:4px">Make</button>
+    <button class="btn btn-block hidden admin-only c-propose" type="submit" id="b-cred-propose" style="margin-top:6px">Send to the server for approval</button>
     <div class="msg err" id="c-msg"></div>
   </form>
   <div class="hidden" id="c-result">
@@ -543,7 +546,7 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
 
     <section class="sec">
       <h3><label class="check" style="margin:0"><input type="checkbox" id="np-review"> Deploy review</label></h3>
-      <div class="f-hint">Uploads wait for reviewers from setup.json; one decline rejects.</div>
+      <div class="f-hint">Uploads wait for these setup.json users (can_review); one decline rejects.</div>
       <div class="hidden" id="np-review-box">
         <label>Reviewers</label>
         <div class="lst" id="l-reviewers" data-add="Add reviewer" data-ph="reviewer login" data-list="dl-reviewers"></div>
@@ -572,9 +575,9 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
         <div><label for="np-key">Signing key</label><select id="np-key"><option value="new">Make a new key here</option><option value="existing">I have a key</option></select></div>
       </div>
       <label for="np-host">Upload URL</label><input id="np-host" spellcheck="false"><div class="f-err" id="e-host"></div>
-      <label>Who may deploy this project <span class="opt">empty — every deployer user</span></label>
+      <label>Who may deploy this project <span class="opt">setup.json users with can_deploy; nobody else</span></label>
       <div class="lst" id="l-users" data-add="Add user" data-ph="deployer login" data-list="dl-users"></div>
-      <div class="f-err" id="e-users"></div>
+      <div class="f-err" id="e-deployers"></div>
       <label>From which addresses <span class="opt">on top of setup.json allowed_ips; empty — those only</span></label>
       <div class="lst" id="l-ips" data-add="Add address" data-ph="203.0.113.7 or 10.8.0.0/24"></div>
       <div class="f-hint">Deploys, switches and restores of this project from anyone else are refused.</div>
@@ -584,6 +587,8 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
 
     <div class="f-err" id="e-form"></div>
     <button class="btn btn-primary btn-block" type="submit" id="b-new-go" style="margin-top:12px">Make the files</button>
+    <button class="btn btn-block hidden admin-only" type="submit" id="b-new-propose" style="margin-top:6px">Send to the server for approval</button>
+    <div class="f-hint hidden admin-only">Approval: someone with can_approve runs <code>npx bmfk approve</code> on the server, with their 2FA, and fills in the config values there.</div>
     <div class="msg err" id="np-msg"></div>
   </form>
   <div class="hidden" id="np-result">
@@ -734,7 +739,7 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
 
   // ---- state ----
   // The session lives in this tab only (sessionStorage): a reload keeps it, closing the tab ends it.
-  var session = sessionStorage.getItem("hub.session"), me = "", enrollmentToken = null, timer = null, loginChallenge = null;
+  var session = sessionStorage.getItem("hub.session"), me = "", canAdmin = false, enrollmentToken = null, timer = null, loginChallenge = null;
   var projects = null, expanded = {}, tab = "projects", histEvents = [], histLoaded = false, keyOptions = null;
   try { expanded = JSON.parse(sessionStorage.getItem("hub.open") || "{}") || {}; } catch (e) { expanded = {}; }
 
@@ -1061,6 +1066,9 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
       text("u-name", d.login); text("s-name", d.login);
       text("u-avatar", initials(d.login)); text("s-avatar", initials(d.login));
       $("b-keys").classList.toggle("hidden", !d.passkeysAvailable);
+      canAdmin = !!d.canAdmin;
+      Array.prototype.forEach.call(document.querySelectorAll(".admin-only"), function (e) { e.classList.toggle("hidden", !canAdmin); });
+      syncCred();
       text("k-count", d.passkeys ? d.passkeys + (d.passkeys === 1 ? " device" : " devices") : "Off");
     }).catch(function () { });
     loadProjects(true);
@@ -1190,7 +1198,7 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
   });
 
   function openNewProject() {
-    editors();
+    var E0 = editors();
     syncForm();
     $("np-result").classList.add("hidden");
     $("f-new").classList.remove("hidden");
@@ -1198,7 +1206,8 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
     openSheet($("sheet-new"));
     api("project/hints").then(function (h) {
       var fill = function (id, values) { var dl = $(id); dl.innerHTML = ""; values.forEach(function (x) { var o = el("option"); o.value = x; dl.append(o); }); };
-      fill("dl-reviewers", h.reviewers); fill("dl-users", h.users);
+      fill("dl-reviewers", h.reviewers); fill("dl-users", h.deployers);
+      if (!E0.users.get().length) E0.users.reset([$("np-login").value.trim()].filter(Boolean));
       if (!$("np-host").value) $("np-host").value = h.uploadUrl;
     }).catch(function () { });
     setTimeout(function () { $("np-name").focus(); }, 250);
@@ -1236,6 +1245,7 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
 
   $("f-new").addEventListener("submit", function (ev) {
     ev.preventDefault();
+    var propose = !!(ev.submitter && ev.submitter.id === "b-new-propose");
     msg("np-msg");
     Array.prototype.forEach.call(document.querySelectorAll("#f-new .f-err"), function (e) { e.textContent = ""; });
     var v = function (id) { return $(id).value.trim(); }, E = editors();
@@ -1253,14 +1263,14 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
       bluegreen: $("np-bg").checked ? { blueKeys: keysOf(blue), greenKeys: keysOf(green), bluePm2: E.bluePm2.get(), greenPm2: E.greenPm2.get(), onSwitch: v("np-onswitch") } : null,
       nginx: $("np-nginx").checked ? { configDir: v("np-nginx-dir"), domain: v("np-domain"), upstreamName: v("np-upstream") } : null,
       liveness: v("np-liveness"), readiness: v("np-readiness"), monitorUrl: v("np-monitor"),
-      review: $("np-review").checked ? { reviewers: E.reviewers.get(), mode: $("np-mode").value, ttlHours: v("np-ttl") } : null,
+      reviewers: $("np-review").checked ? E.reviewers.get() : [], reviewMode: $("np-mode").value, reviewHours: v("np-ttl"),
       emails: E.emails.get(), phones: E.phones.get(), host: v("np-host"),
-      users: E.users.get(), allowedIps: E.ips.get(), unpack: $("np-unpack").checked
+      deployers: E.users.get(), allowedIps: E.ips.get(), unpack: $("np-unpack").checked
     };
-    $("b-new-go").disabled = true;
+    $("b-new-go").disabled = true; $("b-new-propose").disabled = true;
     var keys = newKey ? ed25519Pair().catch(function () { throw new Error("This browser can't make an Ed25519 key — choose \"I have a key\" and use npx bmfk deploy-key"); }) : Promise.resolve(null);
     keys.then(function (pair) {
-      return api("project/draft", { project: project, login: v("np-login") }).then(function (d) {
+      return api(propose ? "project/propose" : "project/draft", { project: project, login: v("np-login") }).then(function (d) {
         if (d.problems) {
           var first = null;
           Object.keys(d.problems).forEach(function (k) {
@@ -1281,35 +1291,47 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
         var empty = config.filter(function (x) { return !x[1]; }).map(function (x) { return x[0]; });
         var deploy = JSON.stringify(d.deploy, null, 4).replace("__PRIVATE_KEY__", pair ? pair.privateKey : "<privateKey from your deploy.json>");
         var out = $("np-out"); out.innerHTML = "";
+        var notes = $("np-notes"); notes.innerHTML = "";
+        if (propose) {
+          // The config waits on the server; its values were never sent and are filled in at approval.
+          var userProposal = pair ? api("user/propose", { login: v("np-login"), public_key: pair.publicKey, can_deploy: true })
+            .then(function (u) { return u.problems ? "The key of \"" + v("np-login") + "\" was not proposed: " + Object.keys(u.problems).map(function (k) { return u.problems[k]; }).join("; ") : "The new key of \"" + v("np-login") + "\" waits for approval too."; })
+            .catch(function (e) { return "The key was not proposed: " + e.message; }) : Promise.resolve(null);
+          return userProposal.then(function (keyNote) {
+            out.append(output("deploy.json", "On your machine, in the project folder. It deploys once the project is approved on the server. It deploys on its own — never commit or share it.", deploy, "deploy.json"));
+            ["Proposal " + d.proposal + " waits on the server: someone with can_approve runs npx bmfk approve there (not you)."]
+              .concat(empty.length || config.length ? ["The config values typed here were not sent: " + config.map(function (x) { return x[0]; }).join(", ") + " — the approver fills them in."] : [])
+              .concat(keyNote ? [keyNote] : []).concat(d.notes || []).forEach(function (n) { notes.append(el("li", null, n)); });
+            $("f-new").classList.add("hidden");
+            $("np-result").classList.remove("hidden");
+            $("sheet-new").scrollTop = 0;
+          });
+        }
         out.append(output("1. Project config", "On the deployer, as the user it runs as: paste into an SSH session (writes " + d.path + ", mode 600). Picked up without a restart.", shellWrite(d.path, JSON.stringify(p, null, 4))));
         if (pair) out.append(output("2. Deployer user", d.user.known
-          ? "\"" + v("np-login") + "\" exists in setup.json: replace its publicKey (npx bmfk setup-config → k), or the old key stops working for this user."
-          : "Add to \"users\" in the deployer's setup.json (npx bmfk setup-config → 1, then k).", JSON.stringify({ login: v("np-login"), publicKey: pair.publicKey }, null, 4)));
+          ? "\"" + v("np-login") + "\" exists in setup.json: replace its public_key (npx bmfk setup-config → k), or the old key stops working for this user."
+          : "Add to \"users\" in the deployer's setup.json (npx bmfk setup-config → 1).", JSON.stringify({ login: v("np-login"), public_key: pair.publicKey, can_deploy: true, can_review: false, hub_access: false }, null, 4)));
         out.append(output((pair ? "3" : "2") + ". deploy.json", "On your machine, in the project folder. It deploys on its own — never commit or share it." + (pair ? " The private key was made in this browser and is not kept anywhere." : ""), deploy, "deploy.json"));
-        var notes = $("np-notes"); notes.innerHTML = "";
         (empty.length ? ["Fill in on the server: " + empty.join(", ")] : []).concat(d.notes || []).forEach(function (n) { notes.append(el("li", null, n)); });
         $("f-new").classList.add("hidden");
         $("np-result").classList.remove("hidden");
         $("sheet-new").scrollTop = 0;
       });
     }).catch(function (e) { msg("np-msg", "err", e.message); })
-      .then(function () { $("b-new-go").disabled = false; });
+      .then(function () { $("b-new-go").disabled = false; $("b-new-propose").disabled = false; });
   });
   $("b-new-back").addEventListener("click", function () { $("np-result").classList.add("hidden"); $("f-new").classList.remove("hidden"); });
 
   // ---- users and secrets: entries to paste; passwords are hashed on the deployer, keys made here ----
   var ABOUT = {
-    deployer: 'An Ed25519 key pair made in this browser: the public key goes to setup.json, the private key into this user\'s deploy.json. Only signed deploys are accepted by default.',
-    reviewer: 'Signs in on the review page from the emailed link, with this password and 2FA set up at the first sign-in.',
-    operator: 'Signs in to this hub. The same login as a reviewer uses the reviewer\'s 2FA.',
+    user: 'A person in the deployer\'s setup.json and what they may do. Deploying signs with an Ed25519 key pair made in this browser; the review page and this hub need the password and 2FA, set up at the first sign-in.',
     monitor: 'Signs in to a project\'s monitor (sm/html) with this password and 2FA. Goes into that project\'s access.json.',
     documentation: 'Signs in to a project\'s API documentation (doc/html). Goes into that project\'s access.json.',
     token: 'A project token: the hash goes into the project config on the deployer, the token into deploy.json.',
     ms: 'An Ed25519 key pair for signed calls between services. A new pair for every service.'
   };
   var WHERE = {
-    reviewer: ['reviewers', 'setup.json', 'the deployer\'s setup.json', 'npx bmfk setup-config, then 5'],
-    operator: ['operators', 'setup.json', 'the deployer\'s setup.json', 'npx bmfk setup-config, then o'],
+    user: ['users', 'setup.json', 'the deployer\'s setup.json', 'npx bmfk setup-config, then 1'],
     monitor: ['monitor', 'access.json', 'the project\'s ~/.bmfk/<project>/access.json', 'npx bmfk access-config'],
     documentation: ['documentation', 'access.json', 'the project\'s ~/.bmfk/<project>/access.json', 'npx bmfk access-config']
   };
@@ -1320,16 +1342,20 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
     return out;
   }
   function syncCred() {
-    var k = $('c-kind').value;
+    var k = $('c-kind').value, user = k === 'user';
+    var pw = k === 'monitor' || k === 'documentation' || (user && ($('c-review').checked || $('c-hub').checked || $('c-approve').checked));
     text('c-about', ABOUT[k]);
     Array.prototype.forEach.call(document.querySelectorAll('#f-cred .c-only'), function (e) { e.classList.toggle('hidden', e.dataset.for !== k); });
     Array.prototype.forEach.call(document.querySelectorAll('#f-cred .c-login'), function (e) { e.classList.toggle('hidden', k === 'token' || k === 'ms'); });
-    Array.prototype.forEach.call(document.querySelectorAll('#f-cred .c-pass'), function (e) { e.classList.toggle('hidden', k === 'deployer' || k === 'token' || k === 'ms'); });
+    Array.prototype.forEach.call(document.querySelectorAll('#f-cred .c-pass'), function (e) { e.classList.toggle('hidden', !pw); });
+    Array.prototype.forEach.call(document.querySelectorAll('#f-cred .c-email'), function (e) { e.classList.toggle('hidden', !(user && $('c-review').checked)); });
+    $('b-cred-propose').classList.toggle('hidden', !(user && canAdmin));
   }
   $('c-kind').addEventListener('change', syncCred);
+  ['c-deploy', 'c-review', 'c-hub', 'c-admin', 'c-approve'].forEach(function (id) { $(id).addEventListener('change', syncCred); });
   $('c-regen').addEventListener('click', function () { $('c-pass').value = strongPassword(); });
   $('b-cred').addEventListener('click', function () {
-    if (!credEd) { credEd = { projects: kvEditor('kv-c-projects'), endpoints: listEditor('l-c-endpoints') }; credEd.projects.reset([['*', 'analytic']]); }
+    if (!credEd) credEd = { endpoints: listEditor('l-c-endpoints') };
     $('c-result').classList.add('hidden'); $('f-cred').classList.remove('hidden'); msg('c-msg');
     if (!$('c-pass').value) $('c-pass').value = strongPassword();
     syncCred();
@@ -1352,38 +1378,42 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
     msg('c-msg');
     Array.prototype.forEach.call(document.querySelectorAll('#f-cred .f-err'), function (e) { e.textContent = ''; });
     var k = $('c-kind').value, login = $('c-login').value.trim();
-    if (k === 'deployer' || k === 'ms') {
-      if (k === 'deployer' && !/^[A-Za-z0-9._@-]{1,64}$/.test(login)) { $('c-e-login').textContent = 'letters, digits, . _ - @'; return; }
+    if (k === 'ms') {
       ed25519Pair().then(function (pair) {
-        credResult(k === 'deployer' ? [
-          ['Entry for setup.json, users', 'On the deployer (npx bmfk setup-config, or by hand). Not a secret.', JSON.stringify({ login: login, publicKey: pair.publicKey }, null, 4)],
-          ['Private key for deploy.json', '"privateKey" in the deploy.json that signs in as "' + login + '". A secret: shown once, never commit it.', pair.privateKey]
-        ] : [
+        credResult([
           ['Private key', '"privateKey" of this service (host or caller). A secret: shown once, keep it out of git.', pair.privateKey],
           ['Public key', 'Not a secret. A caller\'s goes to the host\'s clients: { "<kid>": { publicKey } }; a host\'s to each caller\'s hostPublicKey.', pair.publicKey]
         ]);
-      }).catch(function () { msg('c-msg', 'err', 'This browser can\'t make an Ed25519 key: use ' + (k === 'ms' ? 'npx bmfk ms-key' : 'npx bmfk deploy-key')); });
+      }).catch(function () { msg('c-msg', 'err', 'This browser can\'t make an Ed25519 key: use npx bmfk ms-key'); });
       return;
     }
-    var body = { kind: k, login: login, password: $('c-pass').value, email: $('c-email').value.trim(), role: $('c-role').value,
-      projects: credEd.projects.get(), endpoints: credEd.endpoints.get() };
-    $('b-cred-go').disabled = true;
-    api('credentials', body).then(function (d) {
-      if (d.problems) {
-        Object.keys(d.problems).forEach(function (f) { var e = $('c-e-' + f); if (e) e.textContent = d.problems[f]; else msg('c-msg', 'err', d.problems[f]); });
-        return;
-      }
-      if (k === 'token') return credResult([
-        ['Hash for the project config', '"token" in <projects_path>/<project>.json on the deployer. Not a secret.', d.hash],
-        ['Token for deploy.json', '"token" in the project\'s deploy.json. A secret: shown once.', d.token]
-      ]);
-      var w = WHERE[k];
-      credResult([
-        ['Password of ' + login, 'Give it over a safe channel. Shown once: the entry holds only its hash.', body.password],
-        ['Entry for ' + w[1] + ', "' + w[0] + '"', 'Paste into the "' + w[0] + '" list of ' + w[2] + ' (or: ' + w[3] + '). Picked up without a restart.', JSON.stringify(d.entry, null, 4)]
-      ]);
+    var user = k === 'user', deploy = user && $('c-deploy').checked, needsPw = !user || $('c-review').checked || $('c-hub').checked || $('c-approve').checked;
+    var propose = user && !!(ev.submitter && ev.submitter.id === 'b-cred-propose');
+    var keys = deploy ? ed25519Pair().catch(function () { throw new Error('This browser can\'t make an Ed25519 key: use npx bmfk deploy-key deploy.json, then npx bmfk setup-config → 1'); }) : Promise.resolve(null);
+    $('b-cred-go').disabled = true; $('b-cred-propose').disabled = true;
+    keys.then(function (pair) {
+      var body = { kind: k, login: login, password: needsPw ? $('c-pass').value : '', email: $('c-email').value.trim(), role: $('c-role').value,
+        endpoints: credEd.endpoints.get(), can_deploy: deploy, can_review: user && $('c-review').checked, hub_access: user && $('c-hub').checked,
+        can_admin: user && $('c-admin').checked, can_approve: user && $('c-approve').checked,
+        public_key: pair ? pair.publicKey : '' };
+      return api(propose ? 'user/propose' : 'credentials', body).then(function (d) {
+        if (d.problems) {
+          Object.keys(d.problems).forEach(function (f) { var e = $('c-e-' + f); if (e) e.textContent = d.problems[f]; else msg('c-msg', 'err', d.problems[f]); });
+          return;
+        }
+        if (k === 'token') return credResult([
+          ['Hash for the project config', '"token" in <projects_path>/<project>.json on the deployer. Not a secret.', d.hash],
+          ['Token for deploy.json', '"token" in the project\'s deploy.json. A secret: shown once.', d.token]
+        ]);
+        var w = WHERE[k], blocks = [];
+        if (needsPw) blocks.push(['Password of ' + login, 'Give it over a safe channel. Shown once: the entry holds only its hash.', body.password]);
+        if (propose) blocks.push(['Waiting for approval', 'Proposal ' + d.proposal + (d.existing ? ' (a change of "' + login + '")' : '') + ': someone with can_approve runs npx bmfk approve on the server (not you). Nothing changes before that.', JSON.stringify(d.entry, null, 4)]);
+        else blocks.push(['Entry for ' + w[1] + ', "' + w[0] + '"', 'Paste into the "' + w[0] + '" list of ' + w[2] + ' (or: ' + w[3] + '). Picked up without a restart.' + (deploy ? ' Then list "' + login + '" in "deployers" of their projects.' : ''), JSON.stringify(d.entry, null, 4)]);
+        if (pair) blocks.push(['Private key for deploy.json', '"privateKey" in the deploy.json that signs in as "' + login + '". A secret: shown once, never commit it.', pair.privateKey]);
+        credResult(blocks);
+      });
     }).catch(function (e) { msg('c-msg', 'err', e.message); })
-      .then(function () { $('b-cred-go').disabled = false; });
+      .then(function () { $('b-cred-go').disabled = false; $('b-cred-propose').disabled = false; });
   });
 
   $("b-logout").addEventListener("click", function () {

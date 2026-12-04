@@ -1,16 +1,20 @@
 ## What you get by default
 
 - **Credentials.** Monitor and deployer passwords are stored as salted scrypt hashes, and plain text in configs
-  is refused. Comparisons run in constant time. A deployer request costs at most one scrypt computation, so the
-  deployer can’t be used to burn CPU.
+  is refused. Comparisons run in constant time. Deploys are signed with Ed25519 only: the deployer keeps public
+  keys, no secret that deploys.
 - **Monitor access.** Mandatory TOTP 2FA (a passkey can stand in for the code), short sessions, lockout, roles,
   and the password asked again before a restart. A TV gets a dashboard-only token that an admin approves and revokes.
-- **Deployer hub.** Operators sign in with a password and 2FA or a passkey, behind `hub_allowed_ips`. Opening a
+- **Deployer hub.** Users with `hub_access` sign in with a password and 2FA or a passkey, behind `hub_allowed_ips`. Opening a
   project's monitor uses a one-time ticket over the app's control socket, valid for 60 seconds and never in a
-  server log. The hub writes nothing on the server: new projects and credentials are text to paste over SSH.
+  server log. The hub writes nothing that runs: new projects and users are text to paste over SSH, or proposals
+  that someone else with `can_approve` approves on the server with their 2FA (`bmfk approve`).
+- **Bounds.** `setup.json` lists where projects may go (`deploy_roots`), where nginx files and secrets files may
+  be written, and which commands may run after a switch. Nothing else is allowed; `deploy_roots` is required
+  (the deployer doesn't start without it). Symlinks are resolved first, and projects can't overlap each other or the deployer.
 - **Deploy journal.** Every deploy, switch, rollback, restore, review decision and project config change is
   recorded with user, address, outcome and archive hash, append-only, mode `600`. A project can limit who may
-  deploy it (`users`) and from where (`allowed_ips`).
+  deploy it (`deployers`; nobody when it names no one) and from where (`allowed_ips`).
 - **Data in logs.** Card data and secrets are redacted when logs are written and when they are viewed in the
   monitor. Logged objects are never modified.
 - **Client IP.** Proxy headers are trusted only from `trustedProxies`, so clients can’t spoof their address.
@@ -47,10 +51,11 @@ For TLS, nginx with OpenSSL 3.5 or later can offer the hybrid key exchange `X255
 4. Run behind nginx on loopback with TLS, and keep `trustedProxies` at its default unless the proxy is on another host.
 5. If you use WebSockets, set `onAuthorize` (required unless `public: true`).
 6. Keep `deploy.json` / `deploy/` out of version control, and restrict permissions on `setup.json` and project configs.
-7. Give every deploy user a signing key; keep `require_signature: false` only while they move.
+7. Give each person their own `setup.json` user with only the rights they need, and their own deploy key.
 8. Keep credentials in [secrets files](/docs/deployer#keeping-secrets-out-of-the-deployed-code), not in code.
 9. Set a meaningful `projectName`; it is shown in authenticator apps.
-10. On the deployer, set `allowed_ips` to the CI runners and `hub_allowed_ips` to the office or VPN, and keep
+10. On the deployer, set `allowed_ips` to the CI runners and `hub_allowed_ips` to the office or VPN, keep
+    `deploy_roots` as narrow as you can, give `can_approve` to people other than those with `can_admin`, and keep
     `.audit/` (the deploy journal) in your central log store.
 
 ## What it doesn’t do

@@ -97,7 +97,7 @@ export class ReviewAuth {
             return { enrollment: { enrollmentToken, secret: fresh, otpauthUri: uri, expiresInMs: ReviewAuth.ENROLLMENT_TTL_MS } };
         }
 
-        const totpError = MonitorAuth.verifyTotp(DeployerTotp.replayKey(login), secret, String(totp ?? ""));
+        const totpError = this.totp.verify(login, secret, String(totp ?? ""));
         if (totpError) {
             this.fail(login);
             return { error: totpError };
@@ -122,7 +122,7 @@ export class ReviewAuth {
             logError(`Review 2FA enrollment of "${e.login}" refused: ${err?.message ?? err}`);
             return { error: "Sign-in is unavailable: the 2FA store needs the operator's attention." };
         }
-        const err = MonitorAuth.verifyTotp(DeployerTotp.replayKey(e.login), e.secret, String(totp ?? ""));
+        const err = this.totp.verify(e.login, e.secret, String(totp ?? ""));
         if (err) return { error: err };
         this.saveSecret(e.login, e.secret);
         this.enrollments.delete(enrollmentToken);

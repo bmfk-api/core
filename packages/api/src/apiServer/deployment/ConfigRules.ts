@@ -147,9 +147,10 @@ export interface IProjectAnswers {
     bluegreen?: { bluePort: string, greenPort: string, onSwitch: string[] };
     nginx?: { configDir: string, domain?: string };
     monitorUrl?: string;                    // the monitor page the deployer's hub opens
-    users?: string[];                       // deployer users who may deploy it; empty = every user
+    deployers: string[];                    // setup.json users (can_deploy) who may deploy it; empty = nobody
     allowedIps?: string[];                  // addresses that may deploy it, on top of setup.json allowed_ips
-    review?: { reviewers: string[], mode: "any" | "all", ttlHours: number };
+    reviewers?: string[];                   // setup.json users (can_review) who approve each deploy; empty = no review
+    review?: { mode: "any" | "all", ttl_hours?: number };
     host: string;                           // deployer upload URL, …/pckg/add
     login: string;                          // deployer user in setup.json
 }
@@ -186,10 +187,10 @@ export function buildProject(a: IProjectAnswers, s: { token: string, tokenHash: 
         } } : {}),
         ...(a.nginx ? { nginx: { config_dir: a.nginx.configDir, ...(a.nginx.domain ? { domain: a.nginx.domain } : {}) } } : {}),
         ...(service && a.monitorUrl ? { monitor_url: a.monitorUrl } : {}),
-        ...(a.users?.length ? { users: a.users } : {}),
+        deployers: a.deployers,
         ...(a.allowedIps?.length ? { allowed_ips: a.allowedIps } : {}),
         ...(service && a.secrets && a.configKeys?.length ? { secrets: {} } : {}),
-        ...(a.review ? { review: a.review } : {}),
+        ...(a.reviewers?.length ? { reviewers: a.reviewers, review: { mode: a.review?.mode ?? "any", ...(a.review?.ttl_hours && a.review.ttl_hours !== 24 ? { ttl_hours: a.review.ttl_hours } : {}) } } : {}),
     };
     const deploy: Record<string, unknown> = {
         name: a.name,
@@ -224,32 +225,170 @@ const withEntry = (doc: TDoc, list: string, entry: TDoc): { doc?: TDoc, error?: 
     return { doc: { ...doc, [list]: [...items, entry] } };
 };
 
-export function addDeployerUser(doc: TDoc, u: { login: string, publicKey: string }) {
-    const problem = deployerLoginProblem(u.login);
-    return problem ? { error: problem } : withEntry(doc, "users", { login: u.login, publicKey: u.publicKey });
+// ---- setup.json users: one entry per person, what they may do as flags ----
+
+export interface ISetupUser {
+    login: string;
+    public_key?: string;        // Ed25519, base64 SPKI, from `bmfk deploy-key`: signs this person's deploys
+    password?: string;          // scrypt hash: the hub and the review page, with 2FA
+    email?: string;             // where review links go
+    can_deploy?: boolean;       // deploy, switch, restore — the projects that list them in "deployers"
+    can_review?: boolean;       // approve deploys — the projects that list them in "reviewers"
+    hub_access?: boolean;       // the hub: every project, its monitor as admin
+    can_admin?: boolean;        // proposes projects and users in the hub
+    can_approve?: boolean;      // approves proposals on the server (bmfk approve, with 2FA)
 }
 
-export function addReviewer(doc: TDoc, r: { login: string, passwordHash: string, email: string }) {
-    const problem = deployerLoginProblem(r.login) ?? (/^[^\s@]+@[^\s@]+$/.test(r.email) ? null : "a valid email is needed for the review links");
-    return problem ? { error: problem } : withEntry(doc, "reviewers", { login: r.login, password: r.passwordHash, email: r.email });
-}
+export const ED25519_PUBLIC_KEY = /^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$/;
+const isHash = (v: unknown) => typeof v === "string" && v.startsWith("scrypt$");
+const isEmail = (v: unknown) => typeof v === "string" && /^[^\s@]+@[^\s@]+$/.test(v);
 
-/** "shop:admin, *:analytic" → { shop: "admin", "*": "analytic" }, or what is wrong. */
-export function operatorProjects(text: string): { projects?: Record<string, TMonitorRoleName>, error?: string } {
-    const projects: Record<string, TMonitorRoleName> = {};
-    for (const item of listOf(text)) {
-        const [name, role] = item.split(":");
-        if (name !== "*" && projectNameProblem(name)) return { error: `"${name}" is not a project name` };
-        if (!role || !(role in MONITOR_ROLES)) return { error: `"${item}": project:role, the role admin, it or analytic` };
-        projects[name] = role as TMonitorRoleName;
+/** What keeps each user from doing what their flags say, worded for the operator. Empty = fine. */
+export function userProblems(users: ISetupUser[] | undefined): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const u of users ?? []) {
+        const login = String(u?.login ?? "");
+        if (deployerLoginProblem(login)) { out.push(`login ${JSON.stringify(login)}: ${deployerLoginProblem(login)}`); continue; }
+        if (seen.has(login)) out.push(`"${login}" is listed twice`);
+        seen.add(login);
+        if (u.public_key && !ED25519_PUBLIC_KEY.test(u.public_key)) out.push(`"${login}": public_key is not an Ed25519 public key (npx bmfk deploy-key prints one)`);
+        if (u.can_deploy && !u.public_key) out.push(`"${login}" may deploy but has no public_key — on their machine: npx bmfk deploy-key deploy.json`);
+        if (u.password && !isHash(u.password)) out.push(`"${login}": the password is stored as plain text — refused; store a hash: npx bmfk hash-password`);
+        if ((u.can_review || u.hub_access) && !u.password) out.push(`"${login}" needs a password for the ${u.can_review ? "review page" : "hub"}`);
+        if (u.can_review && !isEmail(u.email)) out.push(`"${login}" reviews but has no valid email for the review links`);
+        if (u.can_admin && !u.hub_access) out.push(`"${login}" has can_admin but no hub_access — proposals are made in the hub`);
+        if (u.can_approve && !u.password) out.push(`"${login}" has can_approve but no password — the 2FA that approves is set up at a sign-in to the hub or the review page`);
+        if (!u.can_deploy && !u.can_review && !u.hub_access && !u.can_approve) out.push(`"${login}" may do nothing — set can_deploy, can_review or hub_access`);
     }
-    return Object.keys(projects).length ? { projects } : { error: "at least one project:role (or *:role for every project)" };
+    return out;
 }
 
-/** An operator of the deployer's hub. The same login as a reviewer shares the reviewer's 2FA. */
-export function addOperator(doc: TDoc, o: { login: string, passwordHash: string, projects: Record<string, TMonitorRoleName> }) {
-    const problem = deployerLoginProblem(o.login);
-    return problem ? { error: problem } : withEntry(doc, "operators", { login: o.login, password: o.passwordHash, projects: o.projects });
+/** Adds a user to setup.json; fields left empty are left out. */
+export function addUser(doc: TDoc, u: ISetupUser) {
+    const problem = deployerLoginProblem(u.login)
+        ?? (!u.can_deploy && !u.can_review && !u.hub_access ? "choose what they may do" : null)
+        ?? (u.can_deploy && !u.public_key ? "a public key is needed to deploy" : null)
+        ?? (u.public_key && !ED25519_PUBLIC_KEY.test(u.public_key) ? "not an Ed25519 public key" : null)
+        ?? ((u.can_review || u.hub_access) && !u.password ? "a password is needed for the review page and the hub" : null)
+        ?? (u.can_review && !isEmail(u.email) ? "a valid email is needed for the review links" : null);
+    if (problem) return { error: problem };
+    return withEntry(doc, "users", {
+        login: u.login,
+        ...(u.public_key ? { public_key: u.public_key } : {}),
+        ...(u.password ? { password: u.password } : {}),
+        ...(u.email ? { email: u.email } : {}),
+        can_deploy: !!u.can_deploy, can_review: !!u.can_review, hub_access: !!u.hub_access,
+        ...(u.can_admin ? { can_admin: true } : {}), ...(u.can_approve ? { can_approve: true } : {}),
+    });
+}
+
+/** Why setup.json is in the format before 1.5, or null. */
+export function oldSetupFormat(doc: TDoc): string | null {
+    const old = ["reviewers", "operators", "require_signature"].filter(k => k in (doc ?? {}));
+    if (old.length) return `it has ${old.map(k => `"${k}"`).join(", ")}`;
+    const user = (Array.isArray(doc?.users) ? doc.users : []).find((u: TDoc) => u && ("publicKey" in u || "username" in u
+        || !["can_deploy", "can_review", "hub_access"].some(k => k in u)));
+    return user ? `user "${user.login ?? user.username}" has ${"publicKey" in user ? "\"publicKey\"" : "no can_deploy, can_review or hub_access"}` : null;
+}
+
+/** Why a project config is in the format before 1.5, or null. */
+export function oldProjectFormat(cfg: TDoc): string | null {
+    if (cfg && "users" in cfg) return "it has \"users\" (now \"deployers\")";
+    if (cfg?.review && ("reviewers" in cfg.review || "ttlHours" in cfg.review)) return "it has review.reviewers or review.ttlHours (now \"reviewers\" and review.ttl_hours)";
+    if (cfg && !("deployers" in cfg)) return "it has no \"deployers\" (before 1.5 that meant every user)";
+    return null;
+}
+
+/**
+ * setup.json from before 1.5 → one user per login: users → can_deploy (their publicKey), reviewers →
+ * can_review (password, email), operators → hub_access. Passwords that only signed deploys in are dropped.
+ */
+export function migrateSetup(doc: TDoc): { doc: TDoc, notes: string[] } {
+    const notes: string[] = [];
+    const users = new Map<string, TDoc>();
+    const get = (login: string) => { if (!users.has(login)) users.set(login, { login }); return users.get(login)!; };
+    for (const u of Array.isArray(doc.users) ? doc.users : []) {
+        const login = String(u?.login ?? u?.username ?? "");
+        if (!login) continue;
+        const e = get(login);
+        if (["can_deploy", "can_review", "hub_access"].some(k => k in u) && !("publicKey" in u)) { Object.assign(e, u); continue; }
+        e.can_deploy = true;
+        if (u.publicKey) e.public_key = u.publicKey;
+        else notes.push(`"${login}" deployed with a password — passwords no longer deploy; on their machine: npx bmfk deploy-key deploy.json, then here: npx bmfk setup-config → k`);
+    }
+    for (const r of Array.isArray(doc.reviewers) ? doc.reviewers : []) {
+        if (!r?.login) continue;
+        const e = get(String(r.login));
+        e.can_review = true;
+        if (r.email) e.email = r.email;
+        if (r.password) e.password = r.password;
+    }
+    for (const o of Array.isArray(doc.operators) ? doc.operators : []) {
+        if (!o?.login) continue;
+        const e = get(String(o.login));
+        e.hub_access = true;
+        if (!e.password) e.password = o.password;
+        else if (o.password && o.password !== e.password) notes.push(`"${o.login}": the hub password differed from the review password — the review password is kept for both`);
+        const roles = Object.entries(o.projects ?? {}).filter(([, r]) => r !== "admin");
+        if (roles.length || !("*" in (o.projects ?? {})))
+            notes.push(`"${o.login}" had ${Object.entries(o.projects ?? {}).map(([p, r]) => `${p}: ${r}`).join(", ") || "no projects"} in the hub — the hub now opens every project as admin`);
+    }
+    if (doc.require_signature === false) notes.push("\"require_signature\": false is gone — only signed deploys are accepted");
+    const out: TDoc = {};
+    for (const [k, v] of Object.entries(doc)) {
+        if (["reviewers", "operators", "require_signature"].includes(k)) continue;
+        if (k !== "users") out[k] = v;
+    }
+    const list = [...users.values()].map(e => ({
+        login: e.login,
+        ...(e.public_key ? { public_key: e.public_key } : {}),
+        ...(e.password ? { password: e.password } : {}),
+        ...(e.email ? { email: e.email } : {}),
+        can_deploy: !!e.can_deploy, can_review: !!e.can_review, hub_access: !!e.hub_access,
+    }));
+    return { doc: list.length ? { users: list, ...out } : out, notes };
+}
+
+/**
+ * A project config from before 1.5: "users" → "deployers" (no list meant every user: now they are
+ * listed by name), review.reviewers → "reviewers", review.ttlHours → review.ttl_hours.
+ */
+export function migrateProject(cfg: TDoc, deployUsers: string[]): { cfg: TDoc, notes: string[] } {
+    const notes: string[] = [];
+    const out: TDoc = {};
+    const listed = Array.isArray(cfg.users) ? cfg.users.filter((u: unknown) => typeof u === "string" && u) : [];
+    const deployers = listed.length ? listed : deployUsers;
+    if (!listed.length) notes.push(deployers.length ? `deployers: ${deployers.join(", ")} (it had no list — every user)` : "no deployers: nobody may deploy it until some are listed");
+    for (const [k, v] of Object.entries(cfg)) {
+        if (k === "users") continue;
+        if (k === "review" && v && typeof v === "object") {
+            const r = v as TDoc;
+            if (Array.isArray(r.reviewers)) out.reviewers = r.reviewers;
+            out.review = { ...(r.mode ? { mode: r.mode } : {}), ...(r.ttlHours !== undefined || r.ttl_hours !== undefined ? { ttl_hours: r.ttl_hours ?? r.ttlHours } : {}) };
+            continue;
+        }
+        out[k] = v;
+    }
+    if (!("deployers" in out)) out.deployers = deployers;
+    return { cfg: out, notes };
+}
+
+/**
+ * Logins typed as numbers from a shown list (1-based) or as names, comma-separated. Names not in
+ * the list are kept and reported in `unknown`: they may be added to setup.json later.
+ */
+export function pickLogins(text: string, known: string[]): { logins: string[], unknown: string[], error?: string } {
+    const logins: string[] = [];
+    for (const raw of text.split(",").map(s => s.trim()).filter(Boolean)) {
+        let login = raw;
+        if (/^\d+$/.test(raw)) {
+            if (!known[+raw - 1]) return { logins: [], unknown: [], error: `no number ${raw} in the list` };
+            login = known[+raw - 1];
+        } else if (!/^[A-Za-z0-9._@-]{1,64}$/.test(raw)) return { logins: [], unknown: [], error: `"${raw}": letters, digits, . _ - @` };
+        if (!logins.includes(login)) logins.push(login);
+    }
+    return { logins, unknown: logins.filter(l => !known.includes(l)) };
 }
 
 /** The monitor address the hub opens: https (http only on this machine). */

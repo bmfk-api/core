@@ -142,9 +142,13 @@ test("deploy addresses: https, or http to this machine only", () => {
     assert.equal(transportProblem("http://[::1]:9915/x"), null);
     assert.match(String(transportProblem("http://deploy.example.com/api/pckg/add")), /must be https/);
     assert.match(String(transportProblem("http://127.0.0.1.example.com/x")), /must be https/);
-    const cfg = { name: "a", token: "t", username: "u", password: "p" };
+    const cfg = { name: "a", token: "t", username: "u", privateKey: InterceptorSignedAuth.generateKeyPair().privateKey };
     assert.match(String(validateConfig({ ...cfg, host: "http://10.0.0.5:9915/api/pckg/add" })), /host: .*must be https/);
     assert.equal(validateConfig({ ...cfg, host: "https://deploy.example.com/api/pckg/add" }), null);
+    // Passwords no longer deploy.
+    const { privateKey, ...noKey } = cfg;
+    assert.match(String(validateConfig({ ...noKey, password: "p", host: "https://deploy.example.com/api/pckg/add" })), /passwords no longer deploy.*deploy-key/);
+    assert.match(String(validateConfig({ ...noKey, host: "https://deploy.example.com/api/pckg/add" })), /missing privateKey/);
 });
 
 test("secrets on: a value that would be written into the code stops the deploy, the file stays as it was", async () => {
@@ -190,7 +194,7 @@ test("deploy review: only the approved archive is installed, and the project sta
     svc.reviews = reviews;
     const deployed: { busyAtCall: boolean }[] = [];
     svc._deploy = async () => { deployed.push({ busyAtCall: !!svc.busy.get("shop") }); svc.busy.set("shop", true); svc.busy.set("shop", false); return { data: {} }; };
-    REQ_DEPLOYMENT_CONFIG.listener = async () => new Map([["shop", { name: "shop", review: { reviewers: ["lead"] } } as any]]);
+    REQ_DEPLOYMENT_CONFIG.listener = async () => new Map([["shop", { name: "shop", reviewers: ["lead"] } as any]]);
 
     // Approved A, but the pending upload is now B: nothing is installed.
     const approved = put("archive A");

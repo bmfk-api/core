@@ -128,6 +128,12 @@ Per-endpoint flags:
 | `ignoreInDocumentation` | hide from `doc/*` |
 | `ignoreHttpLogging` | keep out of the request log (polling endpoints, secrets) |
 | `independed` | register the path as is, without `baseEndPoint` |
+| `allowedIps` | only these client addresses may call it (on the endpoint, or on one method): IPs and CIDR subnets, IPv4 and IPv6 |
+
+`allowedIps: ["203.0.113.7", "10.8.0.0/24", "2001:db8::/48"]` checks `req.ip` — `X-Real-IP` from a proxy in
+`trustedProxies`, the connection's address otherwise, so a client can't fake it. Others get `403` before the
+interceptor and the handler, logged with the address. With a list on the endpoint and on a method
+(`POST: { controller, allowedIps }`), both must allow the address. An invalid entry stops the start.
 
 A handler can return an error with `throw { ...DefaultErrors.NOT_FOUND, details: "…" }` or
 `return { error: { code, message, httpStatus } }`.
@@ -584,9 +590,9 @@ app keeps working. Passkeys need the monitor on https (or `localhost`) and the p
 services' monitors in this browser. Opening one goes to that service's own monitor page, with its own users
 and 2FA.
 
-**From the deployer's hub.** Operators of the [deployer hub](#deployer-hub) open the monitor without signing in
-again: a one-time ticket from the app's control socket gives a session `deployer:<login>` with the role the
-deployer's `operators` set, for at most 1 hour, even when the app has no monitor users. Such a session can't
+**From the deployer's hub.** Users of the [deployer hub](#deployer-hub) open the monitor without signing in
+again: a one-time ticket from the app's control socket gives a session `deployer:<login>` as admin, for at
+most 1 hour, even when the app has no monitor users. Such a session can't
 add passkeys, pair a TV or restart the process.
 
 ---
@@ -707,9 +713,9 @@ The library protects four things, each in its own way:
 | Your API endpoints | your users and clients | your [interceptor](#interceptors-authentication) |
 | Monitor (`sm/*`) | your operations team | password + mandatory TOTP 2FA (or a passkey in its place), then a session token; a paired TV gets a dashboard-only token |
 | Documentation (`doc/*`) | developers and partners | login and password (a static token) |
-| Deployer (`pckg/*`) | CI and developers | deployer user + project token |
-| Deploy review (`review/*`) | reviewers | personal emailed link + login, password and TOTP 2FA |
-| Deployer hub (`hub/*`) | operators | login, password and TOTP 2FA (the reviewers' enrollment) or a passkey |
+| Deployer (`pckg/*`) | CI and developers | Ed25519 signature of a `setup.json` user with `can_deploy` + project token |
+| Deploy review (`review/*`) | `setup.json` users with `can_review` | personal emailed link + login, password and TOTP 2FA |
+| Deployer hub (`hub/*`) | `setup.json` users with `hub_access` | login, password and TOTP 2FA (the same enrollment as the review page) or a passkey |
 
 The library doesn't manage the users of your application. That's the job of your interceptor and
 database. The rest of this section is about the built-in consoles.
@@ -722,7 +728,7 @@ command on any machine with the package installed:
 ```text
 $ npx bmfk hash-password
 
-Hash a monitor password  (APIService access.monitor)
+Hash a password  (access.json monitor users, setup.json users)
 Login: ops
 Password:                      ← typed input is not shown
 Repeat password:
@@ -732,8 +738,8 @@ Repeat password:
   { "login": "ops", "password": "scrypt$16384$8$1$Rkps…$zrwU…" }
 ```
 
-- **Deployer users.** For a user in the deployer's `setup.json`, use `npx bmfk hash-password --deployer`.
-  The hash differs from a monitor hash, so they can't be swapped.
+- **The same hash** goes into a monitor user in `access.json` and a deployer `setup.json` user (the review
+  page and the hub). Deploys never use a password: they are signed with a key.
 - **Interactive only.** The password is never accepted as an argument, so it doesn't end up in shell
   history or `ps`. Without a terminal (in CI, for example), the command refuses to run.
 - **Password policy.** The minimum length is 12 characters, checked by the command.
@@ -849,13 +855,15 @@ partner's 2FA, remove `doc:<login>` from it (see above).
 
 ### 5. Deployer
 
-- **Server.** The deployer server keeps `setup.json` users as hashes (`hash-password --deployer`).
+- **Server.** `setup.json` has one entry per person: `public_key` and `can_deploy` to deploy, a password hash
+  for the review page and the hub. It holds no secret that deploys. Each project's `deployers` names who may
+  deploy it; nobody else can.
 - **Addresses.** `allowed_ips` in `setup.json` limits which addresses can use the deployer at all.
-- **Client.** The deploying machine keeps the login and either a private key (recommended) or the
-  password in `deploy.json`. Either way, the file can deploy on its own: never share it or commit it.
-- **What goes over the wire.** With a key, `Authorization: Signature kid=…, ts=…, nonce=…, sig=…`. The
+- **Client.** The deploying machine keeps the login and the private key in `deploy.json`
+  (`npx bmfk deploy-key deploy.json`). The file can deploy on its own: never share it or commit it.
+- **What goes over the wire.** `Authorization: Signature kid=…, ts=…, nonce=…, sig=…`. The
   signature is good for one request and five minutes, and covers the project, the fields and the
-  archive. With a password, `Authorization: Bearer sha256(login:password)` and `X-Deployer-Login`.
+  archive. Unsigned requests are refused.
 - **Project token.** Deploying, switching and restoring also require the project's own `token`. The
   project config on the server holds only its hash. Run `npx bmfk project-token`: it prints a new
   random token for `deploy.json` and its hash for the project config. To keep an existing token, run
@@ -924,25 +932,43 @@ The deployer is an `APIService` running on the target server with the `deployer`
 build, unpacks it, installs dependencies, writes the configuration and starts the process — as a systemd
 user unit or in pm2, see [Processes](#processes-systemd-or-pm2).
 
-The CLI is `bmfk` (`npx bmfk <command>`).
+The CLI is `bmfk` (`npx bmfk <command>`, or just `bmfk` after `npm i -g @bmfk/api`, like pm2).
 
-**On the server**, the quickest start is the wizard — in an empty folder, as the user that will own the
-deployed projects: not root, and best a user of its own without sudo, logged in over SSH with a key:
+**On a fresh server**, one command as an admin (Node.js 24+ installed for the whole system, not with nvm):
 
 ```bash
-sudo adduser --disabled-password --gecos "" bmfk && sudo loginctl enable-linger bmfk   # once, as an admin
-# then, as bmfk (ssh bmfk@server):
+sudo npx bmfk deployer-init
+```
+
+With sudo it does first what only root can, shows it as commands and asks before running them:
+
+- **the deployer's user** (`bmfk` by default): no password, no sudo, `loginctl enable-linger`;
+- **the deploy roots** (`/var/node`), owned by it;
+- **its SSH keys:** copied from the admin's `authorized_keys` or pasted. The key pair is made on your
+  computer (`ssh-keygen -t ed25519`), never on the server;
+- **`bmfk` for it without npx:** global npm packages in `~/.npm-global` (no sudo needed later);
+- **nginx**, when installed: a folder the deployer writes configs to (`/etc/nginx/node-projects`, included
+  from `conf.d`) and a sudoers rule that allows it only `systemctl reload nginx` (checked with `visudo`). Blue-green
+  switches need it.
+
+Then, as that user (`runuser`, not ssh), it installs `@bmfk/api` in `~/deployer` and asks the questions
+below, with the roots, the nginx folder and the reload command already filled in. It writes the deployer's
+nginx site, reloads nginx, and at the end runs `certbot --nginx` for its domain. Run again, it adds only what
+is missing. Root writes into the user's home only through real folders (no symlinks).
+
+**As the deployer's user** (on a server prepared by hand), in an empty folder:
+
+```bash
 npm init -y && npm i @bmfk/api
 npx bmfk deployer-init
 ```
 
 It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`; it warns when `/var/bmfk` from
 1.0/1.1 is still in use, see `bmfk data move`, and when the user is in `sudo` or `wheel`), asks how to run
-the deployer, the port, the folders, deploy users with their public keys (optional, they can wait; each
-user signs its deploys: `npx bmfk deploy-key deploy.json` on the machine that deploys keeps the private key
-in `deploy.json` and prints the public one; later `bmfk setup-config` → `k` adds a user with its key), the
-addresses allowed to deploy, the [hub](#deployer-hub) operators and the
-addresses allowed to open it, the deployer's public `https://` address (for `review_url`) and an optional
+the deployer, the port, the folders, the first users and what each may do (deploy with a public key, review,
+open the [hub](#deployer-hub) — all optional, they can wait; `npx bmfk deploy-key deploy.json` on the machine
+that deploys keeps the private key in `deploy.json` and prints the public one; later `bmfk setup-config` → `1`
+adds a user), the addresses allowed to deploy and to open the hub, the deployer's public `https://` address (for `review_url`) and an optional
 Telegram chat. It writes `bin/Main.js` and `setup.json` (mode `600`), and prints the nginx block — `pckg/`
 with `client_max_body_size` matching the archive limit, `review/` and `hub/` — and the next commands. It
 asks before replacing anything.
@@ -967,36 +993,59 @@ getDefaultOptions({
 });
 ```
 
-`setup.json` lists who may deploy. The recommended way is a **signing key** per user. Run
-`npx bmfk deploy-key` in the project: it writes an Ed25519 private key into `deploy.json` and prints the
-public key to add to the user in `setup.json` (`setup-config` → `k`: login and public key).
-Every request is then signed. A captured request can't be replayed or changed, the signature covers the
-archive's sha256, and the deployer stores no secret at all. Only signed requests are accepted by default;
-`"require_signature": false` in `setup.json` also lets users with a password (stored as a hash) in, for
-example while they get their keys. The project token is still required on top, so a deploy always proves
-which project it is meant for. The easiest way to manage users, reviewers and
-allowed addresses is `npx bmfk setup-config <folder>`, a menu that hashes passwords for you; for a
-single hash use `npx bmfk hash-password --deployer`. When sign-in fails, the deployer logs why
-(unknown login, wrong password, unsigned request, no `X-Deployer-Login`), while the client only gets
-`Unauthorized`.
+`setup.json` has **one entry per person**; what they may do is a flag, and what each right needs sits next to it:
+
+| Flag | Needs | Gives |
+|---|---|---|
+| `can_deploy` | `public_key` | deploy, switch, restore, status and history — of the projects that list the user in `deployers` |
+| `can_review` | `password`, `email` | approve or decline uploads — of the projects that list the user in `reviewers` |
+| `hub_access` | `password` | the [hub](#deployer-hub): every project, its monitor as admin |
+
+**Deploys are signed, only.** `npx bmfk deploy-key deploy.json` in the project writes an Ed25519 private key
+into `deploy.json` and prints the public key for the user's `public_key`. A captured request can't be replayed
+or changed, the signature covers the archive's sha256, and the deployer stores no secret that deploys; unsigned
+requests are refused. The project token is still required on top, so a deploy always proves which project it is
+meant for. The password (a hash from `npx bmfk hash-password`) signs the person in to the review page and the
+hub, with one 2FA for both. The easiest way to manage users is `npx bmfk setup-config <folder>`, a menu that
+hashes passwords for you. When sign-in fails, the deployer logs why (unknown login, no `can_deploy`, unsigned
+request, a bad signature), while the client only gets `Unauthorized`. A `setup.json` from before 1.5
+(`reviewers`, `operators`, `publicKey`, `require_signature`) stops the deployer with the command that converts
+it: `npx bmfk migrate-configs <folder>`.
 
 ```jsonc
 {
   "users": [
-    { "login": "ci", "publicKey": "MCowBQYDK2VwAyEA…" },          // signs its requests
-    { "login": "igor", "password": "scrypt$16384$8$1$…" }          // password: only with require_signature false
+    { "login": "ci", "public_key": "MCowBQYDK2VwAyEA…",                 // from npx bmfk deploy-key
+      "can_deploy": true, "can_review": false, "hub_access": false },
+    { "login": "igor", "public_key": "MCowBQYDK2VwAyEA…", "password": "scrypt$16384$8$1$…", "email": "igor@example.com",
+      "can_deploy": true, "can_review": true, "hub_access": true }
   ],
-  "require_signature": false,                     // omit it (default): signed requests only
   "allowed_ips": ["203.0.113.7", "10.8.0.0/24"],  // who may deploy; IPs and CIDR subnets, IPv4/IPv6
+  "hub_allowed_ips": ["10.8.0.0/24"],             // optional: who may open the hub
+  "deploy_roots": ["/var/node", "/var/www"],      // where projects may go; required — the deployer doesn't start without it
+  "nginx_dirs": ["/etc/nginx/node-projects"],     // where project nginx files may be written
+  "secrets_roots": ["/etc/node-secrets"],         // where secrets files may go besides the data folder
+  "switch_commands": ["/usr/sbin/nginx -s reload"],  // what may run after a blue-green switch
   "watchdog": true,                               // crash, readiness and health alerts of the projects
-  "review_url": "https://deployer.example.com/api/review/html",  // optional, for deploy review: https only
-  "operators": [                                  // optional: the deployer hub
-    { "login": "igor", "password": "scrypt$16384$8$1$…", "projects": { "*": "admin" } }
-  ]
+  "review_url": "https://deployer.example.com/api/review/html"  // optional, for deploy review: https only
 }
 ```
 
-`allowed_ips` is checked before the credentials, for deploy, activate, status, backups and restore.
+`allowed_ips` is checked before the signature, for deploy, activate, status, backups and restore.
+
+**Bounds.** A project's `destination` must be inside one of `deploy_roots` (not the root itself),
+`nginx.config_dir` one of `nginx_dirs`, `secrets.dir`/`secrets.file` inside `secrets_roots`, and
+`bluegreen.on_switch` one of `switch_commands` word for word. Paths are compared after resolving symlinks;
+projects can't overlap each other or the deployer's folders; system folders can't be roots. Checked at start,
+on every deploy, switch and restore (`403`), in the hub, `project-config` and `approve`. `setup-config` → `b`
+sets them; `migrate-configs` takes them from your projects for you to check.
+
+**Two more rights:** `can_admin` (needs `hub_access`) proposes new projects
+and users in the hub; `can_approve` approves them on the server: `npx bmfk approve` in the deployer's folder asks
+your login and 2FA code, shows each proposal with what the deployer would refuse, asks for the config values
+(never sent from the browser) and applies or declines it. Nobody approves their own proposal or a change of their own user;
+`can_admin`/`can_approve` can be proposed like other rights (the first approver is set in the file). Proposals wait in `<projects_path>/.pending/` (`600`, never
+read by the deployer) for at most 14 days; every decision goes to the deploy journal.
 
 **Telegram.** With `telegram` in `setup.json` the deployer posts one message per event to a chat: deploy
 done, a failed step (backup, unpack, migrate, start, nginx, liveness), switch and rollback, restore, a deploy
@@ -1024,7 +1073,8 @@ rejects the whole change, and the previous setup stays in force.
 A project config (`projects_path/<name>.json`). The easiest way to make one is `npx bmfk project-config`
 in the deployer's folder: it asks for everything below, generates the token, takes config values as
 hidden input, checks the result against the deployer's schema, and saves the project config into the
-deployer's projects folder and a matching `deploy.json`, both with permissions `600`. The config generator
+deployer's projects folder and a matching `deploy.json`, both with permissions `600`. It lists the users of
+the deployer's `setup.json` who may deploy and review, to pick by number. The config generator
 on the site, [bmfk.net/configure](https://bmfk.net/configure), makes the same files in the browser.
 
 ```jsonc
@@ -1038,13 +1088,16 @@ on the site, [bmfk.net/configure](https://bmfk.net/configure), makes the same fi
   "migrate": false,   // run `npm run migrate` before the process starts
   "omitDev": false,   // true: install without devDependencies (npm ci --omit=dev)
   "config": { "DB_HOST": "…" },  // substituted into the shipped config placeholders _{{DB_HOST}}_
-  "users": ["ci"],                // optional: only these deployer users may deploy, switch and restore it
+  "deployers": ["ci", "igor"],     // who may deploy, switch and restore it: setup.json users with can_deploy; nobody else
   "allowed_ips": ["10.8.0.0/24"]  // optional: only from these addresses, on top of setup.json allowed_ips
 }
 ```
 
-Requests for the project from other users or addresses get `403`, with the reason in the log. Unknown logins
-and address lists that don't parse are reported at start; a broken address list refuses everything.
+Requests for the project from other users or addresses get `403`, with the reason in the log; a project without
+`deployers` can't be deployed by anyone. Logins that aren't users with `can_deploy` and address lists that don't
+parse are reported at start; a broken address list refuses everything. `reviewers` (and `review`) make uploads
+wait for approval, see [Deploy review](#deploy-review). A config from before 1.5 (`users`, `review.reviewers`)
+is ignored, with the command that converts it in the log: `npx bmfk migrate-configs <folder>`.
 
 The `name` becomes the deployed `package.json` name, the data folder `~/.bmfk/<name>` and part of the
 state, backup, unit and secrets file names. So it is restricted: lowercase letters, digits, `.`, `_` and `-`,
@@ -1156,7 +1209,7 @@ entry file is still `bin/`. `./bin` itself is not changed.
 | Command | What it does |
 |---|---|
 | `bmfk wizards` | list every interactive wizard below with what it does, and run one |
-| `bmfk deployer-init [folder]` | set up a deployer on this server: service, systemd unit or pm2 file, `setup.json`, nginx block |
+| `bmfk deployer-init [folder]` | set up a deployer on this server: service, systemd unit or pm2 file, `setup.json`, nginx block; with sudo also its user, roots, SSH keys, nginx folder and reload rule |
 | `bmfk ps …` | the processes under systemd: list, logs, restart, start at boot — see [`bmfk ps`](#bmfk-ps) |
 | `bmfk data move [--yes]` | move the data folders from `/var/bmfk` (1.0/1.1) to `~/.bmfk`, see [Data folder](#data-folder) |
 | `bmfk deploy [config]` | build and upload the project |
@@ -1165,12 +1218,13 @@ entry file is still `bin/`. `./bin` itself is not changed.
 | `bmfk history [config] [--all] [-n N]` | the deploy journal: who deployed, switched, restored what and when |
 | `bmfk backups [config]` | list backups |
 | `bmfk restore [config] [backup] [--yes]` | restore a backup |
-| `bmfk hash-password [--deployer]` | hash a password for the monitor or `setup.json` |
+| `bmfk hash-password` | hash a password for the monitor or a `setup.json` user |
 | `bmfk project-token [--hash]` | generate a project token and its hash, or hash an existing token |
 | `bmfk project-config` | build a project config for the deployer step by step (plus a `deploy.json` skeleton) |
 | `bmfk access-config [file]` | create or edit `access.json`: monitor and documentation users, roles, passwords, allowed addresses |
-| `bmfk migrate-configs [folder] [--yes]` | hash the secrets of old `setup.json`, project configs and `access.json` files in place |
-| `bmfk setup-config [file\|folder]` | edit the deployer's `setup.json`: add, rename or remove users, change passwords, reviewers, hub operators, allowed IPs, the hub's addresses |
+| `bmfk migrate-configs [folder] [--yes]` | convert `setup.json` and project configs to the 1.5 format; hash plain secrets in them and in `access.json` files |
+| `bmfk setup-config [file\|folder]` | edit the deployer's `setup.json`: users and what they may do, keys, passwords, bounds, allowed IPs, the hub's addresses |
+| `bmfk approve [folder]` | approve or decline projects and users proposed in the hub (`can_approve` + 2FA) |
 | `bmfk deploy-key [deploy.json]` | generate a signing key: private key into `deploy.json`, public key for `setup.json` |
 
 To pass a config path through npm, use `--`: `npm run deploy -- deploy/prod.json`.
@@ -1474,15 +1528,17 @@ credentials alone can't change production.
 
 ### Setup
 
-Reviewers are defined in the deployer's `setup.json`. Their passwords are hashes made with
-`npx bmfk hash-password`, and they set up 2FA at the first sign-in. `review_url` is the address of
+Reviewers are `setup.json` users with `can_review`, a password hash made with
+`npx bmfk hash-password` and an email; they set up 2FA at the first sign-in. `review_url` is the address of
 the review page, as reviewers reach it:
 
 ```jsonc
 {
-  "reviewers": [
-    { "login": "lead", "password": "scrypt$16384$8$1$…", "email": "lead@example.com" },
-    { "login": "cto",  "password": "scrypt$16384$8$1$…", "email": "cto@example.com" }
+  "users": [
+    { "login": "lead", "password": "scrypt$16384$8$1$…", "email": "lead@example.com",
+      "can_deploy": false, "can_review": true, "hub_access": true },
+    { "login": "cto",  "password": "scrypt$16384$8$1$…", "email": "cto@example.com",
+      "can_deploy": false, "can_review": true, "hub_access": false }
   ],
   "review_url": "https://deployer.example.com/api/review/html",
   "notifier": { "URL": "…", "KEY": "…" },      // sends the emails
@@ -1490,18 +1546,19 @@ the review page, as reviewers reach it:
 }
 ```
 
-A project opts in from its config:
+A project opts in by listing its reviewers — `setup.json` users with `can_review`:
 
 ```jsonc
-"review": { "reviewers": ["lead", "cto"], "mode": "all", "ttlHours": 24 }
+"reviewers": ["lead", "cto"],
+"review": { "mode": "all", "ttl_hours": 24 }     // optional
 ```
 
-- **`mode`.** With `"any"`, one accept is enough; with `"all"`, every reviewer must accept. Either
+- **`mode`.** With `"any"` (default), one accept is enough; with `"all"`, every reviewer must accept. Either
   way, a single decline rejects the upload.
-- **`ttlHours`.** How long the links stay valid: 1 to 168 hours, 24 by default.
+- **`ttl_hours`.** How long the links stay valid: 1 to 168 hours, 24 by default.
 
-If a project's review can't work (an unknown reviewer, no `review_url`, no notifier), the deployer says
-so at startup and refuses that project's uploads until it is fixed.
+If a project's review can't work (a reviewer who isn't a user with `can_review`, no `review_url`, no
+notifier), the deployer says so at startup and refuses that project's uploads until it is fixed.
 
 ### How it works
 
@@ -1519,7 +1576,7 @@ so at startup and refuses that project's uploads until it is fixed.
 5. **A new upload** replaces the pending one. Every old link and every open review session stop
    working, and reviewers get new links.
 
-Undecided uploads expire after `ttlHours`, and their archive is removed.
+Undecided uploads expire after `ttl_hours`, and their archive is removed.
 
 ### What the diff shows and hides
 
@@ -1550,7 +1607,7 @@ All review data lives in `<projects_path>/.review/`, with permissions `600`:
 | `<project>.history.jsonl` | every upload, decision and result, with IP addresses and the archive SHA-256 |
 | `<project>.pending.*` | the archive waiting for review and its state |
 | `<project>.last.tgz` | the raw archive of the last successful deploy, the "before" of the next diff |
-| `reviewers-2fa.json` | reviewers' 2FA enrollments, shared with hub operators of the same login |
+| `reviewers-2fa.json` | the 2FA enrollments of the deployer's users, shared by the review page and the hub |
 
 To reset a reviewer's 2FA, delete their entry from `reviewers-2fa.json`. It is read at every sign-in,
 so no restart is needed.
@@ -1565,40 +1622,41 @@ status (OK, warning, critical, down), each process or blue-green slot — versio
 minute, event loop p99, heap, memory — and open health alerts, refreshed every 15 s, trouble first. The
 figures come over the apps' control sockets; no network connection to the apps.
 
-Who may use it is a list of its own in `setup.json`:
+Who may use it: `setup.json` users with `hub_access` and a password — they see **every project** and open each
+monitor **as admin**, so give it only to people who may manage every project.
 
 ```jsonc
-"operators": [
-  { "login": "igor", "password": "scrypt$16384$8$1$…", "projects": { "*": "admin" } },
-  { "login": "ann",  "password": "scrypt$16384$8$1$…", "projects": { "shop": "it", "blog": "analytic" } }
+"users": [
+  { "login": "igor", "password": "scrypt$16384$8$1$…", "can_deploy": false, "can_review": true, "hub_access": true }
 ]
 ```
 
-- **`projects`**: project name, or `"*"` for every project → the role in that project's monitor (`admin`,
-  `it`, `analytic`). Projects not listed are not shown.
-- **Sign-in:** login, password (a hash) and a TOTP code, enrolled at the first sign-in. The 2FA file is the
-  reviewers' (`.review/reviewers-2fa.json`): a reviewer with the same login uses the same code. Lockout after 10
-  failures; sessions end after 15 min idle or 8 h; an operator removed from `setup.json` is signed out at once.
+- **Sign-in:** login, password (a hash) and a TOTP code, enrolled at the first sign-in. The review page uses the
+  same password and the same 2FA (`.review/reviewers-2fa.json`). Lockout after 10 failures; sessions end after
+  15 min idle or 8 h; a user who loses `hub_access` is signed out at once.
 - **Face ID / Touch ID:** add a passkey in the hub with a fresh code; then login + password + passkey instead of
   the code. Needs https (or localhost). Kept in `<projects_path>/.hub/passkeys.json`.
 - **Open monitor:** the deployer asks the app over its control socket for a one-time ticket (60 s) and opens
   `<monitor>#sso=<ticket>`. The fragment never reaches a server log; the monitor takes it out of the address
-  bar and opens a session `deployer:<login>` with the operator's role, for at most 1 hour. Signing out of the
+  bar and opens a session `deployer:<login>` as admin, for at most 1 hour. Signing out of the
   hub ends these sessions.
 - **Where the monitor is:** `monitor_url` in the project config (https only), else `https://<nginx.domain>`
   with the app's monitor path.
 
-`bmfk setup-config` adds, changes and removes operators. **History** (in the header, or on a project's card)
-shows the [deploy journal](#deploy-journal) of the operator's projects.
+`bmfk setup-config` adds users and changes what they may do. **History** (in the header, or on a project's card)
+shows the [deploy journal](#deploy-journal).
 
 - **New project (+):** every setting of a project config, step by step with hints — process (systemd or
   pm2), config as key/value pairs and the secrets file, deploy steps, blue-green slots, nginx, health checks,
-  monitor URL, review, emails and phones, who may deploy it and from where. Checked as the deployer checks it;
-  given as a command to paste over SSH, the deployer user's public key and `deploy.json`. Config values and the
-  signing key stay in the browser; the hub writes nothing on the server.
-- **Users and secrets (key button):** a login, a strong password and the entry to paste for a deployer user
-  (Ed25519 pair made in the browser), a reviewer, an operator, a monitor or documentation user (`access.json`),
-  a project token or a microservice key. Passwords are hashed on the deployer; nothing is stored or logged.
+  monitor URL, reviewers, emails and phones, deployers and their addresses. Checked as the deployer checks it;
+  given as a command to paste over SSH, the deploy user's `setup.json` entry and `deploy.json`. Config values and
+  the signing key stay in the browser; the hub writes nothing on the server.
+  With `can_admin`, **Send to the server for approval** puts it (and the deploy user's new key) into the
+  proposals for `bmfk approve` instead.
+- **Users and secrets (key button):** a deployer user with what they may do (an Ed25519 pair made in the browser
+  to deploy, a strong password to review and open the hub), a monitor or documentation user (`access.json`), a
+  project token or a microservice key. Passwords are hashed on the deployer; nothing is stored or logged. With
+  `can_admin`, a deployer user (new, or a change of one) can be sent for approval too.
 
 ---
 
@@ -1679,17 +1737,20 @@ What has to survive restarts and deploys lives in one folder per project, outsid
 ### What you get by default
 
 - **Credentials.** Monitor and deployer passwords are stored as salted scrypt hashes, and plain text in
-  configs is refused. Comparisons run in constant time. Verifying a deployer request costs at most one
-  scrypt computation, so the deployer can't be used to burn CPU.
+  configs is refused. Comparisons run in constant time. Deploys are signed with Ed25519 only: the deployer
+  keeps public keys, no secret that deploys.
 - **Monitor access.** Mandatory TOTP 2FA (a passkey can stand in for the code), short-lived sessions,
   account lockout, roles, and the password asked again before a restart. A TV gets a dashboard-only token
   that an admin approves and revokes.
-- **Deployer hub.** Operators sign in with a password and 2FA or a passkey, behind `hub_allowed_ips`.
+- **Deployer hub.** Users with `hub_access` sign in with a password and 2FA or a passkey, behind `hub_allowed_ips`.
   Opening a project's monitor uses a one-time ticket over the app's control socket (60 s, never in a server
-  log). The hub writes nothing on the server: new projects and credentials are text to paste over SSH.
+  log). The hub writes nothing that runs: new projects and users are text to paste over SSH, or proposals that
+  someone else with `can_approve` approves on the server with their 2FA (`bmfk approve`).
+- **Bounds.** `setup.json` lists where projects may go (`deploy_roots`), where nginx and secrets files may be
+  written, and which commands may run after a switch; `deploy_roots` is required.
 - **Deploy journal.** Every deploy, switch, rollback, restore, review decision and project config change is
-  recorded with user, address, outcome and archive hash (append-only, `600`). A project can limit who may
-  deploy it (`users`) and from where (`allowed_ips`).
+  recorded with user, address, outcome and archive hash (append-only, `600`). A project names who may
+  deploy it (`deployers`; nobody when it names no one) and from where (`allowed_ips`).
 - **Data in logs.** Card data and secrets are redacted when logs are written and when they are viewed
   through the monitor. Logged objects are never modified.
 - **Client IP.** Proxy headers are trusted only from `trustedProxies`, so clients can't spoof their

@@ -65,8 +65,25 @@ Register the class in `endpoints` of the service options.
 | `ignoreInDocumentation` | hide from `doc/*` |
 | `ignoreHttpLogging` | keep out of the request log (polling endpoints, secrets) |
 | `independed` | register the path as is, without `baseEndPoint` |
+| `allowedIps` | only these client addresses may call it: IPs and CIDR subnets, IPv4 and IPv6; see below |
 
-## Returning errors
+## Only from certain addresses
+
+```ts
+{ endpoint: "notify", handler: this.notify, allowedIps: ["203.0.113.7", "10.8.0.0/24", "2001:db8::/48"] }
+{ endpoint: "refund", handler: {
+    GET: this.list,
+    POST: { controller: this.refund, allowedIps: ["10.8.0.5"] },   // a method narrows the endpoint's list
+} }
+```
+
+- **The address checked** is `req.ip`: `X-Real-IP` when the request comes through a proxy in
+  [`trustedProxies`](/docs/options) (nginx on the same host, by default), the connection's address otherwise. A
+  client can't pass the check by sending `X-Real-IP` itself. Behind nginx, set
+  `proxy_set_header X-Real-IP $remote_addr;`.
+- **Others get `403`** before the interceptor, validation and the handler, with the address in the log.
+- **Both lists**, when the endpoint and the method have one, must allow the address.
+- **An invalid entry** (`10.8.0.0/33`, a host name) stops the start with the endpoint's path.
 
 Throw or return an error object; both produce the standard error envelope.
 

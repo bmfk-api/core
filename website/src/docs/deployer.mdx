@@ -5,30 +5,48 @@ only what is signed for it.
 
 ## On the server
 
-The quickest start is the wizard — in an empty folder, as the user that will own the deployed projects: not
-root, and best a user of its own without sudo, logged in over SSH with a key:
+On a fresh server, one command as an admin (Node.js 24+ installed for the whole system, not with nvm):
 
 ```bash
-sudo adduser --disabled-password --gecos "" bmfk && sudo loginctl enable-linger bmfk   # once, as an admin
-# then, as bmfk (ssh bmfk@server):
+sudo npx {{cli}} deployer-init
+```
+
+With sudo it first does what only root can, shows it as commands and asks before running them:
+
+- **the deployer's user** (`bmfk` by default): no password, no sudo, `loginctl enable-linger`;
+- **the deploy roots** (`/var/node`), owned by it;
+- **its SSH keys:** copied from the admin's `authorized_keys` or pasted. The key pair is made on your computer
+  (`ssh-keygen -t ed25519`), never on the server;
+- **`{{cli}}` without npx** for that user, like pm2: global npm packages in `~/.npm-global`, no sudo needed later;
+- **nginx**, when installed: a folder the deployer writes configs to (`/etc/nginx/node-projects`, included from
+  `conf.d`) and a sudoers rule that allows it only `systemctl reload nginx`, checked with `visudo`. Blue-green
+  switches need it.
+
+Then, as that user (`runuser`, not ssh), it installs `{{pkg}}` in `~/deployer` and asks the questions below, with
+the roots, the nginx folder and the reload command filled in. It writes the deployer's own nginx site, reloads
+nginx, and at the end runs `certbot --nginx` for its domain. Run again, it adds only what is missing. Root writes
+into the user's home only through real folders, never through a symlink.
+
+On a server prepared by hand: as the deployer's user, in an empty folder:
+
+```bash
 npm init -y && npm i {{pkg}}
 npx {{cli}} deployer-init
 ```
 
 It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`; it warns when `/var/bmfk` from
 1.0/1.1 is still in use, see `{{cli}} data move`, and when the user is in `sudo` or `wheel`), asks how to run the
-deployer, the port, the folders, deploy users with their public keys (optional: they can be added later), the
-addresses allowed to deploy, the
-[hub](/docs/hub) operators and the addresses allowed to open it, the deployer's public `https://` address (for
+deployer, the port, the folders, the first [users](#who-may-do-what-setupjson) and what each may do (deploy with
+a public key, review, open the [hub](/docs/hub) — all optional, they can be added later), the addresses allowed to
+deploy and to open the hub, the deployer's public `https://` address (for
 `review_url`) and an optional Telegram chat. It writes `bin/Main.js` and `setup.json` (mode `600`), and prints
 the nginx block — `pckg/` with `client_max_body_size` matching the archive limit, `review/` and `hub/` — and
 the next commands. It asks before replacing anything.
 
 **The public key** is the deploy user's own: each user signs its deploys, and the deployer keeps only the public
 half. On the machine that deploys (CI, a laptop), in the project, `npx {{cli}} deploy-key deploy.json` writes the
-private key into `deploy.json` (keep it out of git) and prints the public one. Without a key yet, skip the step:
-the deployer starts with nobody allowed to deploy; add users later with `{{cli}} setup-config` → `k` (login and
-public key), or the hub's key button.
+private key into `deploy.json` (keep it out of git) and prints the public one. Without a key yet, skip it: add
+the user later with `{{cli}} setup-config` → `1` (or `k` for an existing user), or the hub's key button.
 
 - **On Linux the deployer runs as a systemd user unit** by default, `bmfk-deployer.service`: the wizard writes,
   enables and starts it, then runs `npx {{cli}} ps startup` to check the start at boot. pm2 is not needed then.
@@ -49,34 +67,90 @@ getDefaultOptions({
 });
 ```
 
-### Who may deploy: setup.json
+### Who may do what: setup.json
 
-The recommended way is a **signing key per user**. `npx {{cli}} deploy-key`, run in the project, writes an
-Ed25519 private key into `deploy.json` and prints the public key for `setup.json`.
+One entry per person. What they may do is a flag; what each right needs sits next to it:
 
 ```jsonc
 {
   "users": [
-    { "login": "ci", "publicKey": "MCowBQYDK2VwAyEA…" },          // signs its requests
-    { "login": "igor", "password": "scrypt$16384$8$1$…" }          // password: only with require_signature false
+    { "login": "ci", "public_key": "MCowBQYDK2VwAyEA…",                 // from npx {{cli}} deploy-key
+      "can_deploy": true, "can_review": false, "hub_access": false },
+    { "login": "igor", "public_key": "MCowBQYDK2VwAyEA…", "password": "scrypt$16384$8$1$…", "email": "igor@example.com",
+      "can_deploy": true, "can_review": true, "hub_access": true }
   ],
-  "require_signature": false,                                       // omit it (default): signed requests only
   "allowed_ips": ["203.0.113.7", "10.8.0.0/24"],
   "hub_allowed_ips": ["10.8.0.0/24"],                              // optional: who may open the hub, see Deployer hub
+  "deploy_roots": ["/var/node", "/var/www"],                       // where projects may go — see Bounds
+  "nginx_dirs": ["/etc/nginx/node-projects"],
+  "switch_commands": ["/usr/sbin/nginx -s reload"],
   "watchdog": true,                                                // crash, readiness and health alerts of the projects
-  "review_url": "https://deployer.example.com/api/review/html",  // optional, for deploy review: https only
-  "operators": [                                                   // optional: the hub, see Deployer hub
-    { "login": "igor", "password": "scrypt$16384$8$1$…", "projects": { "*": "admin" } }
-  ]
+  "review_url": "https://deployer.example.com/api/review/html"   // optional, for deploy review: https only
 }
 ```
 
-- **Signed requests.** A captured request can’t be replayed or changed, the signature covers the archive’s
-  sha256, and the deployer stores no secret at all.
-- **Signed requests only, by default.** `require_signature: false` also lets password users in, while they get keys.
-- **`allowed_ips`** is checked before the credentials for every deployer call. Other addresses get `403`.
-- **Reloaded on change.** An invalid entry rejects the whole change, and the previous setup stays in force.
+| Flag | Needs | Gives |
+|---|---|---|
+| `can_deploy` | `public_key` | deploy, switch, restore, status and history — of the projects that list the user in `deployers` |
+| `can_review` | `password`, `email` | approve or decline uploads — of the projects that list the user in `reviewers` |
+| `hub_access` | `password` | the [hub](/docs/hub): every project, its monitor as admin |
+| `can_admin` | `hub_access` | propose new projects and users (or changes of users) in the hub |
+| `can_approve` | `password` (for the 2FA) | approve or decline those proposals on the server: `npx {{cli}} approve` |
+
+The first `can_approve` is set by editing `setup.json` on the server (or `{{cli}} setup-config` there); after that,
+both rights can also be proposed in the hub and approved like any other.
+
+- **Deploys are signed, only.** `deploy.json` holds the private key; the deployer keeps the public one. A captured
+  request can't be replayed or changed, the signature covers the archive's sha256, and the deployer stores no
+  secret that deploys. There are no deploy passwords.
+- **One password and one 2FA** for the review page and the hub: a hash from `npx {{cli}} hash-password`, the 2FA
+  set up at the first sign-in.
+- **`allowed_ips`** is checked before the signature for every deployer call. Other addresses get `403`.
+- **Reloaded on change.** An invalid entry rejects the whole change, and the previous setup stays in force. What
+  keeps a user from doing what their flags say (a missing key, email or password) is said in the log.
 - **Failures are explained in the server log**, while the client only gets `Unauthorized`.
+- **A `setup.json` from before 1.5** (`reviewers`, `operators`, `publicKey`, `require_signature`) stops the
+  deployer with the command that converts it: `npx {{cli}} migrate-configs <folder>`.
+
+### Bounds: where projects may go
+
+`setup.json` says where projects may go; a project config can't widen it.
+
+| Setting | A project's | must be |
+|---|---|---|
+| `deploy_roots` | `destination` | inside one of them (not the root itself) |
+| `nginx_dirs` | `nginx.config_dir` | one of them, or inside one |
+| `secrets_roots` | `secrets.dir`, `secrets.file` | inside one of them (without them, only the data folder) |
+| `switch_commands` | `bluegreen.on_switch` | one of them, word for word |
+
+- **`deploy_roots` is required.** Without it the deployer doesn't start; nothing is allowed by default.
+- **Real paths.** Symlinks are resolved before the check, so a link inside a root can't lead out of it.
+- **No overlaps.** Two projects can't share a folder or sit inside each other, and none may touch the deployer's
+  own folders.
+- **System folders** (`/`, `/etc`, `/usr`, `/var`, `/home`, …) can't be roots, and nothing below `/usr`, `/bin`,
+  `/boot`, `/proc`, `/sys`, `/dev`, `/run` can be; code can't go below `/etc` or `/root`. A setup with such a
+  root is refused as a whole.
+- **Checked everywhere:** at start (in the log), on every deploy, switch and restore (`403`), in the hub, in
+  `{{cli}} project-config` and in `{{cli}} approve`. `{{cli}} setup-config` → `b` sets them; `deployer-init` asks;
+  `migrate-configs` takes them from the projects you have, for you to check.
+
+### Proposals from the hub: bmfk approve
+
+A user with `can_admin` can, in the [hub](/docs/hub), send a new project or a user (new, or new rights, key,
+password or email of one) **for approval**. Nothing changes yet: the proposal waits in
+`<projects_path>/.pending/` (`600`), a folder the deployer never reads. On the server:
+
+```bash
+npx {{cli}} approve          # in the deployer's folder
+```
+
+It asks your login (a user with `can_approve`) and your 2FA code — the one of the hub and the review page; a code
+works once, here or there —
+then lists the proposals, shows each one (the whole project config, or the user's changes field by field) with
+what the deployer would refuse, and applies or declines it. Config values were never sent from the browser: you
+type them in here, hidden. **Nobody approves their own proposal** or a change
+of their own user; a proposal that gives `can_admin` or `can_approve` is called out. Each decision goes to the [deploy journal](#deploy-journal) with who proposed, from where, and who
+decided. Proposals not decided within 14 days are removed.
 
 ### Telegram notifications
 
@@ -96,8 +170,8 @@ The bot must be a member of the chat. The token is a secret: keep `setup.json` a
 leaks, revoke it in @BotFather. It is sent only to `api.telegram.org` and never written to logs or the
 monitor's journal. Changes apply without a restart; a failed send is logged and never stops a deploy.
 
-`npx {{cli}} setup-config <folder>` edits users, reviewers, [hub operators](/docs/hub) and allowed addresses
-from a menu and hashes passwords for you.
+`npx {{cli}} setup-config <folder>` adds, changes and removes users and what they may do, and the allowed
+addresses, from a menu, and hashes passwords for you.
 
 <Callout kind="warn" title="Behind nginx">
 Pass the real client address: `proxy_set_header X-Real-IP $remote_addr;`. Never add `127.0.0.1` to
@@ -108,7 +182,8 @@ Pass the real client address: `proxy_set_header X-Real-IP $remote_addr;`. Never 
 
 `npx {{cli}} project-config` asks for everything, generates the token, takes config values as hidden input,
 checks the result against the deployer’s schema and saves both the project config and a matching
-`deploy.json` with permissions `600`. The [config generator](/configure) makes the same files in the browser.
+`deploy.json` with permissions `600`. Run in the deployer's folder, it lists the users of `setup.json` who may
+deploy and review, to pick by number, and takes the upload address from `review_url`. The [config generator](/configure) makes the same files in the browser.
 
 ```jsonc
 {
@@ -122,15 +197,19 @@ checks the result against the deployer’s schema and saves both the project con
   "omitDev": false,   // true: install without devDependencies (npm ci --omit=dev)
   "config": { "DB_HOST": "…" },  // substituted into the shipped placeholders _{{DB_HOST}}_
   "monitor_url": "https://my-service.example.com/api/sm/html",  // optional: what the hub opens
-  "users": ["ci"],                  // optional: only these deployer users may deploy it
+  "deployers": ["ci", "igor"],      // who may deploy it: setup.json users with can_deploy; nobody else
   "allowed_ips": ["10.8.0.0/24"]     // optional: only from these addresses, on top of setup.json
 }
 ```
 
-- **`users` and `allowed_ips`** narrow who may deploy, switch and restore this project. Both are checked after
-  the deployer's own sign-in and `allowed_ips` from `setup.json`; anything else gets `403`, with the reason in
-  the log. A login that isn't in `setup.json`, or an address list that doesn't parse, is reported at start — and
-  a broken address list refuses every request for that project rather than letting it through.
+- **`deployers` and `allowed_ips`** decide who may deploy, switch and restore this project. Both are checked after
+  the signature and `allowed_ips` from `setup.json`; anything else gets `403`, with the reason in the log. A project
+  without `deployers` can't be deployed by anyone. A login that isn't a `setup.json` user with `can_deploy`, or an
+  address list that doesn't parse, is reported at start — and a broken address list refuses every request for that
+  project rather than letting it through.
+- **`reviewers`** (and `review`) make uploads wait for approval: see [Deploy review](/docs/deploy-review).
+- **A config from before 1.5** (`users`, `review.reviewers`) is ignored, with the command that converts it in the
+  log: `npx {{cli}} migrate-configs <folder>`.
 
 The `name` becomes the deployed `package.json` name, the data folder `~/.bmfk/<name>` and part of the
 state, backup, unit and secrets file names. So it is restricted: lowercase letters, digits, `.`, `_` and `-`,
@@ -243,7 +322,7 @@ names of the settings and config keys that changed (never their values).
 | Command | What it does |
 |---|---|
 | `{{cli}} wizards` | list every interactive wizard and run one |
-| `{{cli}} deployer-init [folder]` | set up a deployer on this server: service, systemd unit or pm2 file, `setup.json`, nginx block |
+| `{{cli}} deployer-init [folder]` | set up a deployer on this server: service, systemd unit or pm2 file, `setup.json`, nginx block; with sudo also its user, roots, SSH keys, nginx folder and reload rule |
 | `{{cli}} ps …` | the processes under systemd: list, logs, restart, start at boot — see [Processes](/docs/processes#bmfk-ps) |
 | `{{cli}} data move [--yes]` | move data folders from `/var/bmfk` (1.0/1.1) to `~/.bmfk`, see [Data folder](/docs/options#data-folder) |
 | `{{cli}} deploy [config]` | build and upload the project |
@@ -252,12 +331,13 @@ names of the settings and config keys that changed (never their values).
 | `{{cli}} history [config] [--all] [-n N]` | the deploy journal: who deployed, switched, restored what and when |
 | `{{cli}} backups [config]` | list backups |
 | `{{cli}} restore [config] [backup] [--yes]` | restore a backup |
-| `{{cli}} hash-password [--deployer]` | hash a password for the monitor or `setup.json` |
+| `{{cli}} hash-password` | hash a password for the monitor or a `setup.json` user |
 | `{{cli}} project-token [--hash]` | a project token and its hash, or hash an existing one |
 | `{{cli}} project-config` | build a project config step by step, plus a `deploy.json` |
 | `{{cli}} access-config [file]` | create or edit `access.json` |
-| `{{cli}} migrate-configs [folder] [--yes]` | hash plain-text secrets in existing config files, in place |
-| `{{cli}} setup-config [file\|folder]` | edit `setup.json`: users, keys, reviewers, hub operators, allowed IPs, the hub's addresses |
+| `{{cli}} migrate-configs [folder] [--yes]` | convert `setup.json` and project configs to the 1.5 format and hash plain-text secrets, in place |
+| `{{cli}} setup-config [file\|folder]` | edit `setup.json`: users and what they may do, keys, passwords, bounds, allowed IPs, the hub's addresses |
+| `{{cli}} approve [folder]` | approve or decline projects and users proposed in the hub (`can_approve` + 2FA) |
 | `{{cli}} deploy-key [deploy.json]` | a deploy signing key: private into `deploy.json`, public for `setup.json` |
 | `{{cli}} ms-key` | a signing key pair for [microservice calls](/docs/microservices) |
 

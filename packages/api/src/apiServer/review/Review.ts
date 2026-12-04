@@ -28,7 +28,7 @@ export class Review extends BaseEndpoint {
 
     constructor(private deployer: DeployerService, private apiServiceOptions: APIServiceOptions) {
         super("review");
-        this.auth = new ReviewAuth(deployer.reviews, () => (deployer.setup?.reviewers ?? []) as any,
+        this.auth = new ReviewAuth(deployer.reviews, () => (deployer.setup?.users ?? []).filter(u => u?.can_review) as any,
             `${apiServiceOptions.projectName || "Deployer"} review`);
         // Bodies carry link tokens, passwords and TOTP codes: kept out of the request log.
         this.registerEndpoints([

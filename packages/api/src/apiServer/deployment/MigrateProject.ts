@@ -382,7 +382,8 @@ export async function MigrateProject(args: string[]): Promise<void> {
     console.log("  - Services that call each other move to 1.0 together: 6.x and 1.0 can't call each other.");
     console.log("  - REQ_DB field options built at run time (not written as { value, system: … } in the code) need dbField() by hand;");
     console.log("    a plain { value, … } object now fails with an error that names the field.");
-    console.log("  - Deploy with a 1.0 deployer: copy setup.json, the project configs and <project>_state_.json into its folders.");
+    console.log("  - Deploy with a 1.0 deployer: copy setup.json, the project configs and <project>_state_.json into its folders,");
+    console.log("    then convert them: npx bmfk migrate-configs <folder>. Deploys are signed only: npx bmfk deploy-key deploy.json.");
     console.log("  - Node.js 24 or later on the servers.");
 
     if (!write) {

@@ -1,6 +1,5 @@
 // Shared bits for the deployer CLI commands (backups, restore).
 
-import crypto from "crypto";
 import { ErrorUtils } from "../structures/DefaultErrors";
 import { IDeployerConfig } from "./resolveConfig";
 import { InterceptorSignedAuth } from "../interceptors/InterceptorSignedAuth";
@@ -13,20 +12,14 @@ export function deployerUrl(opt: IDeployerConfig, endpoint: string): string {
     throw new Error(`Cannot derive the ${endpoint} URL from host "${opt.host}" — make sure "host" ends with /add.`);
 }
 
-export function authHeader(opt: IDeployerConfig): string {
-    return "Bearer " + crypto.createHash("sha256").update(opt.username + ":" + opt.password).digest("hex");
-}
-
 /**
- * Headers for ONE deployer call. With a privateKey in deploy.json the request is signed
- * (InterceptorSignedAuth): the signature covers this url, these fields and the uploaded files, and
- * is good once — so build headers per request, never reuse them. Without a key: the old Bearer.
- * X-Deployer-Login names the user either way (older servers ignore it).
+ * Headers for ONE deployer call, signed with the privateKey of deploy.json (InterceptorSignedAuth):
+ * the signature covers this url, these fields and the uploaded files, and is good once — so build
+ * headers per request, never reuse them.
  */
 export function deployerHeaders(opt: IDeployerConfig, url: string, data: unknown, files?: Record<string, string>): Record<string, string> {
-    const authorization = opt.privateKey
-        ? InterceptorSignedAuth.sign({ privateKey: opt.privateKey, kid: String(opt.username), method: "POST", url, data, files })
-        : authHeader(opt);
+    if (!opt.privateKey) throw new Error("deploy.json has no privateKey — make one: npx bmfk deploy-key deploy.json");
+    const authorization = InterceptorSignedAuth.sign({ privateKey: opt.privateKey, kid: String(opt.username), method: "POST", url, data, files });
     return { authorization, "x-deployer-login": String(opt.username) };
 }
 

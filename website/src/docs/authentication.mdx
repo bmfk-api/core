@@ -5,9 +5,9 @@ The framework protects five things, each in its own way:
 | Your API endpoints | your users and clients | your [interceptor](/docs/interceptors) |
 | Monitor (`sm/*`) | your operations team | password + mandatory TOTP 2FA (or a passkey in its place), then a session token; a paired TV gets a dashboard-only token ([monitor](/docs/monitor#on-a-tv)) |
 | Documentation (`doc/*`) | developers and partners | login and password (a static token) |
-| Deployer (`pckg/*`) | CI and developers | Ed25519 signature or password, plus the project token |
-| Deploy review (`review/*`) | reviewers | personal emailed link + login, password and TOTP 2FA |
-| Deployer hub (`hub/*`) | operators | login, password and TOTP 2FA (the reviewers' enrollment) or a passkey; then [Open monitor](/docs/hub#opening-a-monitor) without a second sign-in |
+| Deployer (`pckg/*`) | CI and developers | Ed25519 signature of a `setup.json` user with `can_deploy`, plus the project token |
+| Deploy review (`review/*`) | `setup.json` users with `can_review` | personal emailed link + login, password and TOTP 2FA |
+| Deployer hub (`hub/*`) | `setup.json` users with `hub_access` | login, password and TOTP 2FA (the same enrollment as the review page) or a passkey; then [Open monitor](/docs/hub#opening-a-monitor) without a second sign-in |
 
 The framework doesn’t manage the users of your application; that is your interceptor’s and database’s job.
 This page is about the built-in consoles.
@@ -19,7 +19,7 @@ Monitor and deployer configs store a salted scrypt hash, never the password itse
 ```text
 $ npx {{cli}} hash-password
 
-Hash a monitor password  (APIService access.monitor)
+Hash a password  (access.json monitor users, setup.json users)
 Login: ops
 Password:                      ← typed input is not shown
 Repeat password:
@@ -29,7 +29,8 @@ Repeat password:
   { "login": "ops", "password": "scrypt$16384$8$1$Rkps…$zrwU…" }
 ```
 
-- **Deployer users** use `npx {{cli}} hash-password --deployer`. The hash differs from a monitor hash, so they can’t be swapped.
+- **The same hash** goes into a monitor user in `access.json` and a deployer `setup.json` user (the review page
+  and the hub). Deploys never use a password: they are signed with a key.
 - **Interactive only.** The password is never accepted as an argument, so it doesn’t end up in shell history or `ps`.
 - **Policy.** The minimum length is 12 characters.
 - **Plain text is refused** at login with the same answer as a wrong password; the server log says why.
@@ -119,12 +120,14 @@ remove that entry to reset a partner's 2FA.
 
 ## 5. Deployer users
 
-- **Server.** `setup.json` keeps public keys, or password hashes for users not yet moved to keys.
+- **Server.** `setup.json` has one entry per person: `public_key` and `can_deploy` to deploy, a password hash for
+  the review page and the hub (see [Deployer](/docs/deployer#who-may-do-what-setupjson)). It holds no secret that deploys.
+- **Per project.** Its `deployers` lists who may deploy it; nobody else can.
 - **Addresses.** `allowed_ips` in `setup.json` limits which addresses can reach the deployer at all.
-- **Client.** `deploy.json` holds the login and a private key (recommended) or a password. Either way the file
+- **Client.** `deploy.json` holds the login and the private key (`npx {{cli}} deploy-key deploy.json`). The file
   can deploy on its own: never share or commit it.
-- **On the wire.** With a key, `Authorization: Signature kid=…, ts=…, nonce=…, sig=…`, good for one request and
-  five minutes, covering the project, the fields and the archive.
+- **On the wire.** `Authorization: Signature kid=…, ts=…, nonce=…, sig=…`, good for one request and
+  five minutes, covering the project, the fields and the archive. Unsigned requests are refused.
 - **Project token.** Deploying, switching and restoring also need the project’s own token, stored on the server
   only as a hash: `npx {{cli}} project-token`.
 
