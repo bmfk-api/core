@@ -1,6 +1,6 @@
 // `bmfk ps` — the processes the deployer runs as systemd user units, pm2-style:
 //
-//   bmfk ps [list]                      table of every process (and pm2's, if any)
+//   bmfk ps [list]                      table of every process (and pm2's, if any; and bmfk units it doesn't manage)
 //   bmfk ps watch [-i 2]                the list, redrawn every few seconds
 //   bmfk ps log <id|name|all> [-f] [-n 100] [--errors] [--since 1h]
 //   bmfk ps show <id|name>              details: unit, paths, state, last exit, recent log
@@ -15,10 +15,11 @@
 
 import fs from "fs";
 import os from "os";
-import { execFile, spawn } from "child_process";
+import { execFile, execFileSync, spawn } from "child_process";
 import { promisify } from "util";
 import { palette } from "./cliCommon";
 import { IUnitInfo, listUnits, userUnitDir, UNIT_PREFIX } from "./SystemdUnit";
+import { unitFromCgroup } from "./PortOwner";
 import { Systemctl, realSystemctl, sessionHint, userManagerEnv } from "./SystemdRunner";
 import { ControlOp, IControlMetrics, IControlPing, IControlReady, LOG_LEVEL_NAMES, controlCall } from "../control/Control";
 
@@ -249,6 +250,51 @@ function systemUptime(): number | null {
     try { return Number(fs.readFileSync("/proc/uptime", "utf-8").split(" ")[0]); } catch { return null; }
 }
 
+export interface IProc { pid: number; uid: number; cgroup: string; cmd: string }
+
+const userName = (uid: number) => {
+    try { return execFileSync("getent", ["passwd", String(uid)], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).split(":")[0] || String(uid); }
+    catch { return String(uid); }
+};
+
+function realProcs(): IProc[] {
+    const out: IProc[] = [];
+    let pids: string[] = [];
+    try { pids = fs.readdirSync("/proc").filter(n => /^\d+$/.test(n)); } catch { return out; }
+    for (const p of pids) {
+        try {
+            const cgroup = fs.readFileSync(`/proc/${p}/cgroup`, "utf-8");
+            if (!cgroup.includes("/" + UNIT_PREFIX)) continue;
+            const uid = Number(fs.readFileSync(`/proc/${p}/status`, "utf-8").match(/^Uid:\s+(\d+)/m)?.[1]);
+            const cmd = fs.readFileSync(`/proc/${p}/cmdline`, "utf-8").split("\0").filter(Boolean).join(" ");
+            out.push({ pid: Number(p), uid, cgroup, cmd });
+        } catch { }   // gone meanwhile, or hidden (hidepid)
+    }
+    return out;
+}
+
+export interface IStray { user: string; uid: number; unit: string; system: boolean; pid: number; cmd: string; why: string }
+
+/**
+ * Processes in bmfk-* units that this list doesn't manage: another user's (an old deployer and its
+ * projects, say) or this user's whose unit file is gone. One per unit, its first process.
+ */
+export function strays(procs: IProc[], myUid: number, units: IUnitInfo[], userOf: (uid: number) => string): IStray[] {
+    const mine = new Set(units.map(u => u.unit));
+    const seen = new Map<string, IStray>();
+    for (const p of procs.sort((a, b) => a.pid - b.pid)) {
+        const how = unitFromCgroup(p.cgroup);
+        if (!how.unit?.startsWith(UNIT_PREFIX) || (how.kind !== "user-unit" && how.kind !== "system-unit")) continue;
+        const system = how.kind === "system-unit";
+        if (!system && p.uid === myUid && mine.has(how.unit)) continue;
+        const key = `${system ? "system" : p.uid}/${how.unit}`;
+        if (seen.has(key)) continue;
+        const why = system ? "a system unit" : p.uid === myUid ? "its unit file is gone" : `a unit of ${userOf(p.uid)}`;
+        seen.set(key, { user: userOf(p.uid), uid: p.uid, unit: how.unit, system, pid: p.pid, cmd: p.cmd, why });
+    }
+    return [...seen.values()];
+}
+
 export interface IPsDeps {
     systemctl: Systemctl;
     unitDir: string;
@@ -262,6 +308,10 @@ export interface IPsDeps {
     read: (p: string) => string | null;
     // One request to an app's control socket (control/Control.ts).
     ask: <T>(socket: string, op: ControlOp, args?: Record<string, unknown>) => Promise<T>;
+    // Every process in a bmfk-* unit on the machine (/proc), for the ones this list doesn't manage.
+    procs?: () => IProc[];
+    uid?: number;
+    userOf?: (uid: number) => string;
 }
 
 function realJournal(args: string[], onLine: (l: string) => void): Promise<number> {
@@ -293,6 +343,8 @@ export function defaultDeps(): IPsDeps {
         exists: (p) => fs.existsSync(p),
         read: (p) => { try { return fs.readFileSync(p, "utf-8"); } catch { return null; } },
         ask: (socket, op, args) => controlCall(socket, op, args, 1500),
+        procs: realProcs,
+        uid: process.getuid?.(),
     };
 }
 
@@ -426,6 +478,17 @@ async function listLines(d: IPsDeps, units: IUnitInfo[], c: ReturnType<typeof pa
         lines.push(renderTable(header, pm2.map(p => { const m = metricsCells(pm.get(String(p.id))); return [String(p.id), p.name, p.status, p.pid ? String(p.pid) : "—",
             fmtDuration(p.uptimeMs === null ? null : p.uptimeMs / 1000), String(p.restarts), fmtBytes(p.memory), p.cpu === null ? "—" : `${p.cpu}%`, m.rpm, m.epm, m.lag, m.heap]; }),
             (ri, col, t) => col === 2 ? (pm2[ri].status === "online" ? c.green(t) : c.red(t)) : t));
+    }
+
+    const other = linux && d.procs && d.uid !== undefined ? strays(d.procs(), d.uid, units, d.userOf ?? userName) : [];
+    if (other.length) {
+        lines.push("");
+        lines.push(c.bold(c.yellow("Not managed here")) + c.dim("  — bmfk units of other users or without a unit file (an old deployer?)"));
+        lines.push(renderTable(["user", "unit", "pid", "why", "command"], other.map(s => [s.user, s.unit, String(s.pid), s.why, s.cmd.length > 60 ? s.cmd.slice(0, 59) + "…" : s.cmd])));
+        for (const s of other)
+            lines.push(c.dim(`  stop for good: ${s.system ? `sudo systemctl disable --now ${s.unit}`
+                : s.uid === d.uid ? `systemctl --user stop ${s.unit} && systemctl --user reset-failed`
+                : `sudo systemctl --user -M ${s.user}@ disable --now ${s.unit}`}`));
     }
     return { lines, reading };
 }

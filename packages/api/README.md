@@ -971,7 +971,8 @@ that deploys keeps the private key in `deploy.json` and prints the public one; l
 adds a user), the addresses allowed to deploy and to open the hub, the deployer's public `https://` address (for `review_url`) and an optional
 Telegram chat. It writes `bin/Main.js` and `setup.json` (mode `600`), and prints the nginx block — `pckg/`
 with `client_max_body_size` matching the archive limit, `review/` and `hub/` — and the next commands. It
-asks before replacing anything.
+asks before replacing anything. A busy port is explained — the process, its user and folder, how it runs — and an old
+deployer can be stopped for good from there (its unit disabled and removed, or `pm2 delete`); its data stays.
 
 - **On Linux the deployer runs as a systemd user unit** by default, `bmfk-deployer.service`: the wizard
   writes, enables and starts it, then runs `bmfk ps startup` to check the start at boot. pm2 is not needed
@@ -1308,7 +1309,7 @@ while the deployer is down, and touches only `bmfk-*` units.
 
 | Command | What it does |
 |---|---|
-| `bmfk ps [list]` | id, project, slot, state, pid, uptime, restarts, memory, cpu, port, start at boot; requests and 5xx per minute, event loop delay, heap; then pm2's processes, if any |
+| `bmfk ps [list]` | id, project, slot, state, pid, uptime, restarts, memory, cpu, port, start at boot; requests and 5xx per minute, event loop delay, heap; then pm2's processes, if any, and "not managed here": bmfk units of other users (an old deployer) or without a unit file, with the command that stops each |
 | `bmfk ps watch [-i 2]` | the list, redrawn until Ctrl+C |
 | `bmfk ps log <id\|name\|all> [-f] [-n 100] [--errors] [--since 1h]` | the journal of a process |
 | `bmfk ps show <id\|name>` | unit, paths, state, last exit, peak memory, disk I/O, version, live or standby, log level, readiness checks with reasons, recent log |

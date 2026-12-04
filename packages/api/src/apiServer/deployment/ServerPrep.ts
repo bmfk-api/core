@@ -4,7 +4,8 @@ import { execFileSync, spawnSync } from "child_process";
 import { palette } from "./cliCommon";
 import { ask, askValid, yes, list } from "./cliPrompt";
 import { boundsProblems } from "./DeployBounds";
-import { publicUrlProblem } from "./DeployerInit";
+import { DEFAULT_PORT, publicUrlProblem } from "./DeployerInit";
+import { describeOwner, portOwner, stopCommands } from "./PortOwner";
 
 // `sudo npx bmfk deployer-init`: the part only root can do — the deployer's user, linger, the deploy
 // roots, its SSH keys, the nginx folder with a reload rule — shown as commands and confirmed first.
@@ -169,6 +170,14 @@ export async function ServerPrep(args: string[]): Promise<void> {
     } else console.log(dim("\n  nginx is not installed: the deployer's site and the projects' nginx configs are left to you."));
     const publicUrl = (await askValid("\n  public address of the deployer (https://<domain>; empty = later)", "", publicUrlProblem)).replace(/\/$/, "");
 
+    // ---- an old deployer on the port ----
+    let stopOld: string[][] = [];
+    const old = portOwner(DEFAULT_PORT);
+    if (old) {
+        console.log(yellow(`\n  ! port ${DEFAULT_PORT} (the deployer's) is in use — ${describeOwner(old)}`));
+        if (await yes("  an old deployer? stop it for good (its data stays)?", false)) stopOld = stopCommands(old, true);
+    }
+
     // ---- plan ----
     const p: IServerPrep = { user, home, exists: !!found, folder, deployRoots, sshKeys, nginx, publicUrl };
     const steps = prepSteps(p, {
@@ -181,6 +190,7 @@ export async function ServerPrep(args: string[]): Promise<void> {
         `bmfk deployer-init ${folder}             (the questions about the deployer)`,
     ];
     console.log(bold("\nAs root"));
+    stopOld.forEach(c => console.log("  " + showStep({ cmd: c })));
     steps.forEach(s => console.log("  " + showStep(s)));
     console.log(bold(`Then as ${user}`));
     asUser.forEach(s => console.log("  $ " + s));
@@ -188,6 +198,14 @@ export async function ServerPrep(args: string[]): Promise<void> {
     if (!(await yes("\nDo it?", true))) return;
 
     // ---- root ----
+    for (const c of stopOld) {
+        console.log(dim("  " + showStep({ cmd: c })));
+        if (c[0] === "rm" && fs.existsSync(path.dirname(c[2])) && fs.realpathSync(path.dirname(c[2])) !== path.dirname(c[2])) {
+            console.log(yellow(`  ! ${c[2]}: a symlink on the way — not removed`));
+            continue;
+        }
+        if (spawnSync(c[0], c.slice(1), { stdio: "inherit" }).status !== 0) console.log(yellow(`  ! failed: ${c.join(" ")}`));
+    }
     for (const s of steps) {
         console.log(dim("  " + showStep(s)));
         if ("cmd" in s) {

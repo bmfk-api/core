@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { Ps, IPsDeps, parseShow, resolveTargets, parseLogArgs, journalArgs, formatJournalLine, buildRows, stateText } from "../src/apiServer/deployment/Ps";
+import { Ps, IPsDeps, IProc, strays, parseShow, resolveTargets, parseLogArgs, journalArgs, formatJournalLine, buildRows, stateText } from "../src/apiServer/deployment/Ps";
 import { renderUnit, listUnits, IUnitSpec } from "../src/apiServer/deployment/SystemdUnit";
 
 const spec = (id: number, name: string, project: string, slot: "blue" | "green" | null, port: string | null): IUnitSpec => ({
@@ -169,4 +169,28 @@ test("ps: metrics from inside the app; 5xx, a stalled loop or a full heap are fl
     assert.equal(metricsCells({ ...m, errorsPerMin: 3 }).hot, true);
     assert.equal(metricsCells({ ...m, loopDelayP99Ms: 450 }).hot, true);
     assert.match(metricsCells({ ...m, heapUsed: 1.8 * 1024 ** 3 }).heap, /\(90%\)/);
+});
+
+test("ps list: bmfk units it doesn't manage — another user's (an old deployer), or without a unit file", async () => {
+    const units = listUnits(unitDir());
+    const cg = (uid: number, unit: string) => `0::/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/${unit}\n`;
+    const procs: IProc[] = [
+        { pid: 975987, uid: 999, cgroup: cg(999, "bmfk-bmfk-deployer.service"), cmd: "/home/pm2/.nvm/versions/node/v26.13.1/bin/node /var/node/deployer/bin/Main.js" },
+        { pid: 975990, uid: 999, cgroup: cg(999, "bmfk-bmfk-deployer.service"), cmd: "npm ci" },
+        { pid: 100, uid: 1000, cgroup: cg(1000, units[0].unit), cmd: "node bin/Main.js" },
+        { pid: 101, uid: 1000, cgroup: cg(1000, "bmfk-gone.service"), cmd: "node old.js" },
+        { pid: 102, uid: 1000, cgroup: cg(1000, "session-4.scope"), cmd: "bash" },
+    ];
+    const s = strays(procs, 1000, units, uid => uid === 999 ? "pm2" : "deploy");
+    assert.deepEqual(s.map(x => [x.user, x.unit, x.pid, x.why]), [
+        ["deploy", "bmfk-gone.service", 101, "its unit file is gone"],
+        ["pm2", "bmfk-bmfk-deployer.service", 975987, "a unit of pm2"],
+    ]);
+
+    const t = deps({ procs: () => procs, uid: 1000, userOf: uid => uid === 999 ? "pm2" : "deploy" });
+    assert.equal(await Ps(["list"], t.d), 0);
+    const text = t.out.join("\n");
+    assert.match(text, /Not managed here/);
+    assert.match(text, /sudo systemctl --user -M pm2@ disable --now bmfk-bmfk-deployer\.service/);
+    assert.match(text, /systemctl --user stop bmfk-gone\.service/);
 });

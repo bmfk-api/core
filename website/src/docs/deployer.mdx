@@ -41,7 +41,9 @@ a public key, review, open the [hub](/docs/hub) — all optional, they can be ad
 deploy and to open the hub, the deployer's public `https://` address (for
 `review_url`) and an optional Telegram chat. It writes `bin/Main.js` and `setup.json` (mode `600`), and prints
 the nginx block — `pckg/` with `client_max_body_size` matching the archive limit, `review/` and `hub/` — and
-the next commands. It asks before replacing anything.
+the next commands. It asks before replacing anything. A busy port is explained — the process, its user and folder,
+how it runs — and an old deployer can be stopped for good from there (its unit disabled and removed, or
+`pm2 delete`); its data stays.
 
 **The public key** is the deploy user's own: each user signs its deploys, and the deployer keeps only the public
 half. On the machine that deploys (CI, a laptop), in the project, `npx {{cli}} deploy-key deploy.json` writes the

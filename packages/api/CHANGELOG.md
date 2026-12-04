@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.1 — 2026-12-04
+
+### Deployer setup
+
+- **`deployer-init` says who holds a busy port** — the process, its user, its folder and how it runs (a systemd
+  user unit, a system unit, pm2) — and offers to stop it for good with the commands it shows (an old deployer:
+  disable and remove its unit, or `pm2 delete` + `pm2 save`). Its data stays. With sudo it checks the deployer's
+  port before the plan and can stop a process of another user; without, only the user's own.
+- **`bmfk ps list` shows what it doesn't manage:** processes in `bmfk-*` units of other users (an old deployer
+  left running under another account, and its projects) or of this user without a unit file, with the command
+  that stops each. Found through `/proc`, so no sudo is needed to see them.
+
 ## 1.5.0 — 2026-12-04
 
 ### Breaking: deployer users

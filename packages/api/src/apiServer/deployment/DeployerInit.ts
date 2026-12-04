@@ -20,6 +20,8 @@ import { realSystemctl, sessionHint } from "./SystemdRunner";
 import { controlSocketPath } from "../control/Control";
 import { Ps } from "./Ps";
 import { IPrepared, ServerPrep } from "./ServerPrep";
+import { describeOwner, portOwner, stopCommands } from "./PortOwner";
+import { userManagerEnv } from "./SystemdRunner";
 
 // `bmfk deployer-init` — turns an empty folder on the server into a running deployer:
 //   bin/Main.js        the service (public API of @bmfk/api only)
@@ -57,7 +59,7 @@ export function publicUrlProblem(url: string): string | null {
     return /^https:\/\/[A-Za-z0-9.-]+(:\d+)?\/?$/.test(url) ? null : "https://<domain>, without a path";
 }
 
-const DEFAULT_PORT = 9915;
+export const DEFAULT_PORT = 9915;
 
 /** Ed25519 public key, base64 SPKI — what `bmfk deploy-key` prints. Null when it is one. */
 export function publicKeyProblem(key: string): string | null {
@@ -285,7 +287,22 @@ export async function DeployerInit(args: string[]): Promise<void> {
     for (;;) {
         port = Number(await askValid("  port (local; nginx proxies to it)", String(DEFAULT_PORT), v => /^\d+$/.test(v) && +v > 0 && +v < 65536 ? null : "a port number"));
         if (await portFree(port)) break;
-        console.log(red(`  ✗ port ${port} is in use`));
+        const owner = portOwner(port);
+        if (!owner) {
+            console.log(red(`  ✗ port ${port} is in use`) + dim(` — by another user's process? sudo ss -ltnp | grep :${port}; sudo npx bmfk deployer-init offers to stop it`));
+            continue;
+        }
+        console.log(red(`  ✗ port ${port} is in use — ${describeOwner(owner)}`));
+        const cmds = stopCommands(owner, false);
+        console.log(dim(cmds.map(c => "      $ " + c.join(" ")).join("\n")));
+        if (!(await yes("  an old deployer? stop it for good with these commands (its data stays)?", false))) continue;
+        for (const c of cmds) {
+            try { execFileSync(c[0], c.slice(1), { stdio: "inherit", env: userManagerEnv(), timeout: 60_000 }); }
+            catch { console.log(yellow(`  ! failed: ${c.join(" ")}`)); }
+        }
+        await new Promise(r => setTimeout(r, 1000));
+        if (await portFree(port)) { console.log(green(`  ✓ port ${port} is free`)); break; }
+        console.log(red(`  ✗ port ${port} is still in use`));
     }
     const baseEndPoint = normalizeBase(await ask("  base path (deploys go to <domain><base>pckg/add)", "/api/"));
     const maxArchiveMb = Number(await askValid("  largest deploy archive, MB", "100", v => /^\d+$/.test(v) && +v > 0 ? null : "a number"));
