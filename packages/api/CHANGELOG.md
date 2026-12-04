@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.2 — 2026-12-04
+## 1.5.2 — 2026-12-05
 
 ### Breaking: files only where an endpoint takes them
 
