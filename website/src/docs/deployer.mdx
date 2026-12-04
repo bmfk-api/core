@@ -342,6 +342,7 @@ names of the settings and config keys that changed (never their values).
 | `{{cli}} approve [folder]` | approve or decline projects and users proposed in the hub (`can_approve` + 2FA) |
 | `{{cli}} deploy-key [deploy.json]` | a deploy signing key: private into `deploy.json`, public for `setup.json` |
 | `{{cli}} ms-key` | a signing key pair for [microservice calls](/docs/microservices) |
+| `{{cli}} agents [folder]` | `AGENTS.md` (and `CLAUDE.md`) telling AI assistants how to use `{{pkg}}` in the project |
 
 To pass a config path through npm, use `--`: `npm run deploy -- deploy/prod.json`.
 

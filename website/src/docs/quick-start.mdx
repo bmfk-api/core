@@ -71,6 +71,18 @@ A request without `id`, or with a string in it, is rejected before the handler r
 | `/api/v1/sm/html` | the monitor console, once you add users to `access.monitor` |
 | `/api/v1/liveness`, `/api/v1/readiness` | health checks; readiness answers `503` while the app stops or one of [its checks](/docs/processes#readiness) fails |
 
+## With an AI assistant
+
+```bash
+npx {{cli}} agents
+```
+
+It adds a section to the project's `AGENTS.md` (Copilot, Cursor, Codex) and imports it from `CLAUDE.md` (Claude
+Code): the project uses `{{pkg}}`, its rules, and where its notes are — `node_modules/{{pkg}}/AGENTS.md` and the
+whole documentation as Markdown in `node_modules/{{pkg}}/docs/`. Run again, it updates only its own section. The
+site serves the same pages for assistants: [/llms.txt](https://bmfk.net/llms.txt), `/llms-full.txt` (everything
+in one file) and `/docs/<page>.md`.
+
 ## Next steps
 
 <Cards>

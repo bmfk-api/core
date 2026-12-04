@@ -75,6 +75,10 @@ Built-in routes: `liveness` and `readiness` (for load balancers and orchestrator
 while the app stops or one of [its checks](#readiness) fails), `doc/*` (API documentation),
 `sm/*` (monitor console) and, if configured, `pckg/*` (deployer).
 
+**With an AI assistant.** The package carries notes for it — `AGENTS.md` and the whole documentation as Markdown in
+`docs/` — and `npx bmfk agents` points your project's `AGENTS.md` (and `CLAUDE.md`) at them. Online:
+https://bmfk.net/llms.txt and `llms-full.txt`.
+
 ---
 
 ## Endpoints
@@ -1227,6 +1231,7 @@ entry file is still `bin/`. `./bin` itself is not changed.
 | `bmfk setup-config [file\|folder]` | edit the deployer's `setup.json`: users and what they may do, keys, passwords, bounds, allowed IPs, the hub's addresses |
 | `bmfk approve [folder]` | approve or decline projects and users proposed in the hub (`can_approve` + 2FA) |
 | `bmfk deploy-key [deploy.json]` | generate a signing key: private key into `deploy.json`, public key for `setup.json` |
+| `bmfk agents [folder]` | `AGENTS.md` (and `CLAUDE.md`) telling AI assistants how to use `@bmfk/api` in the project |
 
 To pass a config path through npm, use `--`: `npm run deploy -- deploy/prod.json`.
 

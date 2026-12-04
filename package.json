@@ -9,7 +9,7 @@
     "website"
   ],
   "scripts": {
-    "build": "npm run build -w @bmfk/monitor && npm run build -w @bmfk/api-docs && npm run build -w @bmfk/api",
+    "build": "npm run build -w @bmfk/monitor && npm run build -w @bmfk/api-docs && node scripts/docs-markdown.mjs packages/api/docs && npm run build -w @bmfk/api",
     "test": "npm test -w @bmfk/api",
     "monitor": "npm run dev -w @bmfk/monitor",
     "website": "npm run build -w bmfk-website",

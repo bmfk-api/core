@@ -38,6 +38,8 @@
   },
   "files": [
     "dist",
+    "docs",
+    "AGENTS.md",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"

@@ -12,6 +12,15 @@
   left running under another account, and its projects) or of this user without a unit file, with the command
   that stops each. Found through `/proc`, so no sudo is needed to see them.
 
+### AI assistants
+
+- **Notes for them in the package:** `AGENTS.md` (the shape of a service and the rules that keep code right:
+  validation models, errors, `REQ_DB` placeholders, secrets, safe defaults) and the whole documentation as
+  Markdown in `docs/`.
+- **`bmfk agents [folder]`** adds a section to the project's `AGENTS.md` pointing at them, and makes `CLAUDE.md`
+  import it. Run again, it updates only its own section.
+- **The site** serves `/llms.txt`, `/llms-full.txt` and every page as `/docs/<page>.md`.
+
 ## 1.5.0 — 2026-12-04
 
 ### Breaking: deployer users

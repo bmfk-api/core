@@ -3,6 +3,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { docsMarkdown, indexMarkdown, INTRO } from "../../scripts/docs-markdown.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(root, "dist");
@@ -61,5 +62,14 @@ write(join(dist, "sitemap.xml"),
   pages.map(p => `  <url><loc>${siteUrl}${p.path}</loc></url>\n`).join("") + `</urlset>\n`);
 write(join(dist, "robots.txt"), `User-agent: *\nAllow: /\n\nSitemap: ${siteUrl}/sitemap.xml\n`);
 
+// For AI assistants (llmstxt.org): every page as Markdown, an index and everything in one file.
+const mdLink = (slug, hash) => `${siteUrl}/docs/${slug}.md${hash}`;
+const md = docsMarkdown(mdLink);
+const mdPages = md.groups.flatMap(g => g.items);
+for (const p of mdPages) write(join(dist, "docs", `${p.slug}.md`), p.md);
+write(join(dist, "llms.txt"), indexMarkdown(md.site, md.groups, mdLink, INTRO(md.site)) +
+  `\n## Optional\n\n- [Everything in one file](${siteUrl}/llms-full.txt): all pages above, in order\n`);
+write(join(dist, "llms-full.txt"), `${INTRO(md.site)}\n\n` + mdPages.map(p => p.md).join("\n---\n\n"));
+
 rmSync(ssr, { recursive: true, force: true });
-console.log(`prerendered ${pages.length} pages, 404.html, sitemap.xml, robots.txt`);
+console.log(`prerendered ${pages.length} pages, 404.html, sitemap.xml, robots.txt, llms.txt, llms-full.txt, ${mdPages.length} .md pages`);

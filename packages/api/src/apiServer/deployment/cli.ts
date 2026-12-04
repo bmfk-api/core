@@ -33,6 +33,7 @@ import { MigrateProject } from "./MigrateProject";
 import { DeployerInit } from "./DeployerInit";
 import { Ps } from "./Ps";
 import { DataMove } from "./DataMove";
+import { Agents } from "./Agents";
 
 function usage(): never {
     console.error("Usage:");
@@ -52,6 +53,7 @@ function usage(): never {
     console.error("  bmfk approve [folder]                     — approve or decline projects and users proposed in the hub (can_approve + 2FA)");
     console.error("  bmfk deploy-key [deploy.json]             — a signing key pair: private key into deploy.json, public key for setup.json");
     console.error("  bmfk ms-key                               — a signing key pair for a microservice host or caller");
+    console.error("  bmfk agents [folder]                      — AGENTS.md (+ CLAUDE.md) telling AI assistants how to use @bmfk/api here");
     console.error("  bmfk migrate [folder] [--write]           — move a project from the legacy server 6.x (shows the plan; --write applies it)");
     console.error("  bmfk deployer-init [folder]               — set up a deployer on this server: service (systemd or pm2), setup.json, nginx; with sudo also its user, folders, SSH keys");
     console.error("  bmfk data move [--yes]                    — move the data folders from /var/bmfk (1.0/1.1) to ~/.bmfk");
@@ -156,6 +158,15 @@ async function main() {
                 process.exit(1);
             }
             await DeployKeyWizard(rest[0]);
+            break;
+        }
+
+        case "agents": {
+            if (rest.length > 1 || rest.some(a => a.startsWith("-"))) {
+                console.error("Usage: bmfk agents [folder]");
+                process.exit(1);
+            }
+            Agents(rest);
             break;
         }
 

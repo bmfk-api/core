@@ -10,5 +10,7 @@ deploy/
 # built from packages/monitor and packages/api-docs by `npm run build` (CI builds them from source)
 packages/api/src/apiServer/monitor/index.html
 packages/api/src/apiServer/documentation/index.html
+# the site's docs as Markdown, shipped in the package: scripts/docs-markdown.mjs
+packages/api/docs/
 # sandbox state: 2FA enrollments, metrics, threats
 examples/sandbox/.data/
