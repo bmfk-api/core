@@ -38,15 +38,19 @@ export const getDefaultLogOptions=():ILogServiceOptions=>{
     }
 }
 
+/** Logs at INFO, with the current request's trace id. Card data and secrets are masked before it is written. */
 export const logInfo=(message:any,...optional:any[])=>{
     S_LOG.invoke({level:LOG_LEVEL.INFO,data:[message,optional],traceId:Trace.current() ?? undefined})
 }
+/** Logs at WARN, with the current request's trace id. Card data and secrets are masked before it is written. */
 export const logWarn=(message:any,...optional:any[])=>{
     S_LOG.invoke({level:LOG_LEVEL.WARN,data:[message,optional],traceId:Trace.current() ?? undefined})
 }
+/** Logs at CRIT: something that needs a person now. */
 export const logCrit=(message:any,...optional:any[])=>{
     S_LOG.invoke({level:LOG_LEVEL.CRIT,data:[message,optional],traceId:Trace.current() ?? undefined})
 }
+/** Logs at ERROR, with the current request's trace id: the place for the real cause of what the client sees as a general error. */
 export const logError=(message:any,...optional:any[])=>{
     S_LOG.invoke({level:LOG_LEVEL.ERROR,data:[message,optional],traceId:Trace.current() ?? undefined})
 }

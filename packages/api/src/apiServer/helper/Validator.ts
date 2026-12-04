@@ -149,9 +149,14 @@ type ProcessValue<T, K extends keyof CleanFields<T>> =
     ? ValidationModel<FieldOriginal<T, K>>
     : WidenLiteral<FieldOriginal<T, K>>;
 
-/** ---------------------------
- *  ОСНОВНОЙ ТИП
- *  --------------------------- */
+/**
+ * The TypeScript type of the requests a validation model accepts: optional fields optional, `$__x_values` as a
+ * union. One object is then both the runtime check and the type of `req.data`.
+ * @example
+ * const refund = { paymentId: 0, reason: "", $__reason_values: ["duplicate", "fraud"], note: "", $__note_optional: true };
+ * type Refund = ValidationModel<typeof refund>;   // { paymentId: number; reason: "duplicate" | "fraud"; note?: string }
+ * async function refundHandler(req: IRequest<Refund>) { … }
+ */
 export type ValidationModel<T> = DeepMutable<{
   // Опциональные
   [K in keyof CleanFields<T> as K extends OptionalFields<T> ? K : never]?:

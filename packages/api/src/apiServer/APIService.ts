@@ -84,80 +84,117 @@ export interface APIServiceNetworkLogItem{
 	error?:string|null
 }
 
+/**
+ * Authentication for your endpoints: return the caller's identity (it becomes `req.interceptorResult`), or an
+ * `IError` to refuse. Pass it as `getDefaultOptions({ interceptor })`.
+ * @example
+ * class Sessions implements IInterceptor<{ userId: number }> {
+ *   async intercept(req) { return (await find(req.headers.authorization)) ?? { ...DefaultErrors.UNAUTHORIZED }; }
+ * }
+ */
 export interface IInterceptor<T>{
 	intercept(req:IRequest<any>,internalCallParams:any):Promise<T|IError>
 }
 
 export interface APIServiceOptions<TInterceptor=unknown>{
+	/** The HTTP port. Default 8080. */
 	port:number,
-	// Address to listen on. "127.0.0.1" behind a proxy on the same machine; absent: every interface.
+	/** Address to listen on: `"127.0.0.1"` behind a proxy on the same machine; absent: every interface. */
 	host?:string,
-	baseEndPoint:string // "/api/"
-	// Browser origins allowed to call the API, besides the API's own (same-origin, always allowed).
-	// Default []: same-origin only. "*" lets any site call it, WITHOUT cookies/credentials.
+	/** The prefix of every route, e.g. `"/api/v1/"`. Default `"/api/"`. */
+	baseEndPoint:string
+	/**
+	 * Browser origins allowed to call the API, besides its own (same-origin is always allowed). Default `[]`:
+	 * same-origin only. `"*"` lets any site call it, without cookies or credentials.
+	 */
 	corsHostWhiteList:string[],
+	/** The service's name: its data folder (`~/.bmfk/<projectName>`), logs, monitor and documentation title. */
 	projectName:string,
+	/** The endpoint classes (`BaseEndpoint`) to serve. */
 	endpoints:IBaseEndpoint[],
 	keepAliveTimeout?: number,
 	headersTimeout?: number,
-	// On SIGTERM/SIGINT: how long requests in progress may take to finish before the connections are
-	// cut and the services stop. Default 10 s — keep it below systemd's stop_timeout (15 s) and pm2's
-	// --kill-timeout.
+	/**
+	 * On SIGTERM/SIGINT: how long requests in progress may take to finish before the connections are cut and the
+	 * services stop. Default 10 s — keep it below systemd's stop timeout (15 s) and pm2's `--kill-timeout`.
+	 */
 	shutdownTimeoutMs?: number,
-	jsonLimit:string // "10mb"
-	// Default: true unless NODE_ENV=development.
+	/** The largest JSON body. Default `"10mb"`. */
+	jsonLimit:string
+	/** Production: no error stacks in responses, stricter defaults. Default: true unless `NODE_ENV=development`. */
 	isProductionEnvironment:boolean,
+	/**
+	 * Authentication: runs before every endpoint that doesn't set `ignoreInterceptor`; what it returns is
+	 * `req.interceptorResult`, an `IError` refuses the request.
+	 */
 	interceptor?:IInterceptor<TInterceptor>,
+	/** Last look at every response before it is sent. */
 	postproducer?:(req:IRequest|undefined|null,res:Response,data:IResponse<any>,requestTime:number,endpoint?:string,log?:APIServiceNetworkLogItem|null)=>Promise<IResponse>
+	/** Runs before the interceptor; its result is `req.preproducerResult`. */
 	preproducer?:(req:IRequest|undefined|null)=>any
-	
-	// Inline object, or a path to a JSON file of the same shape: the file is watched and
-	// re-read on change, so users can be added or removed without a restart or a redeploy.
-	// Default "": the data folder's access.json (~/.bmfk/<project>/access.json); while it doesn't
-	// exist the monitor and the documentation are closed.
+
+	/**
+	 * Who may open the monitor and the API documentation: an object, or a path to a JSON file of the same shape
+	 * (watched and re-read on change: users are added or removed without a restart). Default `""`: the data
+	 * folder's `access.json` (`~/.bmfk/<project>/access.json`); while it doesn't exist, both are closed.
+	 */
 	access:IAccess|string,
 
-	// WebSocket server sharing the HTTP port: reachable at baseEndPoint + endpoint
-	// (e.g. "/api/v1/" + "ws" → wss://host/api/v1/ws). Absent → no WebSocket server.
+	/**
+	 * A WebSocket server on the HTTP port, at `baseEndPoint + endpoint` (`"/api/v1/" + "ws"` → `wss://host/api/v1/ws`).
+	 * Absent: no WebSocket server.
+	 */
 	websocketServer?:IWebSocketServerOptions
 
+	/** Makes this service a deployer (see `bmfk deployer-init`). */
 	deployer?:IDeployerServiceOptions|null,
 
+	/** The app's version, added to every response as `version`. Default: none. */
 	appVersion?:string
-	// Where uploads are kept while a request runs. Default: <data folder>/uploads (mode 0700), not
-	// the shared /tmp where other users of the server could read them.
+	/**
+	 * Where uploads are kept while a request runs. Default: `<data folder>/uploads` (mode 0700), not the shared
+	 * /tmp where other users of the server could read them.
+	 */
 	fileTempDir:string;
-	fileLimit:number // b
-	// Where the monitor keeps metrics history (JSON/JSONL), so it survives restarts and deploys: the
-	// live week per minute, older weeks downsampled to hourly, newest 10 weeks kept. Default:
-	// ~/.bmfk/<project>/metrics (see helper/AppDataPath) — shared by both blue-green slots, only the
-	// live one writes. false → in memory only.
+	/** The largest upload, in bytes. Default 10 MB. */
+	fileLimit:number
+	/**
+	 * Where the monitor keeps its metrics history so it survives restarts and deploys: the live week per minute,
+	 * older weeks hourly, 10 weeks kept. Default `~/.bmfk/<project>/metrics`, shared by both blue-green slots (only
+	 * the live one writes). `false`: in memory only.
+	 */
 	metricsDir?:string|false
-	// Blue-green: how often (ms) the background watcher asks the deployer whether this slot is live.
-	// Feeds APIService.blueGreenState and S_BLUEGREEN_STATE_CHANGED. Default 5000; 0 disables.
-	// No-op (stops itself) when the app wasn't deployed as a blue-green slot.
+	/**
+	 * Blue-green: how often (ms) the app asks the deployer whether this slot is live (`APIService.blueGreenState`,
+	 * `S_BLUEGREEN_STATE_CHANGED`). Default 5000; 0 turns it off. Does nothing when not deployed as a slot.
+	 */
 	blueGreenWatchMs?:number
-	// On-disk logs the monitor may tail (sm/logfiles, sm/logtail). pm2 out/err are auto-detected
-	// from pm2's env; nginx paths must be set explicitly. Read-only, sanitized, tail-window only.
+	/** Log files the monitor may tail. pm2's are found by themselves; nginx paths must be given. Read-only. */
 	logFiles?:ILogFilesOptions
-	// Where monitor 2FA enrollments are persisted. MUST live OUTSIDE any deploy slot — a
-	// blue-green deploy recreates the slot directory and would wipe it, forcing everyone to
-	// re-enroll. Unset (both) means in-memory only: enrollments are lost on restart.
-	//   monitorAuthDir  — directory; the file is named monitor-2fa.<projectName>.json
-	//   monitorAuthFile — exact path; takes precedence over monitorAuthDir
+	/**
+	 * Where monitor 2FA enrollments are kept. Must be outside any deploy slot: a blue-green deploy recreates the slot
+	 * and would wipe them. `monitorAuthDir`: a folder (the file is `monitor-2fa.<projectName>.json`);
+	 * `monitorAuthFile`: an exact path, preferred. Neither: in memory only, lost on restart.
+	 */
 	monitorAuthDir?:string
+	/** See `monitorAuthDir`. */
 	monitorAuthFile?:string
-	// Probe/scan detection (sm/threats). Monitoring only — it never blocks a request. Default on.
+	/** Probe and scan detection (monitor → threats). Watches only, never blocks a request. Default on. */
 	threatMonitoring?:boolean
-	// TCP peers whose X-Real-IP / X-Forwarded-For are believed. Default: loopback (nginx on the
-	// same host). Anyone else's proxy headers are ignored, so a client cannot spoof its address.
+	/**
+	 * Peers whose X-Real-IP / X-Forwarded-For are believed. Default: loopback (nginx on the same host). Anyone
+	 * else's proxy headers are ignored, so a client can't fake its address. List only your real proxies.
+	 */
 	trustedProxies?:string[]
-	// Addresses refused by the whole service (HTTP and WebSocket) with a 403. The list is a JSON
-	// file edited by hand or from the monitor, re-read on change. Default file: blocked-ips.json in
-	// the project folder (above the slots for blue-green). false → no blocking at all.
+	/**
+	 * Addresses refused by the whole service (HTTP and WebSocket) with 403: a JSON file edited by hand or from the
+	 * monitor, re-read on change. Default file: `blocked-ips.json` in the project's data folder. `false`: no blocking.
+	 */
 	blockedIps?:false|{ file?:string, message?:string }
-	// Health alerts (CPU, memory, traffic drop, database, threats): S_ALERT in the app, and through the
-	// deployer to Telegram / email. Default on with the defaults of IAlertOptions; false turns them off.
+	/**
+	 * Health alerts (CPU, memory, a traffic drop, the database, threats): `S_ALERT` in the app, and through the
+	 * deployer to Telegram or email. Default on; `false` turns them off.
+	 */
 	alerts?:false|IAlertOptions
 }
 
@@ -190,6 +227,11 @@ function defaultOptions<T>(): APIServiceOptions<T> {
 }
 
 
+/**
+ * The service's options: safe defaults with yours on top. Pass the result to `new APIService(...)`.
+ * @example
+ * new APIService(getDefaultOptions({ port: 8080, baseEndPoint: "/api/v1/", projectName: "shop", endpoints: [new Users()] }))
+ */
 export const getDefaultOptions=<I extends IInterceptor<any> | undefined>(
   overrides?: Omit<Partial<APIServiceOptions<InferInterceptor<NonNullable<I>>>>, "interceptor"> & {
     interceptor?: I;
@@ -203,26 +245,34 @@ export const getDefaultOptions=<I extends IInterceptor<any> | undefined>(
 export const REQ_HTTP_LOG:Req<void,APIServiceNetworkLogItem[]> = new Req(undefined,"REQ_HTTP_LOG");
 export const REQ_HTTP_REQUESTS_COUNT:Req<void,number> = new Req(undefined,"REQ_HTTP_REQUESTS_COUNT");
 export const REQ_HTTP_SERVER:Req<void,{express:Application,http:http.Server}> = new Req(undefined,"REQ_HTTP_SERVER");
-// The WebSocket server, or null when options.websocketServer is not set.
+/** The WebSocket server on the HTTP port (`websocketServer` of the options). */
 export interface IWebSocketServerOptions{
-	endpoint?: string // default "ws"
-	// Largest single message in bytes; a bigger one closes the connection (1009). Default 256 KB.
+	/** The path below `baseEndPoint`. Default `"ws"`. */
+	endpoint?: string
+	/** Largest single message in bytes; a bigger one closes the connection (1009). Default 256 KB. */
 	maxPayload?: number
-	// Messages a connection may send per second; going over closes it (1008). Default 20.
+	/** Messages a connection may send per second; going over closes it (1008). Default 20. */
 	maxMessagesPerSecond?: number
-	// Open connections in total / from one client IP (counting those still authorizing);
-	// extra handshakes get 503 / 429.
-	maxConnections?: number // default 1000
-	maxConnectionsPerIp?: number // default 50
-	// The client's FIRST message is its authorization: onAuthorize(connection, message) decides
-	// (false/null → closed with 4401; an object is kept as connection.auth). It must be sent and
-	// answered within authTimeoutMs, otherwise the socket is closed with 4408.
-	// Required, unless public: true says on purpose that every connection is accepted at once.
+	/**
+	 * Open connections in total (counting those still authorizing); extra handshakes get 503. Default 1000.
+	 */
+	maxConnections?: number
+	/** Open connections from one client address; extra handshakes get 429. Default 50. */
+	maxConnectionsPerIp?: number
+	/**
+	 * The client's FIRST message is its authorization: onAuthorize(connection, message) decides
+	 * (false/null → closed with 4401; an object is kept as connection.auth). It must be sent and
+	 * answered within authTimeoutMs, otherwise the socket is closed with 4408.
+	 * Required, unless public: true says on purpose that every connection is accepted at once.
+	 */
 	onAuthorize?: WebSocketAuthorizer
+	/** true: every connection is accepted at once, without `onAuthorize` — on purpose only. */
 	public?: boolean
-	authTimeoutMs?: number // default 10000
+	/** How long the first message (the authorization) may take, ms. Default 10000. */
+	authTimeoutMs?: number
 }
 
+/** The WebSocket server, or null when `websocketServer` is not set. */
 export const REQ_WS_SERVER:Req<void,WebSocketServer|null> = new Req(undefined,"REQ_WS_SERVER");
 export const REQ_INTERNAL_CALL:Req<IRequest,IError|any> = new Req(undefined,"REQ_INTERNAL_CALL");
 export const REQ_MONITOR_USERS:Req<void,IMonitorUser[]> = new Req(undefined,"REQ_MONITOR_USERS");
@@ -246,6 +296,11 @@ const PACKAGE_VERSION: string = (() => {
 	}
 })();
 
+/**
+ * Starts the services in order (each `init()` finishes before the next starts), then calls `applicationReady()` on
+ * all. Put `LogService` first, `APIService` and your own services (database, schedulers) after it.
+ * @example Initializer([new LogService(getDefaultLogOptions()), new DBService(...), new APIService(getDefaultOptions({ ... }))]);
+ */
 export async function Initializer(services:IBaseService[]){
 	// add stat service
 	services.push(new StatService());

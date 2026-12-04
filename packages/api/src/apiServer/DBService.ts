@@ -10,12 +10,18 @@ export { dbField } from "./db/DBField";
 export type { IDBField } from "./db/DBField";
 
 
+/** The options of a field, given through `dbField(value, options)`. */
 export interface IDBQueryField {
+    /** The column name, when it differs from the key. */
     name?: string | null,
     value: string | number | boolean | Date | null | undefined,
+    /** Insert the value as SQL, unescaped (`"NOW()"`). Only for SQL written in your code, never for request data. */
     system?: boolean,
+    /** Leave out of `@insert` / `@fields` / `@values`. */
     ignoreInInsert?: boolean,
+    /** Leave out of `@onupdate`. */
     ignoreInUpdate?: boolean,
+    /** Put into `@onduplicate`. */
     useInReplace?: boolean
     __parsedValue?: string | number | boolean | null | undefined,
     fields?:Record<string,number|boolean|string|null>
@@ -26,16 +32,32 @@ export interface IDBQueryFields {
     [key: string]: string | number | boolean | Date | IDBField | Record<string, unknown> | unknown[] | null | undefined
 }
 
+/**
+ * A query for `REQ_DB`. `@name` in the query becomes `fields.name`, escaped for MySQL (strings, numbers, booleans,
+ * dates, null; objects and arrays as JSON). Macros: `@insert`, `@fields`, `@values`, `@onupdate`, `@onduplicate`.
+ * A `SELECT` without `LIMIT` gets `LIMIT 100`; `@NOLIMIT` reads everything.
+ * @example REQ_DB.request({ query: "SELECT id FROM users WHERE email = @email", fields: { email } })
+ */
 export interface IDBQuery {
+    /** Which database, when there are several `DBService`s. */
     dbid?: string,
+    /** SQL with `@field` placeholders. Never build it from request data: put values in `fields`. */
     query: string,
+    /** The values for the placeholders; options per field through `dbField()`. */
     fields?: IDBQueryFields,
+    /** Throw `DB_ERROR` / `DB_DUPLICATE_ERROR` instead of returning the error; the database's message goes to the log only. */
     throwable?: boolean
+    /** The message of the error a duplicate key gives, instead of the general one. */
     onDuplicateErrorText?: string
+    /** The message of the error any other failure gives, instead of the general one. */
     onErrorText?: string
+    /** Run inside this transaction (from `REQ_DB_TBEGIN`). */
     transactionID?: number
+    /** In a transaction: roll it back when this query fails. */
     rollbackOnFail?: boolean
+    /** Also return `total`: the row count without `LIMIT`. */
     calculateCount?: boolean
+    /** Only build the SQL, don't run it. */
     parseQueryOnly?: boolean
     debug?: boolean
 }
@@ -118,8 +140,16 @@ export interface IDBStatFrame {
  longestQueries: {query:string,execution:number}[];
 }
 
+/**
+ * Runs a query on the database (`DBService`). Returns `{ data, error, total? }`; check `error`, and never send it to
+ * the client — or set `throwable: true`.
+ * @example
+ * const r = await REQ_DB.request({ query: "SELECT id, email FROM users WHERE id = @id", fields: { id: req.data.id } });
+ * if (r.error) throw { ...DefaultErrors.INTERNAL_ERROR };
+ */
 export const REQ_DB = new Req<IDBQuery, IDBResult>(undefined, "REQ_DB");
 export const REQ_DBX = new Req<IDBBulkQuery, IDBResult[]>(undefined, "REQ_DBX");
+/** Starts a transaction: `data.transactionId` goes into `transactionID` of the queries, then `REQ_DB_TCOMMIT` or `REQ_DB_TROLLBACK`. */
 export const REQ_DB_TBEGIN = new Req<{ dbid: string }, IDBResult>(undefined, "REQ_DB_TBEGIN")
 export const REQ_DB_TCOMMIT = new Req<{ dbid: string, trxid: number }, IDBResult>(undefined, "REQ_DB_TCOMMIT")
 export const REQ_DB_TROLLBACK = new Req<{ dbid: string, trxid: number }, IDBResult>(undefined, "REQ_DB_TROLLBACK")

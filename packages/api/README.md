@@ -972,7 +972,7 @@ the nginx folder and the reload command already filled in. It writes the deploye
 and at the end runs `certbot --nginx` for its domain. Run again, it adds only what is missing. Root writes into
 the user's home only through real folders (no symlinks).
 
-A deployer with a folder of its own (`bin/Main.js`, from before 1.5.1) keeps working: `deployer-init` run in that
+A deployer with a folder of its own (`bin/Main.js`, from before 1.5.2) keeps working: `deployer-init` run in that
 folder, or given one, sets it up there as before.
 
 It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`; it warns when `/var/bmfk` from

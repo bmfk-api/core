@@ -411,6 +411,13 @@ function isLikelyNetworkError(err: unknown) {
   return false;
 }
 
+/**
+ * Outgoing HTTP with pooled connections and latency per host in the monitor. It never throws: check `ok`.
+ * @example
+ * const r = await Http.get<Rate>("https://rates.example.com/eur");
+ * if (!r.ok) { logWarn("rates:", r.status, r.error); return; }
+ * use(r.data);
+ */
 export class Http {
   private static _inited = false;
 
@@ -824,6 +831,7 @@ export class Http {
   }
 
   // ---- main request ----
+  /** A request; resolves to `{ ok: true, status, data }` or `{ ok: false, status?, error }`, never rejects. */
   static async request<T = any, E = any>(opts: TRequestOptions): Promise<THttpResult<T, E>> {
 
     S_STAT_REGISTRATE_HTTP_REQUEST.invoke({url: opts.skipLogging ? Http._origin(opts.url) : opts.url});

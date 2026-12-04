@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.1 — 2026-12-04
+## 1.5.2 — 2026-12-04
 
 ### Deployer setup
 
@@ -16,13 +16,6 @@
   says at once which file is whose and how to go on: as that user (`sudo machinectl shell <owner>@`), or with
   `sudo npx bmfk deployer-init`. The data folders are checked as they are asked, and a write that fails anyway
   names the file and its owner.
-- **`deployer-init` says who holds a busy port** — the process, its user, its folder and how it runs (a systemd
-  user unit, a system unit, pm2) — and offers to stop it for good with the commands it shows (an old deployer:
-  disable and remove its unit, or `pm2 delete` + `pm2 save`). Its data stays. With sudo it checks the deployer's
-  port before the plan and can stop a process of another user; without, only the user's own.
-- **`bmfk ps list` shows what it doesn't manage:** processes in `bmfk-*` units of other users (an old deployer
-  left running under another account, and its projects) or of this user without a unit file, with the command
-  that stops each. Found through `/proc`, so no sudo is needed to see them.
 - **`bmfk ps list` looks better and says more:** a line about the machine on top (host, uptime, load per CPU,
   memory and disk with bars), the count of online, stopped and failing processes, a table with rounded borders,
   CPU and memory with bars, threads, and a totals row. Colours mark what needs a look (failing, restarts, 5xx,
@@ -36,6 +29,26 @@
 - **`bmfk agents [folder]`** adds a section to the project's `AGENTS.md` pointing at them, and makes `CLAUDE.md`
   import it. Run again, it updates only its own section.
 - **The site** serves `/llms.txt`, `/llms-full.txt` and every page as `/docs/<page>.md`.
+- **JSDoc on the public API**, shown by editors on hover and read by assistants from the `.d.ts`: every option of
+  `getDefaultOptions` with its default, `IEndpointHandler` and per-method `IHandler`, `BaseEndpoint`, `IRequest`,
+  `IResponse`, `IError`, `DefaultErrors`, `IInterceptor`, `Initializer`, `BaseService`, `ValidationModel`,
+  `REQ_DB` / `IDBQuery` / `dbField` options, `Http`, the log functions, the microservice and WebSocket options.
+  The build keeps comments now (`removeComments: false`), so they reach the `.d.ts`.
+- **`context7.json`** in the repository: what Context7 indexes, and the rules it gives assistants.
+- **npm keywords** for search: typescript, validation, microservices, mysql, systemd, monitoring, 2fa, ed25519,
+  security, rest.
+
+## 1.5.1 — 2026-12-04
+
+### Deployer setup
+
+- **`deployer-init` says who holds a busy port** — the process, its user, its folder and how it runs (a systemd
+  user unit, a system unit, pm2) — and offers to stop it for good with the commands it shows (an old deployer:
+  disable and remove its unit, or `pm2 delete` + `pm2 save`). Its data stays. With sudo it checks the deployer's
+  port before the plan and can stop a process of another user; without, only the user's own.
+- **`bmfk ps list` shows what it doesn't manage:** processes in `bmfk-*` units of other users (an old deployer
+  left running under another account, and its projects) or of this user without a unit file, with the command
+  that stops each. Found through `/proc`, so no sudo is needed to see them.
 
 ## 1.5.0 — 2026-12-04
 

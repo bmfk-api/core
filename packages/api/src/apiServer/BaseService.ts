@@ -38,7 +38,16 @@ process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
 
-// Base service
+/**
+ * A long-lived part of the app (a queue, a scheduler, a cache). Extend it, do the setup in `init()` (call
+ * `super.init()`), and pass an instance to `Initializer([...])`. Services talk through `Signal` / `Req`, not by
+ * importing each other.
+ * @example
+ * class Rates extends BaseService {
+ *   constructor() { super("Rates"); }
+ *   async init() { await super.init(); REQ_RATE.listener = async currency => this.rates.get(currency); }
+ * }
+ */
 export class BaseService implements IBaseService {
 
   // Registry of every instantiated service — used by the monitor's inventory endpoint
@@ -59,12 +68,14 @@ export class BaseService implements IBaseService {
     BaseService.allInstances.push(this);
   }
 
+  /** Sets the service up; `Initializer` waits for it before starting the next one. Call `super.init()`. */
   async init (): Promise<void> {
     console.log("Service: "+this.name+" initialized");
     finalize.push({name:this.name,fn:this.finishService});
     this.initializedAt = Date.now();
   }
 
+  /** Runs on SIGTERM/SIGINT, after the requests in progress: close connections, flush buffers. */
   async finishService (){
     console.log("finishService -> "+(this.name ?? "no-name"));
   }
@@ -73,6 +84,7 @@ export class BaseService implements IBaseService {
     return this.name;
   }
 
+  /** Called once every service has started. */
   applicationReady (): void {
     this.applicationReadyAt = Date.now();
   }

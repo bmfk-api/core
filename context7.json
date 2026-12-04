@@ -1,0 +1,18 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "bmfk (@bmfk/api)",
+  "description": "Node.js TypeScript framework for HTTP APIs built for PCI DSS: endpoints with validation models, interceptors, MySQL, signed microservice calls, log redaction, a 2FA monitor, and a deployer with signed deploys, blue-green, backups, review and a hub.",
+  "folders": ["website/src/docs", "packages/api", "examples/sandbox"],
+  "excludeFolders": ["packages/api/test", "packages/api/build-test", "packages/api/dist", "packages/api/docs", "packages/monitor", "packages/api-docs", "packages/ui", "website/src/pages", "website/src/components"],
+  "excludeFiles": ["CHANGELOG.md"],
+  "rules": [
+    "Import everything from \"@bmfk/api\", never from its dist/ folder.",
+    "Endpoints extend BaseEndpoint and call registerEndpoints in the constructor; pass instances in getDefaultOptions({ endpoints }).",
+    "Validation models are sample objects: the value gives the type (0 = number, \"\" = string), limits and options go in $__<field> keys, e.g. { amount: 0, $__amount: { min: 1 } }.",
+    "Errors: throw { ...DefaultErrors.X, details } or return { error }; never send SQL, stacks or database messages to the client.",
+    "SQL only through REQ_DB with @field placeholders and values in fields; never concatenate request data into a query. Raw SQL only via dbField(sql, { system: true }) from your own code.",
+    "Secrets are \"_{{KEY}}_\" placeholders filled by the deployer; none in the repository.",
+    "Keep the safe defaults: CORS same-origin, production mode, an interceptor on every endpoint, trustedProxies only for real proxies.",
+    "Install the deployer like pm2: npm i -g @bmfk/api && bmfk deployer-init, as the user it runs as."
+  ]
+}

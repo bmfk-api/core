@@ -1,6 +1,11 @@
 import { ValidationReport, Validator } from "../helper/Validator"
 import { IError } from "./Interfaces"
 
+/**
+ * Ready errors with their codes and HTTP statuses. Copy one and add `details`:
+ * @example throw { ...DefaultErrors.NOT_FOUND, details: "no such user" };
+ * @example return { error: { ...DefaultErrors.FORBIDDEN } };
+ */
 class DefaultErrors{
     static NOT_IMPLEMENTED:IError=          {code:1,message:"Not implemented"}
     static UNKNOWN_REQUEST:IError=          {code:2,message:"Unknown request"}

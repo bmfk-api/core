@@ -15,49 +15,101 @@ export interface IBaseEndpoint {
 const httpMethods = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD", "TRACE", "CONNECT"]
 type HTTPMethod = typeof httpMethods[number];
 
+/**
+ * Per-method routing: one entry per HTTP method of the same path. A method is a handler, or an object with its own
+ * flags (they override the endpoint's).
+ * @example
+ * handler: { GET: this.list, POST: { controller: this.create, validationModel: { name: "" }, allowedIps: ["10.8.0.0/24"] } }
+ */
 export type IHandler = Record<HTTPMethod, ((req: IRequest) => Promise<IResponse<any>>) | {
-	controller: (req: IRequest) => Promise<IResponse<any>>,
-	ignoreInterceptor?: boolean,
-	internalCallParams?:any,
-	allowInterceptorError?: boolean
-	validationModel?: any,
-	// true: a request that fails validation gets the validator's report in `details` (forms).
-	validationDetails?: boolean,
-	resultModel?: any, // documentation only: shown as "returns"; the response is not validated or filtered
-	asStream?: boolean
-	// Only these addresses may call this method: IPs and CIDR subnets, IPv4 and IPv6. With allowedIps on the
-	// endpoint too, both must allow it.
-	allowedIps?: string[]
-	ignoreInDocumentation?: boolean // if true - will not be shown in documentation
-	ignoreHttpLogging?: boolean // if true - will not be shown in http logging
-	description?: string, // description for documentation
-	title?: string, // title for documentation
+        /** The handler of this method. */
+        controller: (req: IRequest) => Promise<IResponse<any>>,
+        /** Skip the interceptor (authentication) for this method. Say why in a comment: it makes the method public. */
+        ignoreInterceptor?: boolean,
+        internalCallParams?:any,
+        /** Run the handler even when the interceptor refused; it sees the refusal in `req.interceptorResult`. */
+        allowInterceptorError?: boolean
+        /** The request's validation model: a sample object, limits in `$__<field>` (see `ValidationModel`). */
+        validationModel?: any,
+        /** true: a request that fails validation gets the validator's report in `details` (forms). */
+        validationDetails?: boolean,
+        /** Documentation only: shown as "returns"; the response is not validated or filtered. */
+        resultModel?: any,
+        /** Stream the response (`IResponse.file` / a stream) instead of a JSON body. */
+        asStream?: boolean
+        /** Only these addresses may call this method: IPs and CIDR subnets, IPv4 and IPv6. With `allowedIps` on the endpoint too, both must allow it. */
+        allowedIps?: string[]
+        /** Hide from the API documentation. */
+        ignoreInDocumentation?: boolean
+        /** Keep out of the request log (polling, secrets). */
+        ignoreHttpLogging?: boolean
+        /** Description in the API documentation. */
+        description?: string,
+        /** Title in the API documentation. */
+        title?: string,
 }>;
 
+/**
+ * One route of a `BaseEndpoint`, given to `registerEndpoints`. The path is `<baseEndPoint><endpoint class path>/<endpoint>`.
+ * @example
+ * { endpoint: "get", handler: this.get, title: "Get a user", validationModel: { id: 0, $__id: { min: 1 } } }
+ */
 export interface IEndpointHandler {
-	endpoint: string,
-	handler?: ((req: IRequest) => Promise<IResponse<any>>) | IHandler
-	ignoreInterceptor?: boolean
-	internalCallParams?:any
-	ignoreInDocumentation?: boolean // if true - will not be shown in documentation
-	ignoreHttpLogging?: boolean // if true - will not be shown in http logging
-
-	independed?: boolean // if true - will allow absolute path linke http://localhost:3000/endepended_endpoint
-	allowInterceptorError?: boolean
-	asStream?: boolean,
-	// Only these addresses may call it (the client's address as req.ip has it: X-Real-IP from a trusted proxy):
-	// IPs and CIDR subnets, IPv4 and IPv6 — ["203.0.113.7", "10.8.0.0/24", "2001:db8::/48"]. Others get 403
-	// before the interceptor. An invalid entry stops the start.
-	allowedIps?: string[],
-	description?: string, // description for documentation
-	title?: string, // title for documentation
-	validationModel?: any,
-	// true: a request that fails validation gets the validator's report in `details` (forms). Default:
-	// a generic "invalid request"; the report goes to the log, and to `stack` outside production.
-	validationDetails?: boolean,
-	resultModel?: any, // documentation only: shown as "returns"; the response is not validated or filtered
+        /** The path below the endpoint class's own: `"get"`, `"session/:ssid"` (`req.params.ssid`), `""` for the class's path itself. */
+        endpoint: string,
+        /** The handler, or one per HTTP method (`IHandler`). Without it, the method of the class named like the endpoint. */
+        handler?: ((req: IRequest) => Promise<IResponse<any>>) | IHandler
+        /** Skip the interceptor (authentication): the endpoint becomes public. Say why in a comment. */
+        ignoreInterceptor?: boolean
+        internalCallParams?:any
+        /** Hide from the API documentation. */
+        ignoreInDocumentation?: boolean
+        /** Keep out of the request log (polling endpoints, secrets). */
+        ignoreHttpLogging?: boolean
+        /** Register the path as is, without `baseEndPoint` and the class's path. */
+        independed?: boolean
+        /** Run the handler even when the interceptor refused; it sees the refusal in `req.interceptorResult`. */
+        allowInterceptorError?: boolean
+        /** Stream the response instead of a JSON body. */
+        asStream?: boolean,
+        /**
+         * Only these addresses may call it (the client's address as `req.ip` has it: X-Real-IP from a trusted proxy):
+         * IPs and CIDR subnets, IPv4 and IPv6 — `["203.0.113.7", "10.8.0.0/24", "2001:db8::/48"]`. Others get 403
+         * before the interceptor. An invalid entry stops the start.
+         */
+        allowedIps?: string[],
+        /** Description in the API documentation. */
+        description?: string,
+        /** Title in the API documentation. */
+        title?: string,
+        /**
+         * The request's validation model: a sample object whose values give the types (`0` a number, `""` a string),
+         * with limits and options in `$__<field>` keys. A request that doesn't match gets 400 before the handler runs.
+         * @example { amount: 0, $__amount: { min: 1, max: 100000 }, note: "", $__note_optional: true, status: "", $__status_values: ["new", "paid"] }
+         */
+        validationModel?: any,
+        /**
+         * true: a request that fails validation gets the validator's report in `details` (forms). Default: a generic
+         * "invalid request"; the report goes to the log, and to `stack` outside production.
+         */
+        validationDetails?: boolean,
+        /** Documentation only: shown as "returns"; the response is not validated or filtered. */
+        resultModel?: any,
 }
 
+/**
+ * A group of routes under one path. Extend it, call `super("<path>")`, then `registerEndpoints([...])`, and pass an
+ * instance in `getDefaultOptions({ endpoints })`. Handlers get an `IRequest` and return an `IResponse`, or throw
+ * `{ ...DefaultErrors.X, details }`.
+ * @example
+ * class Users extends BaseEndpoint {
+ *   constructor() {
+ *     super("users");                                     // → /api/v1/users/…
+ *     this.registerEndpoints([{ endpoint: "get", handler: this.get, validationModel: { id: 0 } }]);
+ *   }
+ *   async get(req: IRequest): Promise<IResponse> { return { data: { id: req.data.id } }; }
+ * }
+ */
 export class BaseEndpoint implements IBaseEndpoint {
 
 	// Registry of every instantiated endpoint — used by the monitor's inventory endpoint
@@ -93,6 +145,7 @@ export class BaseEndpoint implements IBaseEndpoint {
 		return this.entrypoint;
 	}
 
+	/** @param endpoint the path of this group below `baseEndPoint`, e.g. `"users"` → `/api/v1/users/…` */
 	constructor(endpoint: string) {
 		if (endpoint.startsWith("/"))
 			endpoint = endpoint.substring(1)
@@ -103,6 +156,7 @@ export class BaseEndpoint implements IBaseEndpoint {
 	}
 
 
+	/** The routes of this group; call it once, in the constructor. */
 	registerEndpoints(endpoints: IEndpointHandler[]) {
 		for (let i of endpoints) {
 

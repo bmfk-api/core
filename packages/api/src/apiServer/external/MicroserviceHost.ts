@@ -25,20 +25,29 @@ import { IpAllowList } from "../helper/IpAllowList";
 // database, in the same transaction as the effect (MicroserviceHost.currentCall()).
 
 export interface IMicroserviceCaller {
-    publicKey: string;        // the caller's Ed25519 public key, base64 SPKI (`bmfk ms-key`)
-    requests?: string[];      // names it may call; all of `requests` when omitted
-    // Addresses it may call from: IPs and CIDR subnets, IPv4/IPv6. Any address when omitted. The
-    // address is the real client's — X-Real-IP / X-Forwarded-For only from options.trustedProxies
-    // (nginx), the TCP peer otherwise — so a leaked key is useless from anywhere else.
+    /** the caller's Ed25519 public key, base64 SPKI (`bmfk ms-key`) */
+    publicKey: string;
+    /** names it may call; all of `requests` when omitted */
+    requests?: string[];
+    /**
+     * Addresses it may call from: IPs and CIDR subnets, IPv4/IPv6. Any address when omitted. The
+     * address is the real client's — X-Real-IP / X-Forwarded-For only from options.trustedProxies
+     * (nginx), the TCP peer otherwise — so a leaked key is useless from anywhere else.
+     */
     allowedIps?: string[];
 }
 
 export interface IMicroserviceHostOptions {
-    id: string;                                     // service id
-    requests: Req<any, any>[];                      // registered requests
-    privateKey: string;                             // this host's Ed25519 private key — signs the answers
-    clients: Record<string, IMicroserviceCaller>;   // allowed callers by key id
-    jobStore?: IMicroserviceJobStore;               // where finished ops are kept; memory when omitted
+    /** service id */
+    id: string;
+    /** registered requests */
+    requests: Req<any, any>[];
+    /** this host's Ed25519 private key — signs the answers */
+    privateKey: string;
+    /** allowed callers by key id */
+    clients: Record<string, IMicroserviceCaller>;
+    /** where finished ops are kept; memory when omitted */
+    jobStore?: IMicroserviceJobStore;
 }
 
 export interface IMicroserviceJob {

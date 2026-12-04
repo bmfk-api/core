@@ -12,19 +12,25 @@ import { Trace } from "../helper/Trace";
 
 
 export interface IMicroserviceClientOptions{
-    id:string; // service id (the host's id)
+    /** service id (the host's id) */
+    id:string;
     host:string,
-    kid:string;             // this caller's key id, as listed in the host's "clients"
-    privateKey:string;      // this caller's Ed25519 private key (`bmfk ms-key`)
-    hostPublicKey:string;   // the host's public key — every answer is checked against it
+    /** this caller's key id, as listed in the host's "clients" */
+    kid:string;
+    /** this caller's Ed25519 private key (`bmfk ms-key`) */
+    privateKey:string;
+    /** the host's public key — every answer is checked against it */
+    hostPublicKey:string;
 }
 
 export const REQ_MICROSERVICE_CALL = new Req<{
     id:string,
     requestName:string,
     requestData:any,
-    // operation id, kept across retries — the host runs it once. Pass a business id (payment,
-    // transfer) to make it survive this process too; a random one is used when omitted.
+    /**
+     * operation id, kept across retries — the host runs it once. Pass a business id (payment,
+     * transfer) to make it survive this process too; a random one is used when omitted.
+     */
     op?:string,
 },any|IError>(undefined,"REQ_MICROSERVICE_CALL")
 
