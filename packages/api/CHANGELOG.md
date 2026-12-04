@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.3 — 2026-12-05
+
+1.5.2 was tagged but never published: its release stopped on this.
+
+### Fixed
+
+- **A refused upload broke the connection instead of answering.** A multipart request to an endpoint without
+  `uploads`, or over a limit, was answered and the connection closed while the client was still sending, so the
+  client saw a broken connection (EPIPE) instead of `415` / `413`. The rest of the body is now read and dropped, up
+  to the size limit, and the answer arrives; past the limit the connection is closed. The same for a request the
+  interceptor refuses on an endpoint that takes files.
+
 ## 1.5.2 — 2026-12-05
 
 ### Breaking: files only where an endpoint takes them

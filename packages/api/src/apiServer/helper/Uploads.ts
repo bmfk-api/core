@@ -97,7 +97,7 @@ export function receiveUploads(req: IncomingMessage, o: IUploadsOptions, default
             if (error) {
                 out.error = error;
                 req.unpipe(bb);
-                req.resume();
+                discardBody(req, Math.max(maxSize * maxFiles, defaultMaxSize));
                 resolve(out);
                 return;
             }
@@ -160,6 +160,18 @@ export function receiveUploads(req: IncomingMessage, o: IUploadsOptions, default
         bb.on("close", () => finish());
         req.pipe(bb);
     });
+}
+
+/**
+ * Reads the rest of a refused request's body without keeping it, so the client gets the answer instead of a broken
+ * connection; past `cap` bytes the connection is closed.
+ */
+export function discardBody(req: IncomingMessage, cap: number) {
+    if (req.readableEnded || (req as any).__bmfkDiscard) return;
+    (req as any).__bmfkDiscard = true;
+    let read = 0;
+    req.on("data", (c: Buffer) => { read += c.length; if (read > cap) req.destroy(); });
+    req.resume();
 }
 
 /** Removes the temporary files of a request; a file already moved away is fine. */

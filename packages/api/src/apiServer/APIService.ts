@@ -9,7 +9,7 @@ import { Signal, Req } from "../signal/Signal";
 import { logCrit, logError, logAPI, logWarn, logInfo, LogService } from './LogService'
 import { Monitor } from './monitor/Monitor'
 
-import { isMultipart, receiveUploads, removeTemp, uploadsFor } from "./helper/Uploads"
+import { discardBody, isMultipart, receiveUploads, removeTemp, uploadsFor } from "./helper/Uploads"
 
 import { Liveness } from './routes/Liveness'
 import { Readiness } from './routes/Readiness'
@@ -792,8 +792,10 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 
 						// Files only where the endpoint takes them: refused before a byte is read or written.
 						const uploads = isMultipart(req.headers) ? uploadsFor(j, httpRequest.method) : null;
+						// Refused before the files were read (interceptor, validation): still read the body, so the answer arrives.
+						if(uploads) res.on("finish", () => discardBody(req, this.options.fileLimit));
 						if(isMultipart(req.headers) && !uploads){
-							res.setHeader("Connection","close");
+							discardBody(req, this.options.fileLimit);
 							respond({ error: { ...DefaultErrors.UNSUPPORTED_MEDIA_TYPE, details: "this endpoint takes no files" } } as any);
 							return;
 						}
@@ -856,7 +858,6 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 								const received = await receiveUploads(req, uploads, this.options.fileLimit, this.uploadDir());
 								res.on("close", () => removeTemp(received.temp));
 								if(received.error){
-									res.setHeader("Connection","close");
 									respond({ error: received.error });
 									return;
 								}
