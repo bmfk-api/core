@@ -44,6 +44,8 @@ export interface IUnitInfo {
     slot: "blue" | "green" | null;
     port: string | null;
     control: string | null;
+    workingDirectory?: string | null;
+    entry?: string | null;      // the script ExecStart runs
 }
 
 const SAFE_PATH = /^\/[A-Za-z0-9._\/@+-]*$/;
@@ -154,6 +156,8 @@ export function parseUnit(file: string, text: string): IUnitInfo {
         slot: slot === "blue" || slot === "green" ? slot : null,
         port: get("X-Bmfk-Port"),
         control: get("X-Bmfk-Control"),
+        workingDirectory: get("WorkingDirectory"),
+        entry: (get("ExecStart") ?? "").split(/\s+/).filter(Boolean).pop() ?? null,
     };
 }
 

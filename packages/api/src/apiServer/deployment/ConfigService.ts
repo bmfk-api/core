@@ -61,14 +61,12 @@ const _TConfig={
     // process is (re)started. Optional, off by default.
     migrate:false,
     $__migrate_optional:true,
-    pm2:true,
     pm2_attributes:[""],
     $__pm2_attributes_optional:true,
     // What runs the app: "pm2", "systemd" (a user unit per project or slot, started at boot) or
-    // "none". Absent: "pm2" when pm2 is true, else "none".
+    // "none" (files only, e.g. a static site).
     runner:"",
     $__runner_values:["pm2","systemd","none"],
-    $__runner_optional:true,
     // Settings of the systemd runner (checked by settingsProblems in SystemdUnit.ts).
     systemd:{
         node_args:[""],
@@ -263,7 +261,7 @@ export class ConfigService extends BaseService{
                         if(!this.reportedNames.has(key)){
                             this.reportedNames.add(key);
                             logError(nameProblem ? `Deployer: ${f} ignored — ${nameProblem}`
-                                : `Deployer: ${f} ignored — the project config format before 1.5 (${oldFormat}); convert it: npx bmfk migrate-configs ${this.dir}`);
+                                : `Deployer: ${f} ignored — an old project config format (${oldFormat}); convert it: npx bmfk migrate-configs ${this.dir}`);
                         }
                         continue;
                     }

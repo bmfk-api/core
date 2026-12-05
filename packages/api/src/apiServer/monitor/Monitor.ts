@@ -222,8 +222,12 @@ export class Monitor extends BaseEndpoint{
             rawResponse:true,
             data:this.indexHtmlFile,
             headers:{
-                "Content-Type":"text/html",
-                "Content-Length":Buffer.byteLength(this.indexHtmlFile).toString()
+                "Content-Type":"text/html; charset=utf-8",
+                "Content-Length":Buffer.byteLength(this.indexHtmlFile).toString(),
+                "Referrer-Policy":"no-referrer",
+                "X-Frame-Options":"DENY",
+                "X-Content-Type-Options":"nosniff",
+                "Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             }
         }
     }
@@ -299,10 +303,10 @@ export class Monitor extends BaseEndpoint{
             const rp = this.relyingPartyOf(req);
             secondFactor = rp ? (u => Passkeys.verifyLogin(u.login, passkey, rp)) : (() => "passkeys need the monitor on https (or localhost)");
         }
-        const { user, error, enrollmentRequired } = await MonitorAuth.authenticate(users, req.data.login, req.data.password, req.data.totp, secondFactor);
+        const { user, error, reason, enrollmentRequired } = await MonitorAuth.authenticate(users, req.data.login, req.data.password, req.data.totp, secondFactor, req.ip, { enrollWindow: true });
         if(!user || error){
-            logWarn(`Monitor login failed for "${req.data.login}" from ${req.ip ?? "unknown"}: ${error}`);
-            throw {...DefaultErrors.UNAUTHORIZED,details:error ?? "Invalid user"}
+            logWarn(`Monitor login failed for "${req.data.login}" from ${req.ip ?? "unknown"}: ${reason ?? error}`);
+            throw {...DefaultErrors.UNAUTHORIZED,details:error ?? MonitorAuth.SIGN_IN_FAILED}
         }
 
         // Password is right but no second factor is set up yet: hand back everything needed to
@@ -341,6 +345,7 @@ export class Monitor extends BaseEndpoint{
             logWarn(`Monitor 2FA enrollment failed: ${error}`);
             throw {...DefaultErrors.UNAUTHORIZED,details:error ?? "Enrollment failed"}
         }
+        logWarn(`SECURITY: monitor 2FA set up for "${login}" from ${req.ip ?? "unknown"}`);
         // Same shape as sm/login — including role and capabilities. Without them the client would
         // have to assume the least-privileged role until the next login and would hide sections an
         // admin is entitled to (the server enforces access either way, so this is a UI concern).
@@ -402,9 +407,9 @@ export class Monitor extends BaseEndpoint{
         // Step-up: a live session is not enough to restart production — credentials are re-entered
         // for this one action, so a walked-away-from browser cannot be used to bounce the service.
         const users = await REQ_MONITOR_USERS.request();
-        const stepUp = await MonitorAuth.authenticate(users ?? [], login, req.data.password, req.data.totp);
+        const stepUp = await MonitorAuth.authenticate(users ?? [], login, req.data.password, req.data.totp, undefined, req.ip);
         if(!stepUp.user){
-            logWarn(`Monitor restart re-auth failed for "${login}": ${stepUp.error}`);
+            logWarn(`Monitor restart re-auth failed for "${login}": ${stepUp.reason ?? stepUp.error}`);
             throw {...DefaultErrors.UNAUTHORIZED,details:"Re-authentication required: "+(stepUp.error ?? "invalid credentials")}
         }
 
@@ -774,7 +779,7 @@ export class Monitor extends BaseEndpoint{
         const users = await REQ_MONITOR_USERS.request();
         const user = users?.find(u=>u?.login===login);
         const secret = user ? MonitorAuth.secretFor(user) : null;
-        const totpError = secret ? MonitorAuth.verifyTotp(login, secret, req.data.totp) : "no 2FA enrollment";
+        const totpError = secret ? MonitorAuth.checkCode(login, secret, req.data.totp) : "no 2FA enrollment";
         if(totpError) throw {...DefaultErrors.UNAUTHORIZED,details:"2FA code: " + totpError}
         const rp = this.relyingPartyOf(req);
         if(!rp) throw {...DefaultErrors.BAD_REQUEST,details:"Passkeys need the monitor on https (or localhost)"}

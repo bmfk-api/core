@@ -109,7 +109,7 @@ function ProjectTab() {
     const [name, setName] = useState("");
     const [description, setDescription] = useState("");
     const [kind, setKind] = useState<"service" | "static">("service");
-    const [runner, setRunner] = useState<"pm2" | "systemd">("pm2");
+    const [runner, setRunner] = useState<"pm2" | "systemd">("systemd");
     const [pm2Flags, setPm2Flags] = useState("--kill-timeout 12000");
     const [memoryMax, setMemoryMax] = useState("");
     const [memoryHigh, setMemoryHigh] = useState("");
@@ -211,14 +211,14 @@ function ProjectTab() {
                 <Field label="Name" hint="Lowercase, digits, . _ - — e.g. api.shop.example.com" error={name ? problems.name : null}><Input value={name} set={setName} placeholder="api.shop" /></Field>
                 <Field label="Description"><Input value={description} set={setDescription} placeholder={name || "Shop API"} /></Field>
                 <Field label="What is deployed" group><Choice value={kind} set={setKind} options={[["service", "Node service"], ["static", "Static site (dist/)"]]} /></Field>
-                <Field label="Folder on the server" hint="Cleaned on every deploy: a folder of its own" error={destination ? problems.destination : null}><Input value={destination} set={setDestination} placeholder={dest || "/var/node/api.shop"} /></Field>
+                <Field label="Folder on the server" hint="Cleaned on every deploy: a folder of its own, inside deploy_roots of setup.json" error={destination ? problems.destination : null}><Input value={destination} set={setDestination} placeholder={dest || "/var/node/api.shop"} /></Field>
 
                 {service && <>
                     <h3>Process</h3>
                     <Field label="Runs under" group hint={runner === "pm2"
                         ? "The deployer starts it with pm2, which must be installed on the server."
                         : <>A systemd user unit <code>bmfk-{name || "<name>"}.service</code> of the deployer's user; see it with <code>npx {site.cli} ps</code>. Linux only.</>}>
-                        <Choice value={runner} set={setRunner} options={[["pm2", "pm2"], ["systemd", "systemd"]]} />
+                        <Choice value={runner} set={setRunner} options={[["systemd", "systemd (recommended)"], ["pm2", "pm2"]]} />
                     </Field>
                     {runner === "pm2" && <Field label="pm2 flags" hint={<>Separated by spaces, no values with spaces (use <code>npx {site.cli} project-config</code> for those). <code>--kill-timeout 12000</code> lets the app finish its requests on a stop.</>}>
                         <Input value={pm2Flags} set={setPm2Flags} placeholder="--kill-timeout 12000" />

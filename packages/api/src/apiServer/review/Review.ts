@@ -109,9 +109,9 @@ export class Review extends BaseEndpoint {
 
     async login(req: IRequest): Promise<IResponse> {
         this.gate(req);
-        const r = await this.auth.login(req.data.token, req.data.login, req.data.password, req.data.totp);
+        const r = await this.auth.login(req.data.token, req.data.login, req.data.password, req.data.totp, req.ip);
         if (r.error) {
-            logWarn(`Review sign-in failed for "${String(req.data.login).slice(0, 64)}" from ${req.ip ?? "unknown"}: ${r.error}`);
+            logWarn(`Review sign-in failed for "${String(req.data.login).slice(0, 64)}" from ${req.ip ?? "unknown"}: ${r.reason ?? r.error}`);
             throw { ...DefaultErrors.UNAUTHORIZED, details: r.error };
         }
         if (r.enrollment) return { data: { enrollmentRequired: true, ...r.enrollment } };
@@ -123,7 +123,7 @@ export class Review extends BaseEndpoint {
         this.gate(req);
         const r = this.auth.enroll(req.data.enrollmentToken, req.data.totp);
         if (r.error) throw { ...DefaultErrors.UNAUTHORIZED, details: r.error };
-        logInfo(`Review 2FA enrolled for "${r.session!.login}" from ${req.ip ?? "unknown"}`);
+        this.deployer.securityNotice("review", r.session!.login, `2FA set up from ${req.ip ?? "unknown"}`);
         return { data: { token: r.session!.token, idleTimeoutMs: ReviewAuth.SESSION_IDLE_MS } };
     }
 

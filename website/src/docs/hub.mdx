@@ -91,12 +91,14 @@ Users in `setup.json` with `hub_access` and a password:
 
 ### Sign-in
 
-Login, password and a 2FA code. At the first sign-in the hub shows a QR code for an authenticator app, as the
-monitor does.
+Login, password and a 2FA code. At the first sign-in the hub shows a QR code for an authenticator app — only within
+the set-up window an administrator opens for the user (`enroll_until` in `setup.json`, written by `bmfk setup-config`
+→ `1` or `t` and by `bmfk approve`; 30 minutes by default; PCI DSS 8.3.3). A reviewer may also set it up from their
+review link. Every set-up goes to Telegram and the person's email.
 
 - **One person, one password, one code.** The review page and the hub use the same password and the same 2FA
   enrollment (`.review/reviewers-2fa.json`): a user with `can_review` and `hub_access` sets it up once.
-- **Lockout:** 30 minutes after 10 failed sign-ins.
+- **Lockout:** 10 failures lock the login for 30 minutes from any address (PCI DSS 8.3.4), 50 from one address lock that address; a failed sign-in gets one answer, whatever was wrong. Keep the hub behind `hub_allowed_ips`: anyone who reaches the sign-in can lock a login.
 - **Sessions** end after 15 minutes without activity or 8 hours, and when the tab is closed.
 
 ### Face ID and Touch ID

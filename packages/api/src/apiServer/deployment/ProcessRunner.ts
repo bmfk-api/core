@@ -8,21 +8,18 @@ import { CONTROL_SOCKET_ENV, controlSocketPath } from "../control/Control";
 
 // What starts and keeps a deployed project running. The project config picks it:
 //
-//   "runner": "pm2"      pm2, as before (the default when "pm2": true)
+//   "runner": "pm2"      pm2
 //   "runner": "systemd"  a systemd user unit per project (or per blue-green slot), see SystemdRunner
-//   "runner": "none"     nothing is started (the default when "pm2": false)
-//
-// Without "runner", "pm2": true/false decides, so configs written for 1.0/1.1 keep working.
+//   "runner": "none"     nothing is started (files only, e.g. a static site)
 
 export type RunnerKind = "pm2" | "systemd" | "none";
 export const RUNNER_KINDS: readonly RunnerKind[] = ["pm2", "systemd", "none"];
 
-// The runner a project uses, or an error text for an unknown "runner".
-export function runnerKind(found: Pick<IConfig, "pm2"> & { runner?: unknown }): RunnerKind | { error: string } {
+// The runner a project uses, or an error text for a missing or unknown "runner".
+export function runnerKind(found: { runner?: unknown }): RunnerKind | { error: string } {
     const r = found.runner;
-    if (r === undefined || r === null || r === "") return found.pm2 ? "pm2" : "none";
     if (typeof r === "string" && (RUNNER_KINDS as readonly string[]).includes(r)) return r as RunnerKind;
-    return { error: `"runner" must be one of ${RUNNER_KINDS.map(k => '"' + k + '"').join(", ")} (it is ${JSON.stringify(r)})` };
+    return { error: `"runner" must be one of ${RUNNER_KINDS.map(k => '"' + k + '"').join(", ")} (it is ${r === undefined ? "missing" : JSON.stringify(r)})` };
 }
 
 export interface IRunTarget {

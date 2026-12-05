@@ -264,7 +264,7 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
     <input id="password" name="password" type="password" autocomplete="current-password" required>
     <label for="totp">2FA code</label>
     <input id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="123456">
-    <div class="hint">Empty on your first sign-in — you'll set up 2FA next. A reviewer of this deployer uses the same code.</div>
+    <div class="hint">Empty on your first sign-in — you'll set up 2FA next, within the time the administrator opened for it. A reviewer of this deployer uses the same code.</div>
     <button class="btn btn-primary btn-block" type="submit" id="b-login" style="margin-top:16px">Sign in</button>
     <div class="hidden" id="passkey-box">
       <div class="or">or instead of the code</div>
@@ -571,7 +571,7 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
     <section class="sec">
       <h3>Who deploys</h3>
       <div class="f2">
-        <div><label for="np-login">Deployer user</label><input id="np-login" value="ci" list="dl-users" autocapitalize="none" spellcheck="false"><div class="f-err" id="e-login"></div></div>
+        <div><label for="np-login">Deployer user</label><input id="np-login" value="" placeholder="the login deploy.json signs as, e.g. ci" list="dl-users" autocapitalize="none" spellcheck="false"><div class="f-err" id="e-login"></div></div>
         <div><label for="np-key">Signing key</label><select id="np-key"><option value="new">Make a new key here</option><option value="existing">I have a key</option></select></div>
       </div>
       <label for="np-host">Upload URL</label><input id="np-host" spellcheck="false"><div class="f-err" id="e-host"></div>
@@ -1191,7 +1191,14 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
     var sm = $("np-secrets").value;
     $("np-secrets-path").classList.toggle("hidden", sm !== "dir" && sm !== "file");
     $("np-secrets-path").placeholder = sm === "file" ? "/etc/node-secrets/" + ($("np-name").value.trim() || "project") + ".json" : "/etc/node-secrets";
-    $("np-dest").placeholder = (service ? "/var/node/" : "/var/www/") + ($("np-name").value.trim() || "<name>");
+    $("np-dest").placeholder = defaultDestination($("np-name").value.trim() || "<name>", service);
+  }
+  // As ConfigRules.defaultDestination: inside a deploy root of setup.json.
+  var deployRoots = [];
+  function defaultDestination(name, service) {
+    var list = deployRoots.filter(function (r) { return typeof r === "string" && r.charAt(0) === "/"; }).map(function (r) { return r.replace(/\/+$/, ""); });
+    var root = list.filter(function (r) { return service ? /\/node$/.test(r) : /\/www$/.test(r); })[0] || list[0] || (service ? "/var/node" : "/var/www");
+    return root + "/" + name;
   }
   ["np-kind", "np-runner", "np-bg", "np-nginx", "np-review", "np-secrets", "np-name"].forEach(function (id) {
     $(id).addEventListener(id === "np-name" ? "input" : "change", syncForm);
@@ -1207,6 +1214,8 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
     api("project/hints").then(function (h) {
       var fill = function (id, values) { var dl = $(id); dl.innerHTML = ""; values.forEach(function (x) { var o = el("option"); o.value = x; dl.append(o); }); };
       fill("dl-reviewers", h.reviewers); fill("dl-users", h.deployers);
+      deployRoots = h.deployRoots || []; syncForm();
+      if (!$("np-login").value) $("np-login").value = h.deployers.indexOf(me) >= 0 ? me : (h.deployers[0] || "");
       if (!E0.users.get().length) E0.users.reset([$("np-login").value.trim()].filter(Boolean));
       if (!$("np-host").value) $("np-host").value = h.uploadUrl;
     }).catch(function () { });
@@ -1267,6 +1276,11 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
       emails: E.emails.get(), phones: E.phones.get(), host: v("np-host"),
       deployers: E.users.get(), allowedIps: E.ips.get(), unpack: $("np-unpack").checked
     };
+    // deploy.json signs as this user: refused by the deployer unless it is among those who may deploy.
+    if (v("np-login") && project.deployers.indexOf(v("np-login")) < 0) {
+      $("e-login").textContent = "\"" + v("np-login") + "\" is not in \"Who may deploy this project\" — add it there, or pick one of them";
+      return;
+    }
     $("b-new-go").disabled = true; $("b-new-propose").disabled = true;
     var keys = newKey ? ed25519Pair().catch(function () { throw new Error("This browser can't make an Ed25519 key — choose \"I have a key\" and use npx bmfk deploy-key"); }) : Promise.resolve(null);
     keys.then(function (pair) {
@@ -1324,8 +1338,8 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
 
   // ---- users and secrets: entries to paste; passwords are hashed on the deployer, keys made here ----
   var ABOUT = {
-    user: 'A person in the deployer\'s setup.json and what they may do. Deploying signs with an Ed25519 key pair made in this browser; the review page and this hub need the password and 2FA, set up at the first sign-in.',
-    monitor: 'Signs in to a project\'s monitor (sm/html) with this password and 2FA. Goes into that project\'s access.json.',
+    user: 'A person in the deployer\'s setup.json and what they may do. Deploying signs with an Ed25519 key pair made in this browser; the review page and this hub need the password and 2FA. 2FA is set up from a review link, or in the hub only within the window an administrator opens: npx bmfk setup-config → t.',
+    monitor: 'Signs in to a project\'s monitor (sm/html) with this password and 2FA. Goes into that project\'s access.json; then open the 2FA set-up window: npx bmfk access-config → o.',
     documentation: 'Signs in to a project\'s API documentation (doc/html). Goes into that project\'s access.json.',
     token: 'A project token: the hash goes into the project config on the deployer, the token into deploy.json.',
     ms: 'An Ed25519 key pair for signed calls between services. A new pair for every service.'

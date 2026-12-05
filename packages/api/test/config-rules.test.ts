@@ -71,7 +71,7 @@ test("a built project config passes the deployer's schema; its deploy.json passe
     const { project } = buildProject({ ...base, kind: "service", runner: "systemd", pm2Attributes: ["--kill-timeout", "12000"],
         systemd: { node_args: [], env: {}, memory_high: "", memory_max: "1G", sandbox: true } }, { token, tokenHash, privateKey: keys.privateKey });
     assert.deepEqual(project.systemd, { memory_max: "1G", sandbox: true });
-    assert.equal(project.pm2, false);
+    assert.equal("pm2" in project, false);
     assert.equal(project.pm2_attributes, undefined);
 });
 
@@ -134,12 +134,22 @@ test("migrate: setup.json and project configs from before 1.5 become the new for
     const listed = { name: "shop", token: "scrypt$t", users: ["ci"], review: { reviewers: ["lead"], mode: "all", ttlHours: 48 }, config: {} };
     assert.match(String(oldProjectFormat(listed)), /users/);
     const a = migrateProject(listed, ["ci", "legacy"]);
-    assert.deepEqual(a.cfg, { name: "shop", token: "scrypt$t", reviewers: ["lead"], review: { mode: "all", ttl_hours: 48 }, config: {}, deployers: ["ci"] });
+    assert.deepEqual(a.cfg, { name: "shop", token: "scrypt$t", reviewers: ["lead"], review: { mode: "all", ttl_hours: 48 }, config: {}, deployers: ["ci"], runner: "none" });
     assert.equal(oldProjectFormat(a.cfg), null);
     // No list meant every user: now they are named.
     const b = migrateProject({ name: "site", token: "scrypt$t", review: { reviewers: ["lead"], mode: "any" }, config: {} }, ["ci", "legacy"]);
     assert.deepEqual([b.cfg.deployers, b.cfg.reviewers, b.cfg.review], [["ci", "legacy"], ["lead"], { mode: "any" }]);
     assert.ok(b.notes.some(n => /every user/.test(n)));
+    // "pm2" is gone: "runner" says what runs it.
+    const p = { name: "api", token: "scrypt$t", deployers: ["ci"], pm2: true, config: {} };
+    assert.match(String(oldProjectFormat(p)), /pm2/);
+    assert.match(String(oldProjectFormat({ name: "api", token: "scrypt$t", deployers: ["ci"] })), /runner/);
+    const c = migrateProject(p, ["ci"]);
+    assert.deepEqual(c.cfg, { name: "api", token: "scrypt$t", deployers: ["ci"], config: {}, runner: "pm2" });
+    assert.ok(!c.notes.some(n => /every user/.test(n)));
+    assert.equal(migrateProject({ ...p, pm2: false }, []).cfg.runner, "none");
+    const d = migrateProject({ ...p, runner: "systemd" }, []);
+    assert.deepEqual([d.cfg.runner, "pm2" in d.cfg, oldProjectFormat(d.cfg)], ["systemd", false, null]);
 });
 
 test("access.json with monitor and documentation users passes the access file's check", async () => {
@@ -172,4 +182,14 @@ test("pickLogins: numbers from the shown list or names; unknown names kept and r
     assert.deepEqual(pickLogins("", known), { logins: [], unknown: [] });
     assert.match(String(pickLogins("4", known).error), /no number 4/);
     assert.match(String(pickLogins("a b", known).error), /letters/);
+});
+
+import { defaultDestination } from "../src/apiServer/deployment/ConfigRules";
+
+test("a new project's folder is offered inside the deploy roots of setup.json", () => {
+    assert.equal(defaultDestination("site", "static", ["/var/node", "/var/www/"]), "/var/www/site");
+    assert.equal(defaultDestination("api", "service", ["/var/www", "/var/node"]), "/var/node/api");
+    assert.equal(defaultDestination("site", "static", ["/var/node"]), "/var/node/site");
+    assert.equal(defaultDestination("site", "static", undefined), "/var/www/site");
+    assert.equal(defaultDestination("", "service", ["/var/node"]), "");
 });

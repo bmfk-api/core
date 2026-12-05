@@ -3,12 +3,13 @@ import path from "path";
 import { MonitorAuth, TMonitorRole } from "../monitor/MonitorAuth";
 import { PasskeyStore } from "../monitor/Passkeys";
 import { PasswordHash } from "../helper/PasswordHash";
-import { FailureCounter } from "../helper/FailureCounter";
+import { SignInLimiter } from "../helper/FailureCounter";
 import { DeployerTotp } from "../review/DeployerTotp";
 import { logError } from "../LogService";
+import { enrollWindowProblem } from "../helper/EnrollWindow";
 
 // Who may open the hub: a setup.json user with hub_access (and a password).
-export interface IOperator { login: string; password?: string; can_admin?: boolean }
+export interface IOperator { login: string; password?: string; can_admin?: boolean; enroll_until?: string }
 
 export interface IHubSession { token: string; login: string; createdAt: number; lastSeenAt: number }
 
@@ -27,8 +28,8 @@ export class HubAuth {
     readonly passkeys: PasskeyStore;
     private readonly totp: DeployerTotp;
     private sessions = new Map<string, IHubSession>();
-    private enrollments = new Map<string, { login: string, secret: string, createdAt: number }>();
-    private failures = new FailureCounter(HubAuth.MAX_FAILED_ATTEMPTS, HubAuth.LOCKOUT_MS);
+    private enrollments = new Map<string, { login: string, secret: string, createdAt: number, ip?: string | null }>();
+    private failures = new SignInLimiter(HubAuth.MAX_FAILED_ATTEMPTS, HubAuth.LOCKOUT_MS);
 
     // reviewDir: <projects_path>/.review (the shared 2FA store); hubDir: <projects_path>/.hub.
     constructor(reviewDir: string, hubDir: string, private operators: () => IOperator[], private issuer = "Deployer") {
@@ -40,20 +41,21 @@ export class HubAuth {
         return this.operators().find(o => o?.login === login) ?? null;
     }
 
+    static readonly SIGN_IN_FAILED = "Invalid login, password or code.";
     private static readonly STORE_BROKEN = "Sign-in is unavailable: the 2FA store needs the operator's attention.";
 
-    async login(login: string, password: string, second: { totp?: string, passkey?: any, rp?: { origin: string, rpId: string } | null })
-        : Promise<{ session?: IHubSession, enrollment?: { enrollmentToken: string, secret: string, otpauthUri: string, expiresInMs: number }, error?: string }> {
+    // `error` is shown, the same for a wrong login, password or code; `reason` is for the log.
+    async login(login: string, password: string, second: { totp?: string, passkey?: any, rp?: { origin: string, rpId: string } | null, ip?: string | null })
+        : Promise<{ session?: IHubSession, enrollment?: { enrollmentToken: string, secret: string, otpauthUri: string, expiresInMs: number }, error?: string, reason?: string }> {
         login = String(login ?? "").trim();
-        const locked = this.failures.lockedFor(login);
+        const ip = second.ip;
+        const locked = this.failures.lockedFor(login, ip);
         if (locked > 0) return { error: `Account locked, try again in ${Math.ceil(locked / 60000)} min.` };
+        const failed = (reason: string) => { this.failures.fail(login, ip); return { error: HubAuth.SIGN_IN_FAILED, reason }; };
 
         const op = this.operator(login);
         const passwordOk = op?.password && PasswordHash.isHash(op.password) && await PasswordHash.verify(String(password ?? ""), op.password);
-        if (!passwordOk) {
-            this.failures.fail(login);
-            return { error: "Invalid login or password." };
-        }
+        if (!passwordOk) return failed(op ? "wrong password" : "not a user with hub_access");
 
         let secret: string | null;
         try { secret = this.totp.secretFor(login); }
@@ -62,22 +64,22 @@ export class HubAuth {
             return { error: HubAuth.STORE_BROKEN };
         }
         if (!secret) {
+            // PCI DSS 8.3.3: only within the window an administrator opened for this person.
+            const closed = enrollWindowProblem(op!.enroll_until);
+            if (closed) return failed(`${closed} — open it: npx bmfk setup-config → t`);
             const now = Date.now();
             for (const [t, e] of this.enrollments) if (now - e.createdAt > HubAuth.ENROLLMENT_TTL_MS) this.enrollments.delete(t);
             const { secret: fresh, uri } = MonitorAuth.generateTotpSecret(login, this.issuer);
             const enrollmentToken = crypto.randomBytes(32).toString("hex");
-            this.enrollments.set(enrollmentToken, { login, secret: fresh, createdAt: now });
+            this.enrollments.set(enrollmentToken, { login, secret: fresh, createdAt: now, ip });
             return { enrollment: { enrollmentToken, secret: fresh, otpauthUri: uri, expiresInMs: HubAuth.ENROLLMENT_TTL_MS } };
         }
 
         const err = second.passkey
             ? (second.rp ? this.passkeys.verifyLogin(login, second.passkey, second.rp) : "passkeys need the deployer on https (or localhost)")
             : this.totp.verify(login, secret, String(second.totp ?? ""));
-        if (err) {
-            this.failures.fail(login);
-            return { error: err };
-        }
-        this.failures.clear(login);
+        if (err) return failed(err);
+        this.failures.clear(login, ip);
         return { session: this.createSession(login) };
     }
 
@@ -101,17 +103,17 @@ export class HubAuth {
         if (err) return { error: err };
         this.totp.save(e.login, e.secret);
         this.enrollments.delete(enrollmentToken);
-        this.failures.clear(e.login);
+        this.failures.clear(e.login, e.ip);
         return { session: this.createSession(e.login) };
     }
 
     /** A fresh TOTP code of a signed-in operator (to add a passkey): null when it holds. */
-    stepUp(login: string, code: string): string | null {
+    stepUp(login: string, code: string, ip?: string | null): string | null {
         let secret: string | null;
         try { secret = this.totp.secretFor(login); } catch { return HubAuth.STORE_BROKEN; }
         if (!secret) return "no 2FA enrollment";
         const err = this.totp.verify(login, secret, String(code ?? ""));
-        if (err) this.failures.fail(login);
+        if (err) this.failures.fail(login, ip);
         return err;
     }
 

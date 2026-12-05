@@ -4,7 +4,7 @@ import crypto from "crypto";
 import busboy from "busboy";
 import type { IncomingMessage } from "http";
 import DefaultErrors from "../structures/DefaultErrors";
-import { IError } from "../structures/Interfaces";
+import { IError, IRequest } from "../structures/Interfaces";
 
 /**
  * Lets an endpoint (or one method of it) receive files (`multipart/form-data`). Without it, a multipart request is
@@ -20,6 +20,8 @@ export interface IUploadsOptions {
     types?: string[];
     /** The form fields files may come in. Default: any. */
     fields?: string[];
+    /** Runs after the interceptor, before a byte of the body is read: an `IError` refuses the request (nothing is written). */
+    before?: (req: IRequest) => Promise<IError | null | undefined | void>;
 }
 
 /** An uploaded file, in a temporary file that is removed once the response is sent: `mv()` it to keep it. */

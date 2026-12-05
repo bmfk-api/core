@@ -6,7 +6,8 @@ import { IpAllowList } from "../helper/IpAllowList";
 import { Validator } from "../helper/Validator";
 import { MonitorAuth } from "../monitor/MonitorAuth";
 import { SETUP_MODEL } from "./DeployerService";
-import { askHidden } from "./HashPassword";
+import { askHidden, askEnrollMinutes, askPasswordHash } from "./HashPassword";
+import { enrollUntil, enrollWindowShown } from "../helper/EnrollWindow";
 import { palette } from "./cliCommon";
 import { ask, askValid, yes, list } from "./cliPrompt";
 import { findDeployer } from "./DeployerInit";
@@ -57,7 +58,8 @@ export async function SetupConfigWizard(target?: string): Promise<void> {
         for (const u of doc.users as ISetupUser[]) {
             const pw = !u.password ? dim("—       ") : PasswordHash.isHash(u.password) ? dim("hashed  ") : red("PLAIN   ");
             const extra = [u.can_admin && "admin", u.can_approve && "approve"].filter(Boolean).join(", ");
-            console.log(`  ${String(u.login).padEnd(20)} ${(u.can_deploy ? (u.public_key ? green("yes") : red("no key")) : dim("—")).padEnd(17)} ${yesNo(u.can_review).padEnd(17)} ${yesNo(u.hub_access).padEnd(15)} ${pw}  ${u.email ?? ""}${extra ? "  " + yellow(extra) : ""}`);
+            const window = u.hub_access ? enrollWindowShown(u.enroll_until) : null;
+            console.log(`  ${String(u.login).padEnd(20)} ${(u.can_deploy ? (u.public_key ? green("yes") : red("no key")) : dim("—")).padEnd(17)} ${yesNo(u.can_review).padEnd(17)} ${yesNo(u.hub_access).padEnd(15)} ${pw}  ${u.email ?? ""}${extra ? "  " + yellow(extra) : ""}${window ? "  " + yellow(window) : ""}`);
         }
         for (const p of userProblems(doc.users)) console.log(yellow(`  ⚠ ${p}`));
         const shown = (v: unknown, none: string) => Array.isArray(v) && v.length ? v.join(", ") : none;
@@ -94,8 +96,8 @@ export async function SetupConfigWizard(target?: string): Promise<void> {
         if (u.can_deploy && !u.public_key) u.public_key = await publicKey();
         if (u.can_review && !u.email) u.email = await askValid("  email (gets the review links)", "", validEmail);
         if ((u.can_review || u.hub_access || u.can_approve) && !u.password)
-            u.password = await PasswordHash.hash(await password(`password of ${u.login} for the ${u.can_review ? "review page" : "hub"}`));
-        if (u.can_review || u.hub_access || u.can_approve) console.log(dim("  2FA is set up at the first sign-in (review page or hub); the same code works for both and for bmfk approve."));
+            u.password = await askPasswordHash(u.login, u.can_review ? "the review page and the hub" : "the hub");
+        if (u.can_review || u.hub_access || u.can_approve) console.log(dim("  2FA is set up at the first sign-in (a review link, or the hub within its window); the same code works for both and for bmfk approve."));
     };
     const rights = async (u: ISetupUser) => {
         u.can_deploy = await yes("  may deploy (projects that list them in \"deployers\")?", !!u.can_deploy);
@@ -113,16 +115,19 @@ export async function SetupConfigWizard(target?: string): Promise<void> {
             await rights(u);
             if (!u.can_deploy && !u.can_review && !u.hub_access && !u.can_approve) { console.log(yellow("  nothing to do for them — not added")); return; }
             await complete(u);
+            const enroll_until = u.hub_access ? enrollUntil(await askEnrollMinutes(login)) : undefined;
             doc.users.push({ login: u.login, ...(u.public_key ? { public_key: u.public_key } : {}), ...(u.password ? { password: u.password } : {}),
                 ...(u.email ? { email: u.email } : {}), can_deploy: !!u.can_deploy, can_review: !!u.can_review, hub_access: !!u.hub_access,
-                ...(u.can_admin ? { can_admin: true } : {}), ...(u.can_approve ? { can_approve: true } : {}) });
+                ...(u.can_admin ? { can_admin: true } : {}), ...(u.can_approve ? { can_approve: true } : {}), ...(enroll_until ? { enroll_until } : {}) });
             console.log(green(`  ✓ ${login} added`) + (u.can_deploy ? dim(` — list them in "deployers" of their projects (npx bmfk project-config)`) : ""));
             changed = true;
         }},
         "2": { title: "change what a user may do", run: async () => {
             const u = user(await askValid("  login", "", v => user(v) ? null : "no such user"))!;
+            const hadHub = !!u.hub_access;
             await rights(u);
             await complete(u);
+            if (u.hub_access && !hadHub) u.enroll_until = enrollUntil(await askEnrollMinutes(u.login));
             console.log(green(`  ✓ ${u.login} updated`));
             changed = true;
         }},
@@ -135,8 +140,15 @@ export async function SetupConfigWizard(target?: string): Promise<void> {
         }},
         "p": { title: "set a user's password (review page and hub)", run: async () => {
             const u = user(await askValid("  login", "", v => user(v) ? null : "no such user"))!;
-            u.password = await PasswordHash.hash(await password(`new password for ${u.login}`));
+            u.password = await askPasswordHash(u.login, "the review page and the hub");
             console.log(green(`  ✓ password of ${u.login} changed`));
+            changed = true;
+        }},
+        "t": { title: "open 2FA set-up in the hub for a user (new user, lost phone)", run: async () => {
+            const u = user(await askValid("  login", "", v => !user(v) ? "no such user" : !user(v)!.hub_access ? "they may not open the hub" : null))!;
+            console.log(dim(`  Confirm who is asking first. If ${u.login} already has 2FA, remove their entry from .review/reviewers-2fa.json too (that resets it).`));
+            u.enroll_until = enrollUntil(await askEnrollMinutes(u.login));
+            console.log(green(`  ✓ ${u.login} may set up 2FA in the hub until ${new Date(u.enroll_until).toLocaleTimeString()}`));
             changed = true;
         }},
         "e": { title: "set a user's email (review links)", run: async () => {

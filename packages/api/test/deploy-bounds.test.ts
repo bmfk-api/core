@@ -80,7 +80,7 @@ test("proposals: kept in .pending, one per project or login, removed when decide
     const root = realPath(tmp("proposals-root-"));
     const store = new Proposals(path.join(projects, ".pending"));
     const project = { name: "shop", destination: path.join(root, "shop"), description: "x", token: "scrypt$x", unpack: true, ignoreDirectoryClean: false,
-        backup: true, install: true, pm2: false, runner: "systemd", config: { DB_PASS: "" }, deployers: ["ci"] };
+        backup: true, install: true, runner: "systemd", config: { DB_PASS: "" }, deployers: ["ci"] };
     const a = store.add({ kind: "project", by: "ann", ip: "10.8.0.5", project });
     assert.ok(a.proposal);
     assert.match(String(store.add({ kind: "project", by: "bob", ip: null, project }).error), /already waiting/);

@@ -84,3 +84,45 @@ test("a long INFO log line is redacted before it is shortened", () => {
     const text = log.createText("x".repeat(30) + " card " + PAN, LOG_LEVEL.INFO);
     assert.ok(!/4111111/.test(text), text);
 });
+
+test("the rules are linear: inputs built to make them backtrack finish at once", () => {
+    const hostile: Record<string, string> = {
+        connectionString: "a.".repeat(500_000),
+        jwt: "eyJ".repeat(340_000),
+        pem: ("-----BEGIN X-----" + "a".repeat(100)).repeat(10_000),
+        track1: ("%B1234567890123^ab^1234" + "x".repeat(10)).repeat(30_000),
+        track2: (";1234567890123=1234" + "x".repeat(50)).repeat(15_000),
+        pan: "1 ".repeat(500_000),
+        quoted: ('"password"' + " ".repeat(100)).repeat(10_000),
+    };
+    for (const [name, text] of Object.entries(hostile)) {
+        const t = performance.now();
+        LogService.sanitize(text);
+        assert.ok(performance.now() - t < 500, `${name}: ${Math.round(performance.now() - t)} ms for ${text.length} chars`);
+    }
+    // What a request body goes through: 10 MB costs no more than the part that is kept.
+    const t = performance.now();
+    LogService.snapshot({ body: "a.".repeat(5_000_000) });
+    assert.ok(performance.now() - t < 100, `snapshot: ${Math.round(performance.now() - t)} ms`);
+    // SQL with a long word in a value: every query of a transaction is masked this way.
+    const sql = "INSERT INTO t (`id`,`note`) VALUES (1,'" + "a".repeat(50_000) + "')";
+    const ts = performance.now();
+    LogService.sanitizeSql(sql);
+    assert.ok(performance.now() - ts < 500, `sanitizeSql: ${Math.round(performance.now() - ts)} ms`);
+});
+
+test("a PEM block without its END hides everything after it", () => {
+    const out = LogService.sanitize("key: -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC");
+    assert.equal(out, "key: <REDACTED PEM>");
+    assert.equal(LogService.sanitize("a -----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE----- b"), "a <REDACTED PEM> b");
+});
+
+test("a long text is cut before the rules with a margin: a value cut in two by that cut never shows", () => {
+    const pan = "4111111111111111";
+    // The first cut (max + 64 KB) goes through the PAN; masking earlier text makes the rest shorter.
+    const pem = "-----BEGIN PRIVATE KEY-----\n" + "A".repeat(65_727) + "\n-----END PRIVATE KEY-----";
+    const text = pem + " " + "x".repeat(255 + 65_536 - pem.length - 9 - 1) + pan + "y".repeat(100_000);
+    const out = LogService.sanitizeClip(text, 255);
+    assert.ok(!/411111|1111111/.test(out), out);
+    assert.match(out, /\.\.\.\(total \d+\)$/);
+});

@@ -7,7 +7,8 @@ import { PasswordHash } from "../helper/PasswordHash";
 import { IpAllowList } from "../helper/IpAllowList";
 import { MonitorAuth } from "../monitor/MonitorAuth";
 import { AccessStore } from "../monitor/AccessStore";
-import { askHidden } from "./HashPassword";
+import { askHidden, askEnrollMinutes, askPasswordHash } from "./HashPassword";
+import { enrollUntil, enrollWindowShown } from "../helper/EnrollWindow";
 import { palette } from "./cliCommon";
 import { ask, askValid, yes, list } from "./cliPrompt";
 
@@ -108,7 +109,8 @@ export async function AccessConfigWizard(fileArg?: string): Promise<void> {
         if (!doc.monitor.length) console.log(dim("  none — nobody can open the monitor"));
         for (const u of doc.monitor) {
             const state = PasswordHash.isHash(u.password) ? dim("hashed password") : red("PLAIN-TEXT password — refused at sign-in, change it");
-            console.log(`  ${u.login.padEnd(20)} ${u.role ? String(u.role).padEnd(16) : red("no role — no access".padEnd(16))} ${state}`);
+            const window = enrollWindowShown(u.enroll_until);
+            console.log(`  ${u.login.padEnd(20)} ${u.role ? String(u.role).padEnd(16) : red("no role — no access".padEnd(16))} ${state}${window ? "  " + yellow(window) : ""}`);
         }
         console.log(bold("Documentation users"));
         if (!doc.documentation.length) console.log(dim("  none"));
@@ -138,13 +140,15 @@ export async function AccessConfigWizard(fileArg?: string): Promise<void> {
         "1": { title: "add a monitor user", run: async () => {
             const login = await askValid("  login", "", v => !v ? "required" : v.includes(":") ? "no ':' in logins" : monitorLogin(v) ? "already exists — use 'change password' or 'change role'" : null);
             const role = await askRole("it");
-            doc.monitor.push({ login, password: await newMonitorPassword(login), role });
-            console.log(green(`  ✓ ${login} added`) + dim(" — 2FA is set up at the first sign-in"));
+            const password = await askPasswordHash(login, "the monitor");
+            const enroll_until = enrollUntil(await askEnrollMinutes(login));
+            doc.monitor.push({ login, password, role, enroll_until });
+            console.log(green(`  ✓ ${login} added`) + dim(` — they sign in and set up 2FA before ${new Date(enroll_until).toLocaleTimeString()}; later: o`));
             changed = true;
         }},
         "2": { title: "change a monitor password", run: async () => {
             const u = monitorLogin(await askValid("  login", "", v => monitorLogin(v) ? null : "no such monitor user"));
-            u.password = await newMonitorPassword(u.login);
+            u.password = await askPasswordHash(u.login, "the monitor");
             console.log(green(`  ✓ password of ${u.login} changed`) + dim(" — their open sessions end when the service picks up the file"));
             changed = true;
         }},
@@ -181,6 +185,13 @@ export async function AccessConfigWizard(fileArg?: string): Promise<void> {
             if (!(await yes(`  remove ${login}?`, false))) return;
             doc.documentation = doc.documentation.filter((u: any) => u.login !== login);
             console.log(green(`  ✓ ${login} removed`));
+            changed = true;
+        }},
+        "o": { title: "open 2FA set-up for a monitor user (new user, lost phone)", run: async () => {
+            const u = monitorLogin(await askValid("  login", "", v => monitorLogin(v) ? null : "no such monitor user"));
+            console.log(dim(`  Confirm who is asking first. If ${u.login} already has 2FA, remove their entry from monitor-2fa.json too (that resets it).`));
+            u.enroll_until = enrollUntil(await askEnrollMinutes(u.login));
+            console.log(green(`  ✓ ${u.login} may set up 2FA until ${new Date(u.enroll_until).toLocaleTimeString()}`));
             changed = true;
         }},
         "7": { title: "set the monitor's allowed addresses", run: async () => {

@@ -307,35 +307,31 @@ export class LogService extends BaseService{
 
         // Redact PANs, PCI SAD, credentials, and other high-risk fragments BEFORE shortening: a cut
         // through a value would leave half of it readable (the rules need the whole value).
-        res = LogService.sanitize(res);
-
-        if(res.length>this.options.textLimit && level===LOG_LEVEL.INFO)
-            res=res.substring(0,this.options.textLimit)+"... (total: "+res.length+")"
-
-        return res
+        // Other levels are kept whole up to LOG_TEXT_MAX.
+        return LogService.sanitizeClip(res, level===LOG_LEVEL.INFO ? this.options.textLimit : LogService.LOG_TEXT_MAX)
     }
 
     // ---- sanitization ----
+    // Every rule is linear in the text: request bodies reach these, so a rule that backtracks over its input
+    // (an unbounded run before a part that may never come) would let one request stall the process.
     // Order matters: content-based rules (PEM/JWT/Bearer/Track) run first — they have
     // near-zero false-positive rate. Structured (JSON-style key:value) rules run next.
     // PAN masking with Luhn check is applied at the end (from within sanitize()).
     private static readonly SANITIZERS: ReadonlyArray<readonly [RegExp, string]> = [
-        // PEM blocks — RSA/EC/DSA private keys, certificates, openssh keys.
-        [/-----BEGIN [A-Z0-9 ]+-----[\s\S]+?-----END [A-Z0-9 ]+-----/g, "<REDACTED PEM>"],
-
         // JWT — three base64url segments separated by dots, first two start with "eyJ".
-        [/eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+/g, "<REDACTED JWT>"],
+        [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,8192}\.eyJ[A-Za-z0-9_-]{5,8192}\.[A-Za-z0-9_-]{1,8192}/g, "<REDACTED JWT>"],
 
         // Authorization schemes — Bearer / Basic / Digest tokens.
-        [/(Bearer|Basic|Digest)\s+[A-Za-z0-9\-._~+\/=]+/gi, "$1 <REDACTED>"],
+        [/(Bearer|Basic|Digest)\s{1,16}[A-Za-z0-9\-._~+\/=]{1,8192}/gi, "$1 <REDACTED>"],
 
         // Credentials inside connection strings: mysql://user:secret@host, postgres://…, amqp://…
         // Database clients and migration tools print these verbatim on connection errors.
-        [/\b([a-z][a-z0-9+.-]*:\/\/[^\s:\/@]+:)[^\s@\/]+@/gi, "$1<REDACTED>@"],
+        [/\b([a-z][a-z0-9+.-]{0,31}:\/\/[^\s:\/@]{1,256}:)[^\s@\/]{1,1024}@/gi, "$1<REDACTED>@"],
 
         // Magstripe track 1 / track 2 data — highly distinctive framing.
-        [/%B\d{13,19}\^[^?]{2,50}\^\d{4,}[^?]*\?/g, "<REDACTED TRACK1>"],
-        [/;\d{13,19}=\d{4,}[^?]*\?/g, "<REDACTED TRACK2>"],
+        // Track 1 is at most 79 characters, track 2 at most 40.
+        [/%B\d{13,19}\^[^?^]{2,50}\^\d{4}[^?]{0,60}\?/g, "<REDACTED TRACK1>"],
+        [/;\d{13,19}=\d{4}[^?]{0,30}\?/g, "<REDACTED TRACK2>"],
 
         // JSON-style "sensitive-key": "value" — covers PCI SAD (CVV/CVC/PIN), CHD (exp,
         // holder name), credentials (password/secret/apikey/token), sessions and auth headers.
@@ -356,17 +352,57 @@ export class LogService extends BaseService{
 
     static sanitize(text: string): string {
         if (!text || text.length < 3) return text;
-        let out = text;
-        for (const [re, repl] of LogService.SANITIZERS)
-            out = out.replace(re, repl);
+        let out = LogService.redactPem(text);
+        try {
+            for (const [re, repl] of LogService.SANITIZERS)
+                out = out.replace(re, repl);
+        } catch {
+            // The regex engine ran out of stack on a huge input: hide it rather than show it unchecked.
+            return `<REDACTED: ${text.length} characters, too long to check>`;
+        }
         // PAN mask last — Luhn-checked. Runs after key-based redaction so numeric fields
         // like "cvv":123 have already been cleaned and can't accidentally Luhn-validate.
         return LogService.maskPAN(out);
     }
 
+    // PEM blocks (private keys, certificates) by hand, in one pass: a BEGIN without an END hides everything after it.
+    private static redactPem(text: string): string {
+        if (!text.includes("-----BEGIN ")) return text;
+        const begin = /-----BEGIN [A-Z0-9 ]{1,64}-----/g;
+        let out = "", last = 0, m: RegExpExecArray | null;
+        while ((m = begin.exec(text))) {
+            out += text.slice(last, m.index) + "<REDACTED PEM>";
+            const end = text.indexOf("-----END ", begin.lastIndex);
+            const close = end < 0 ? -1 : text.indexOf("-----", end + 9);
+            last = close < 0 ? text.length : close + 5;
+            begin.lastIndex = last;
+        }
+        return out + text.slice(last);
+    }
+
+    /** Messages of levels other than INFO are kept up to this many characters. */
+    static LOG_TEXT_MAX = 64 * 1024;
+    // A text much longer than what is kept is cut before the rules run (they are linear, but megabytes per
+    // request add up), and this margin is dropped again after them: a value cut in two by the first cut never shows.
+    private static readonly CLIP_MARGIN = 64 * 1024;
+
+    /** Redacted, then at most `max` characters (and how long it was). The rules see at most `max` + 64 KB of it. */
+    static sanitizeClip(text: string, max: number): string {
+        if (!text) return text;
+        const margin = LogService.CLIP_MARGIN;
+        if (text.length <= max + margin) {
+            const s = LogService.sanitize(text);
+            return s.length > max ? s.slice(0, max) + `...(total ${text.length})` : s;
+        }
+        const s = LogService.sanitize(text.slice(0, max + margin));
+        return s.slice(0, Math.max(0, Math.min(max, s.length - margin))) + `...(total ${text.length})`;
+    }
+
     // A SQL literal: a quoted string (backslash or doubled-quote escapes), a number, NULL, TRUE/FALSE.
     private static readonly SQL_LITERAL = String.raw`(?:'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|-?\d+(?:\.\d+)?|NULL|TRUE|FALSE)`;
-    private static readonly SQL_ASSIGN_RE = new RegExp(String.raw`([\x60"]?)([A-Za-z_][\w-]*)\1(\s*(?:=|<=>|<>|!=|\bLIKE\b|\bIN\b)\s*\(?\s*)(${LogService.SQL_LITERAL})`, "gi");
+    // A name starts where no other name character stands before it, and is at most 64 long (MySQL's limit): a long word
+    // inside a value (a token, hex, base64url) is not tried again from each of its characters.
+    private static readonly SQL_ASSIGN_RE = new RegExp(String.raw`(?<![\w\x60"-])([\x60"]?)([A-Za-z_][\w-]{0,63})\1(\s*(?:=|<=>|<>|!=|\bLIKE\b|\bIN\b)\s*\(?\s*)(${LogService.SQL_LITERAL})`, "gi");
 
     /**
      * SQL text for statistics, error reports and logs: values of columns with a sensitive name (as
@@ -448,22 +484,20 @@ export class LogService extends BaseService{
         if (value === undefined || value === null) return value;
         let json: string | undefined;
         try {
-            json = JSON.stringify(LogService.sanitizeDeep(value), (_k, v) =>
-                typeof v === "string" && v.length > maxString ? v.slice(0, maxString) + `...(${v.length})` : v);
+            json = JSON.stringify(LogService.sanitizeDeep(value, 0, maxString));
         } catch {
             return "[unserializable data]";
         }
         if (typeof json !== "string") return "";
-        json = LogService.sanitize(json);
-        return json.length > maxTotal ? json.slice(0, maxTotal) + `...(total ${json.length})` : json;
+        return LogService.sanitizeClip(json, maxTotal);
     }
 
-    static sanitizeDeep(value: any, depth = 0): any {
+    static sanitizeDeep(value: any, depth = 0, maxString = LogService.LOG_TEXT_MAX): any {
         if (depth > 8) return "<DEPTH LIMIT>";
         if (value === null || value === undefined) return value;
 
         const t = typeof value;
-        if (t === "string") return LogService.sanitize(value);
+        if (t === "string") return LogService.sanitizeClip(value, maxString);
         if (t === "number" || t === "boolean") return value;
         if (t === "function" || t === "symbol") return `[${t}]`;
         if (t === "bigint") return value.toString();
@@ -472,7 +506,7 @@ export class LogService extends BaseService{
 
         if (Array.isArray(value)) {
             const capped = value.length > 200 ? value.slice(0, 200) : value;
-            const out = capped.map(v => LogService.sanitizeDeep(v, depth + 1));
+            const out = capped.map(v => LogService.sanitizeDeep(v, depth + 1, maxString));
             if (value.length > capped.length) out.push(`…(${value.length} items total)`);
             return out;
         }
@@ -484,7 +518,7 @@ export class LogService extends BaseService{
                 if (++n > 200) { out["…"] = `(${Object.keys(value).length} keys total)`; break; }
                 out[k] = LogService.SENSITIVE_KEY_RE.test(k)
                     ? "<REDACTED>"
-                    : LogService.sanitizeDeep(value[k], depth + 1);
+                    : LogService.sanitizeDeep(value[k], depth + 1, maxString);
             }
             return out;
         }

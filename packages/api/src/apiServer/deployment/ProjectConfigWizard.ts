@@ -9,7 +9,7 @@ import { askHidden } from "./HashPassword";
 import { palette } from "./cliCommon";
 import { ask, askValid, yes, list, tokens } from "./cliPrompt";
 import { findDeployer } from "./DeployerInit";
-import { monitorUrlProblem, pickLogins } from "./ConfigRules";
+import { defaultDestination, monitorUrlProblem, pickLogins } from "./ConfigRules";
 import { projectBoundsProblems } from "./DeployBounds";
 import { IpAllowList } from "../helper/IpAllowList";
 
@@ -54,7 +54,10 @@ export async function ProjectConfigWizard(): Promise<void> {
     section("Project");
     const name = await askValid("Name (e.g. api.gateway.example.com)", "", v => projectNameProblem(v));
     const description = await ask("Description", name);
-    const destination = await askValid("Destination folder on the server", `/var/node/${name}`,
+    const kind = await askValid("What is deployed: service (a Node app) or static (files only, e.g. a site's dist/)", "service",
+        v => v === "service" || v === "static" ? null : "service or static") as "service" | "static";
+    const service = kind === "service";
+    const destination = await askValid("Destination folder on the server", defaultDestination(name, kind, setupDoc?.deploy_roots),
         v => !path.isAbsolute(v) ? "must be an absolute path" : /^\/(var|etc|home|usr|opt|srv|tmp|root)?\/?$/.test(v) ? "pick a folder of its own, not a system folder" : null);
 
     section("Project token");
@@ -72,12 +75,13 @@ export async function ProjectConfigWizard(): Promise<void> {
 
     section("Deploy steps");
     const unpack = await yes("Unpack the uploaded archive", true);
-    const install = unpack ? await yes("Install dependencies (npm ci)", true) : false;
+    const install = service && unpack ? await yes("Install dependencies (npm ci)", true) : false;
     const omitDev = install ? await yes("Skip devDependencies on the server (npm ci --omit=dev)", false) : false;
     const ignoreDirectoryClean = unpack ? !(await yes("Clean the destination before unpacking", true)) : false;
     const backup = await yes("Back up the current version before each deploy", true);
-    const migrate = await yes("Run `npm run migrate` before starting", false);
-    const runner = await askValid("Run it with systemd (recommended), pm2, or none (static files)", "systemd", v => ["systemd", "pm2", "none"].includes(v) ? null : "systemd, pm2 or none");
+    const migrate = service ? await yes("Run `npm run migrate` before starting", false) : false;
+    const runner = !service ? "none"
+        : await askValid("Run it with systemd (recommended) or pm2", "systemd", v => ["systemd", "pm2"].includes(v) ? null : "systemd or pm2");
     const pm2 = runner === "pm2";
     const pm2Attributes = pm2 ? tokens(await ask(`pm2 flags (quote values with spaces: --cron-restart "10 0 * * *")`, "")) : [];
     const chmodRaw = await askValid("chmod for deployed files (empty = leave as unpacked)", "", v => !v || /^[0-7]{3,4}$/.test(v) ? null : "octal like 750");
@@ -101,7 +105,7 @@ export async function ProjectConfigWizard(): Promise<void> {
 
     const cfg: Record<string, any> = {
         name, destination, description, token: tokenHash,
-        unpack, ignoreDirectoryClean, backup, install, migrate, runner, pm2,
+        unpack, ignoreDirectoryClean, backup, install, migrate, runner,
         ...(omitDev ? { omitDev } : {}),
         ...(pm2Attributes.length ? { pm2_attributes: pm2Attributes } : {}),
         ...(chmod ? { chmod } : {}),
@@ -112,8 +116,8 @@ export async function ProjectConfigWizard(): Promise<void> {
         config,
     };
 
-    section("Blue-green");
-    if (await yes("Deploy as two slots (blue/green) with zero-downtime switching?", false)) {
+    if (service) section("Blue-green");
+    if (service && await yes("Deploy as two slots (blue/green) with zero-downtime switching?", false)) {
         const bluePort = await askValid("  blue slot port", "", v => /^\d{2,5}$/.test(v) ? null : "a port number");
         const greenPort = await askValid("  green slot port", "", v => !/^\d{2,5}$/.test(v) ? "a port number" : v === bluePort ? "must differ from the blue port" : null);
         const onSwitch = tokens(await ask("  command after each switch", setupDoc?.switch_commands?.[0] ?? "/usr/sbin/nginx -s reload"));

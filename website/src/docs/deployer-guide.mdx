@@ -1,0 +1,248 @@
+This page walks through a deployer from an empty server to everyday work: installing it, where its files are,
+how to work as its user, updating, stopping and starting it, adding people and projects, and what to do when
+something goes wrong. The details of each part are in [Deployer and CLI](/docs/deployer).
+
+## What you get
+
+- **One process, `bmfk-<name>.service`** (`<name>` is `bmfk-deployer` unless you chose another): a systemd user unit
+  of the deployer's user, started at boot. It receives signed uploads and runs the projects.
+- **One user, `bmfk`** (or the one you chose): owns the deployer, the deployed projects and their processes. No
+  password, no sudo; you reach it with SSH or `sudo -iu bmfk`.
+- **The code** of the deployer is the package itself, installed for that user like pm2: `npm i -g {{pkg}}` into
+  `~/.npm-global`. It has no folder of its own.
+
+## Before you start
+
+- **Linux with systemd** (Ubuntu, Debian…).
+- **Node.js 24+ for the whole system**, from your distribution or NodeSource (`/usr/bin/node`), not from nvm in
+  someone's home: the deployer's user must be able to run it. Updates then come with `apt upgrade`.
+- **nginx and certbot**, for the deployer's site and the projects' domains.
+
+## 1. Install
+
+On a fresh server, as an admin:
+
+```bash
+sudo npx {{pkg}} deployer-init
+```
+
+It asks, shows the commands and runs them after `y`: the user (`bmfk`), linger, the deploy roots (`/var/node`), your
+SSH keys for `bmfk` (copied from yours or pasted), npm's global folder in its home, nginx (a folder for the
+deployer's configs and a sudoers rule only for `systemctl reload nginx`), the journal's rotation (section 9). Then, as `bmfk`, it installs the package
+and asks about the deployer itself: port, folders, the first users and their rights, allowed addresses, the public
+`https://` address, Telegram. At the end it writes the deployer's nginx site and offers `certbot`.
+
+On a server where the user already exists, as that user:
+
+```bash
+npm config set prefix ~/.npm-global            # once, if npm's global folder isn't writable
+echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.profile && . ~/.profile
+npm i -g {{pkg}}
+{{cli}} deployer-init
+```
+
+Run it from your home folder. In a folder with `bin/Main.js` (a deployer from before 1.5.2) it sets up that old
+kind of deployer instead.
+
+## 2. Where everything is
+
+| What | Where |
+|---|---|
+| the deployer's settings (port, base path, archive limit, the two folders below) | `~/.bmfk/<name>/deployer.json` |
+| who may do what | `~/.bmfk/<name>/setup/setup.json` (`{{cli}} setup-config`) |
+| one config per project | `~/.bmfk/<name>/projects/<project>.json` (`{{cli}} project-config`) |
+| the deploy journal, reviews, proposals from the hub | `projects/.audit/`, `projects/.review/`, `projects/.pending/` |
+| the systemd unit | `~/.config/systemd/user/bmfk-<name>.service` |
+| the package (its code) | `~/.npm-global/lib/node_modules/{{pkg}}` |
+| each project's data (metrics, threats, secrets file) | `~/.bmfk/<project>/` |
+| the projects' code | inside the deploy roots, e.g. `/var/node/<project>` |
+| nginx configs the deployer writes | e.g. `/etc/nginx/node-projects/` |
+
+All of these belong to the deployer's user, with mode `600`/`700` where they hold secrets.
+
+## 3. Work as the deployer's user
+
+Everything below runs as `bmfk`:
+
+```bash
+ssh bmfk@server                 # from your computer, with the key deployer-init copied
+sudo -iu bmfk                   # or on the server, from your admin account
+```
+
+- **`-i` matters**: it loads `~/.profile`, where `~/.npm-global/bin` is in `PATH`. With plain `sudo -u bmfk bash`,
+  `{{cli}}` may not be found.
+- **`sudo machinectl shell bmfk@`** works too once `systemd-container` is installed (`apt install systemd-container`).
+- **Without switching**: `{{cli}} --as bmfk <command>` runs one command as `bmfk` through sudo, if `{{pkg}}` is
+  installed for your own user too.
+
+## 4. Everyday commands
+
+```bash
+{{cli}} --version               # which version, installed where
+{{cli}} ps list                 # the machine, the deployer and every project: state, cpu, memory, version
+{{cli}} ps monit                # one at a time, live: charts, app metrics, alerts, deploys, log; r / s / q
+{{cli}} ps log <name>           # like tail -f: the last 100 lines, then new ones (Ctrl+C); --errors, --since 1h, -n 200
+{{cli}} ps show <name>          # unit, paths, last exit, recent log
+{{cli}} ps restart <name>       # <name>: the name in ps list (deployer, shop), shop-blue, an id, or all
+```
+
+Who deployed, switched or restored what and when: the deploy journal in the hub and the monitor, or `{{cli}} history`
+in a project (with its `deploy.json`).
+
+A version in `ps list` marked `↻` is newer on disk than the running process: it was updated or deployed but not
+restarted yet.
+
+## 5. Update the deployer
+
+```bash
+{{cli}} update                  # the newest version; --version x.y.z for a given one
+```
+
+It installs the new version, restarts the deployer and checks that it answers again. The projects keep their own
+copy of `{{pkg}}` (in their `node_modules`) until their next deploy. Avoid updating in the middle of a deploy: the
+restart cuts it short.
+
+## 6. Stop and start
+
+```bash
+{{cli}} ps stop <name>          # stops it and keeps it from starting at boot
+{{cli}} ps start <name>         # starts it, and at boot again
+{{cli}} ps startup              # what's missing for everything to start after a reboot
+```
+
+## 7. People and projects
+
+- **A person who deploys**: on their computer, in the project, `npx {{cli}} deploy-key deploy.json` (the private key
+  stays in `deploy.json`, out of git), then on the server `{{cli}} setup-config` → `1` with the printed public key
+  and `can_deploy`.
+- **A person who reviews or opens the hub**: they run `npx {{cli}} hash-password` on their computer and send you the
+  hash; you check it came from them, then `{{cli}} setup-config` → `1` with the hash (and an email for review). They
+  sign in to `https://<deployer>/api/hub/html` and set up 2FA within the window you open (30 minutes by default;
+  later: `t`). Lost phone: [PCI DSS → Adding a person](/docs/pci-dss#adding-a-person).
+- **A project**: `{{cli}} project-config` on the server: its folder inside the deploy roots, its deployers, its
+  config values. Copy the `deploy.json` it prints to the project, add the `privateKey`, then `npm run deploy`.
+- **From the hub**: users with `can_admin` send projects and users for approval; `{{cli}} approve` on the server.
+
+## 8. When something goes wrong
+
+| What you see | Why, and what to do |
+|---|---|
+| `bmfk: command not found` | not installed for this user, or `~/.npm-global/bin` isn't in `PATH`: use `sudo -iu bmfk` (not `-u`), or install for your user |
+| `npx bmfk …` → `404 Not Found` | the package is `{{pkg}}`: `npx {{pkg}} …`, or install it and use `{{cli}}` |
+| `Failed to connect to bus` | no systemd session for this user: `sudo loginctl enable-linger bmfk`, and switch with `sudo -iu` or SSH |
+| `ps list` shows the deployer under "Not managed here" | it belongs to another user: switch to that user, or `{{cli}} --as <user> ps list`. Don't stop it unless it is an old one |
+| `port 9915 is in use` | another process holds it; `deployer-init` says whose and offers to stop an old deployer |
+| the deployer doesn't start: `deploy_roots is required` | `{{cli}} setup-config` → `b` |
+| `deployer-init` refuses: Node is inside a home folder | Node from nvm: install it for the whole system |
+| `EACCES` on a deployer file | the file is another user's: run as its owner |
+| an old `/var/node/deployer` (with `bin/Main.js`) | a deployer from before 1.5.2. Check `ps list` that the new one runs, then stop the old unit and archive the folder |
+
+## 9. Logs: keep, rotate, ship
+
+The deployer and every project under systemd write to the **systemd journal**; the deploy journal (who deployed
+what) is in `projects/.audit/`, and nginx writes `/var/log/nginx/`.
+
+```bash
+{{cli}} ps log shop                         # one project, as its user
+journalctl --user -u bmfk-shop.service      # the same, plain journalctl
+sudo journalctl _UID=$(id -u bmfk) -f       # everything of the deployer's user, from an admin account
+```
+
+### Rotation on the server
+
+`sudo npx {{pkg}} deployer-init` asks for the journal's limits and writes them to
+`/etc/systemd/journald.conf.d/50-bmfk.conf`, then restarts `systemd-journald`. The defaults:
+
+```ini
+[Journal]
+# on disk (/var/log/journal), survives a reboot
+Storage=persistent
+# one file at most 100 MB, and a new file every day at least
+SystemMaxFileSize=100M
+MaxFileSec=1day
+# all the journal on disk at most 2 GB, nothing older than 90 days; the oldest files go first
+SystemMaxUse=2G
+MaxRetentionSec=90day
+```
+
+journald reads `#` only at the start of a line: keep comments on lines of their own.
+
+The limits are for the whole journal of the server, every user's included. By hand, write the same file as root and
+run `sudo systemctl restart systemd-journald`. Check:
+
+```bash
+{{cli}} ps startup                          # kept on disk, the limits in force, how much it takes now
+journalctl --disk-usage
+sudo journalctl --verify                    # the files are intact
+```
+
+Without the file journald keeps up to 10% of the disk (at most 4 GB) and has no age limit.
+
+### Ship them off the server
+
+The server keeps weeks; the central log store keeps the year. PCI DSS asks for audit logs kept 12 months, the last 3
+at hand (10.5.1), copied promptly to a central store that is hard to change (10.3.3), and noticed when logging stops
+(10.7). Pick one way; each sends over TLS and catches up after an outage.
+
+**rsyslog over TLS** — what most SIEMs accept. On Ubuntu and Debian rsyslog already gets the journal (check:
+`grep bmfk /var/log/syslog`); elsewhere add `ForwardToSyslog=yes` to `50-bmfk.conf`.
+
+```bash
+sudo apt install rsyslog-gnutls
+sudo cp logs-ca.pem /etc/ssl/certs/logs-ca.pem                # the CA of your log server
+```
+
+`/etc/rsyslog.d/60-forward.conf`:
+
+```
+global(DefaultNetstreamDriverCAFile="/etc/ssl/certs/logs-ca.pem")
+action(type="omfwd" target="logs.example.com" port="6514" protocol="tcp"
+       StreamDriver="gtls" StreamDriverMode="1"
+       StreamDriverAuthMode="x509/name" StreamDriverPermittedPeers="logs.example.com"
+       queue.type="LinkedList" queue.filename="forward" queue.maxDiskSpace="1g"
+       queue.saveOnShutdown="on" action.resumeRetryCount="-1")
+```
+
+```bash
+sudo systemctl restart rsyslog
+logger -p user.warning "bmfk: log shipping test"              # must show up on the log server
+```
+
+The queue keeps up to 1 GB on disk while the log server can't be reached. To ship nginx's files too, add
+`module(load="imfile")` and an `input(type="imfile" File="/var/log/nginx/access.log" Tag="nginx-access")` per file.
+
+**systemd-journal-upload** — the journal as it is, over HTTPS, to `systemd-journal-remote` on the log server:
+
+```bash
+sudo apt install systemd-journal-remote
+sudo install -m 640 -g systemd-journal-upload client.key /etc/ssl/private/journal-upload.key
+```
+
+`/etc/systemd/journal-upload.conf.d/50-bmfk.conf`:
+
+```ini
+[Upload]
+URL=https://logs.example.com:19532
+ServerKeyFile=/etc/ssl/private/journal-upload.key
+ServerCertificateFile=/etc/ssl/certs/journal-upload.pem
+TrustedCertificateFile=/etc/ssl/certs/logs-ca.pem
+```
+
+```bash
+sudo systemctl enable --now systemd-journal-upload
+systemctl status systemd-journal-upload                       # "Uploading…", no errors
+```
+
+It remembers where it stopped and sends the rest when the log server is back.
+
+**Your SIEM's agent** (Vector, Fluent Bit, Elastic Agent, Datadog…) with its `journald` input works as well: run it
+with TLS and a buffer on disk.
+
+**The deploy journal** (`projects/.audit/*.jsonl`, mode `600`) belongs to the deployer's user: ship it with an agent
+running as that user, or with your backups.
+
+## 10. Remove a deployer
+
+As its user: `{{cli}} ps stop <name>` and `rm ~/.config/systemd/user/bmfk-<name>.service`, then
+`systemctl --user daemon-reload`. Its data stays in `~/.bmfk/<name>` until you remove it; the projects keep running
+until you stop them the same way.

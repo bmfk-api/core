@@ -6,8 +6,9 @@ import { ask, askValid, yes, list } from "./cliPrompt";
 import { boundsProblems } from "./DeployBounds";
 import { DEFAULT_PORT, publicUrlProblem } from "./DeployerInit";
 import { describeOwner, portOwner, stopCommands } from "./PortOwner";
+import { IJournaldLimits, JOURNALD_DEFAULTS, JOURNALD_DROPIN, journaldDropIn, sizeProblem, spanProblem } from "./JournalConf";
 
-// `sudo npx bmfk deployer-init`: the part only root can do — the deployer's user, linger, the deploy
+// `sudo npx @bmfk/api deployer-init`: the part only root can do — the deployer's user, linger, the deploy
 // roots, its SSH keys, the nginx folder with a reload rule — shown as commands and confirmed first.
 // Then the rest of deployer-init runs as that user (runuser, never ssh to itself) and, at the end,
 // certbot for the deployer's domain. Nothing is downloaded as root: npm runs as the user.
@@ -19,6 +20,7 @@ export interface IServerPrep {
     deployRoots: string[];
     sshKeys: string[];            // public keys to add to <home>/.ssh/authorized_keys
     nginx: { dir: string, include: string | null, sudo: string, systemctl: string } | null;
+    journald: IJournaldLimits | null; // the journal's rotation: a drop-in, then journald restarted
     publicUrl: string;
 }
 
@@ -79,6 +81,10 @@ export function prepSteps(p: IServerPrep, files: { authorizedKeys: string, npmrc
         steps.push({ file: rule, content: sudoersLine(p.user, p.nginx.systemctl), mode: 0o440 });
         steps.push({ cmd: ["visudo", "-cf", rule] });
         steps.push({ cmd: ["nginx", "-t"] });
+    }
+    if (p.journald) {
+        steps.push({ file: JOURNALD_DROPIN, content: journaldDropIn(p.journald), mode: 0o644 });
+        steps.push({ cmd: ["systemctl", "restart", "systemd-journald"] });
     }
     return steps;
 }
@@ -165,6 +171,20 @@ export async function ServerPrep(args: string[]): Promise<void> {
             nginx = { dir: path.resolve(dir), include, sudo, systemctl };
         }
     } else console.log(dim("\n  nginx is not installed: the deployer's site and the projects' nginx configs are left to you."));
+    let journald: IJournaldLimits | null = null;
+    if (systemctl) {
+        console.log(dim("\n  logs: the deployer and the projects log to the systemd journal. Kept on disk, rotated by size and by day;"));
+        console.log(dim("  the oldest go first once the total or the age is reached. Ship them off the server for the long run."));
+        if (await yes(`  set the journal's rotation (${JOURNALD_DROPIN})?`, true)) {
+            const d = JOURNALD_DEFAULTS;
+            journald = {
+                maxFileSize: await askValid("  size of one journal file", d.maxFileSize, sizeProblem),
+                maxFileSec: await askValid("  a new file at least every", d.maxFileSec, v => spanProblem(v) ?? (v ? null : "a time like 1day")),
+                maxUse: await askValid("  all the journal on disk at most", d.maxUse, sizeProblem),
+                retention: await askValid("  drop entries older than (empty = only by size)", d.retention, spanProblem),
+            };
+        }
+    }
     const publicUrl = (await askValid("\n  public address of the deployer (https://<domain>; empty = later)", "", publicUrlProblem)).replace(/\/$/, "");
 
     // ---- an old deployer on the port ----
@@ -176,7 +196,7 @@ export async function ServerPrep(args: string[]): Promise<void> {
     }
 
     // ---- plan ----
-    const p: IServerPrep = { user, home, exists: !!found, deployRoots, sshKeys, nginx, publicUrl };
+    const p: IServerPrep = { user, home, exists: !!found, deployRoots, sshKeys, nginx, journald, publicUrl };
     const steps = prepSteps(p, {
         authorizedKeys: read(path.join(home, ".ssh", "authorized_keys")), npmrc: read(path.join(home, ".npmrc")), profile: read(path.join(home, ".profile")),
     });

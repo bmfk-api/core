@@ -1,7 +1,7 @@
 import { BaseEndpoint } from "../BaseEndpoint";
 import DefaultErrors from "../structures/DefaultErrors";
 import { IRequest, IResponse } from "../structures/Interfaces";
-import { REQ_DEPLOYMENT_PROCEED, REQ_DEPLOYMENT_SWITCH, REQ_DEPLOYMENT_STATUS, REQ_DEPLOYMENT_SLOT, REQ_DEPLOYMENT_BACKUPS, REQ_DEPLOYMENT_RESTORE, REQ_DEPLOYER_PUBLIC_KEY, REQ_DEPLOYMENT_HISTORY } from "./DeployerService";
+import { REQ_DEPLOYMENT_PROCEED, REQ_DEPLOYMENT_SWITCH, REQ_DEPLOYMENT_STATUS, REQ_DEPLOYMENT_SLOT, REQ_DEPLOYMENT_BACKUPS, REQ_DEPLOYMENT_RESTORE, REQ_DEPLOYER_PUBLIC_KEY, REQ_DEPLOYMENT_HISTORY, REQ_DEPLOYMENT_PRECHECK } from "./DeployerService";
 import { InterceptorSignedAuth } from "../interceptors/InterceptorSignedAuth";
 
 
@@ -21,7 +21,9 @@ export class Deployer extends BaseEndpoint{
                 ignoreInterceptor:true,
                 endpoint:"add",
                 handler: this.file,
-                uploads: { maxFiles: 1, fields: ["file"] },   // the archive; its size limit is fileLimit
+                uploads: { maxFiles: 1, fields: ["file"],   // the archive; its size limit is fileLimit
+                    // A caller refused here writes nothing; the signature over fields and archive is checked once received.
+                    before: async req => (await REQ_DEPLOYMENT_PRECHECK.request({ ip: req.ip, sig: await this.signed.precheck(req) })).error ?? null },
                 validationModel:{
                     token:"",
                     name:"",

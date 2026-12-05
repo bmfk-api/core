@@ -2,12 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mergeLines, prepSteps, prepared, showStep, sshKeyProblem, sudoersLine, userNameProblem, IServerPrep } from "../src/apiServer/deployment/ServerPrep";
 import { deployerSite, IDeployerInitAnswers } from "../src/apiServer/deployment/DeployerInit";
+import { JOURNALD_DEFAULTS, JOURNALD_DROPIN, journaldDropIn, journaldSettings, sizeProblem, spanProblem } from "../src/apiServer/deployment/JournalConf";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGx5bWZrZXhhbXBsZWtleWZvcnRlc3RzMTIzNDU2Nzg5 igor@mac";
 
 const prep: IServerPrep = {
     user: "bmfk", home: "/home/bmfk", exists: false, deployRoots: ["/var/node"], sshKeys: [KEY],
     nginx: { dir: "/etc/nginx/node-projects", include: "/etc/nginx/conf.d/bmfk-node-projects.conf", sudo: "/usr/bin/sudo", systemctl: "/usr/bin/systemctl" },
+    journald: null,
     publicUrl: "https://deploy.example.com",
 };
 
@@ -37,6 +39,36 @@ test("deployer-init with sudo: user without password or sudo, linger, roots, SSH
     assert.deepEqual(prepared(prep), { deploy_roots: ["/var/node"], nginx_dirs: ["/etc/nginx/node-projects"],
         switch_commands: ["/usr/bin/sudo -n /usr/bin/systemctl reload nginx"], publicUrl: "https://deploy.example.com" });
     assert.equal(sudoersLine("bmfk", "/bin/systemctl"), "bmfk ALL=(root) NOPASSWD: /bin/systemctl reload nginx\n");
+});
+
+test("deployer-init with sudo: the journal kept on disk, rotated by size and day, bounded in total and age", () => {
+    const steps = prepSteps({ ...prep, journald: JOURNALD_DEFAULTS }, { authorizedKeys: "", npmrc: "", profile: "" });
+    const shown = steps.map(showStep);
+    assert.deepEqual(shown.slice(-2), ["write /etc/systemd/journald.conf.d/50-bmfk.conf (644)", "$ systemctl restart systemd-journald"]);
+    const conf = (steps.find(s => "file" in s && s.file === JOURNALD_DROPIN) as { content: string }).content;
+    const lines = conf.split("\n").filter(l => l && !l.startsWith("#"));
+    assert.deepEqual(lines, ["[Journal]", "Storage=persistent", "SystemMaxFileSize=100M", "MaxFileSec=1day", "SystemMaxUse=2G", "MaxRetentionSec=90day"]);
+    assert.ok(!journaldDropIn({ ...JOURNALD_DEFAULTS, retention: "" }).includes("\nMaxRetentionSec="));
+
+    // What `bmfk ps startup` reads back: journald.conf, then the drop-ins in name order (/etc over /usr/lib).
+    const files: Record<string, string> = {
+        "/etc/systemd/journald.conf": "[Journal]\nStorage=volatile\n#SystemMaxUse=\n",
+        "/usr/lib/systemd/journald.conf.d/10-vendor.conf": "[Journal]\nSystemMaxUse=8G\n",
+        "/usr/lib/systemd/journald.conf.d/50-bmfk.conf": "[Journal]\nSystemMaxUse=1G\n",
+        [JOURNALD_DROPIN]: conf,
+    };
+    const dirs: Record<string, string[]> = { "/usr/lib/systemd/journald.conf.d": ["10-vendor.conf", "50-bmfk.conf"], "/etc/systemd/journald.conf.d": ["50-bmfk.conf", "x.txt"] };
+    const s = journaldSettings(f => files[f] ?? null, d => dirs[d] ?? []);
+    assert.equal(s.Storage, "persistent");
+    assert.equal(s.SystemMaxUse, "2G");
+    assert.equal(s.MaxRetentionSec, "90day");
+
+    assert.equal(sizeProblem("100M"), null);
+    assert.ok(sizeProblem("100"));
+    assert.ok(sizeProblem("1G\nStorage=none"));
+    assert.equal(spanProblem(""), null);
+    assert.equal(spanProblem("90day"), null);
+    assert.ok(spanProblem("90 days; rm"));
 });
 
 test("deployer-init with sudo: what it accepts", () => {

@@ -12,7 +12,8 @@ import { MonitorAuth } from "../monitor/MonitorAuth";
 import { projectNameProblem } from "./ConfigService";
 import { ISetupUser } from "./ConfigRules";
 import { IBounds, boundsProblems } from "./DeployBounds";
-import { askHidden } from "./HashPassword";
+import { askHidden, askEnrollMinutes, askPasswordHash } from "./HashPassword";
+import { enrollUntil } from "../helper/EnrollWindow";
 import { palette } from "./cliCommon";
 import { ask, askValid, yes, list } from "./cliPrompt";
 import { allocateId, listUnits, renderUnit, unitName, userUnitDir } from "./SystemdUnit";
@@ -147,7 +148,7 @@ module.exports = {
     // watchdog: readiness, crash and health alerts of the projects.
     const users = a.users.map(u => ({ login: u.login, ...(u.public_key ? { public_key: u.public_key } : {}), ...(u.password ? { password: u.password } : {}),
         ...(u.email ? { email: u.email } : {}), can_deploy: !!u.can_deploy, can_review: !!u.can_review, hub_access: !!u.hub_access,
-        ...(u.can_admin ? { can_admin: true } : {}), ...(u.can_approve ? { can_approve: true } : {}) }));
+        ...(u.can_admin ? { can_admin: true } : {}), ...(u.can_approve ? { can_approve: true } : {}), ...(u.enroll_until ? { enroll_until: u.enroll_until } : {}) }));
     const setup: any = { ...(users.length ? { users } : {}), watchdog: true };
     for (const k of ["deploy_roots", "nginx_dirs", "secrets_roots", "switch_commands"] as const)
         if (a.bounds?.[k]?.length) setup[k] = a.bounds[k];
@@ -355,7 +356,7 @@ export async function DeployerInit(args: string[]): Promise<void> {
         if (await portFree(port)) break;
         const owner = portOwner(port);
         if (!owner) {
-            console.log(red(`  ✗ port ${port} is in use`) + dim(` — by another user's process? sudo ss -ltnp | grep :${port}; sudo npx bmfk deployer-init offers to stop it`));
+            console.log(red(`  ✗ port ${port} is in use`) + dim(` — by another user's process? sudo ss -ltnp | grep :${port}; sudo npx @bmfk/api deployer-init offers to stop it`));
             continue;
         }
         console.log(red(`  ✗ port ${port} is in use — ${describeOwner(owner)}`));
@@ -416,16 +417,8 @@ export async function DeployerInit(args: string[]): Promise<void> {
         if (u.hub_access) u.can_admin = await yes("  may propose new projects and users in the hub (can_admin)?", !users.length) || undefined;
         u.can_approve = await yes("  may approve those proposals on this server (can_approve: npx bmfk approve, with 2FA)?", !users.length) || undefined;
         if (!u.can_deploy && !u.can_review && !u.hub_access && !u.can_approve) { console.log(yellow("  nothing to do for them — not added")); continue; }
-        if (u.can_review || u.hub_access || u.can_approve) {
-            for (;;) {
-                const pw = await askHidden(`  password for ${login} (hidden, 12+ characters): `);
-                const policy = MonitorAuth.passwordPolicyError(pw);
-                if (policy) { console.log(red(`  ✗ ${policy}`)); continue; }
-                if (pw !== await askHidden("  repeat: ")) { console.log(red("  ✗ passwords do not match")); continue; }
-                u.password = await PasswordHash.hash(pw);
-                break;
-            }
-        }
+        if (u.can_review || u.hub_access || u.can_approve) u.password = await askPasswordHash(login, u.can_review ? "the review page and the hub" : "the hub");
+        if (u.hub_access) u.enroll_until = enrollUntil(await askEnrollMinutes(login));
         users.push(u);
         console.log(green(`  ✓ ${login}`));
     }
@@ -470,7 +463,7 @@ export async function DeployerInit(args: string[]): Promise<void> {
             console.log(green(`  ✓ ${target}`));
         } catch (e: any) {
             console.error(red(`  ✗ ${target}: ${e?.code === "EACCES" || e?.code === "EPERM" ? (writableProblem(target) ?? "no permission") : e?.message ?? e}`));
-            console.error(dim(`    nothing after it was written; run deployer-init as the owner, or: sudo npx bmfk deployer-init`));
+            console.error(dim(`    nothing after it was written; run deployer-init as the owner, or: sudo npx @bmfk/api deployer-init`));
             process.exit(1);
         }
     }

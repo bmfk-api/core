@@ -16,7 +16,7 @@ import { PasswordHash } from "../helper/PasswordHash";
 import { IpAllowList } from "../helper/IpAllowList";
 import { Validator } from "../helper/Validator";
 import { PROJECT_CONFIG_MODEL } from "../deployment/ConfigService";
-import { ED25519_PUBLIC_KEY, ISetupUser, accessLoginProblem, deployerLoginProblem, deployUrlProblem, monitorUrlProblem, projectConfigPath, projectNameProblem, settingsProblems, userProblems } from "../deployment/ConfigRules";
+import { ED25519_PUBLIC_KEY, ISetupUser, accessLoginProblem, defaultDestination, deployerLoginProblem, deployUrlProblem, monitorUrlProblem, projectConfigPath, projectNameProblem, settingsProblems, userProblems } from "../deployment/ConfigRules";
 import { projectBoundsProblems } from "../deployment/DeployBounds";
 import { Proposals } from "../deployment/Proposals";
 import { MonitorAuth, TMonitorRole } from "../monitor/MonitorAuth";
@@ -139,9 +139,9 @@ export class Hub extends BaseEndpoint {
 
     async login(req: IRequest): Promise<IResponse> {
         this.gate(req);
-        const r = await this.auth.login(req.data.login, req.data.password, { totp: req.data.totp, passkey: req.data.passkey, rp: this.relyingPartyOf(req) });
+        const r = await this.auth.login(req.data.login, req.data.password, { totp: req.data.totp, passkey: req.data.passkey, rp: this.relyingPartyOf(req), ip: req.ip });
         if (r.error) {
-            logWarn(`Hub sign-in failed for "${String(req.data.login).slice(0, 64)}" from ${req.ip ?? "unknown"}: ${r.error}`);
+            logWarn(`Hub sign-in failed for "${String(req.data.login).slice(0, 64)}" from ${req.ip ?? "unknown"}: ${r.reason ?? r.error}`);
             throw { ...DefaultErrors.UNAUTHORIZED, details: r.error };
         }
         if (r.enrollment) return { data: { enrollmentRequired: true, ...r.enrollment } };
@@ -153,7 +153,7 @@ export class Hub extends BaseEndpoint {
         this.gate(req);
         const r = this.auth.enroll(req.data.enrollmentToken, req.data.totp);
         if (r.error) throw { ...DefaultErrors.UNAUTHORIZED, details: r.error };
-        logInfo(`Hub 2FA enrolled for "${r.session!.login}" from ${req.ip ?? "unknown"}`);
+        this.deployer.securityNotice("hub", r.session!.login, `2FA set up from ${req.ip ?? "unknown"}`);
         return Hub.signedIn(r.session!.token, r.session!.login);
     }
 
@@ -200,6 +200,7 @@ export class Hub extends BaseEndpoint {
             deployers: users.filter(u => u?.can_deploy).map(u => u.login),
             uploadUrl: this.uploadUrl(req),
             reviewReady: !!this.deployer.setup?.review_url,
+            deployRoots: (this.deployer.setup as any)?.deploy_roots ?? [],
         } };
     }
 
@@ -220,7 +221,7 @@ export class Hub extends BaseEndpoint {
         const name = s(a.name), kind: "service" | "static" = a.kind === "static" ? "static" : "service", service = kind === "service";
         const runner = !service ? "none" : a.runner === "pm2" ? "pm2" : "systemd";
         const login = s(req.data.login);
-        const destination = s(a.destination) || (name ? `${service ? "/var/node" : "/var/www"}/${name}` : "");
+        const destination = s(a.destination) || defaultDestination(name, kind, (this.deployer.setup as any)?.deploy_roots);
         const host = s(a.host) || this.uploadUrl(req);
         const setup: any = this.deployer.setup ?? {};
 
@@ -314,7 +315,7 @@ export class Hub extends BaseEndpoint {
             name, destination, description: s(a.description) || name, token: await PasswordHash.hash(token),
             unpack: a.unpack !== false, ignoreDirectoryClean: !!a.ignoreDirectoryClean, backup: a.backup !== false,
             install: service && a.install !== false, migrate: service && !!a.migrate,
-            runner, pm2: runner === "pm2",
+            runner,
             ...(Object.keys(systemd).length ? { systemd } : {}),
             ...(service && a.omitDev ? { omitDev: true } : {}),
             ...(pm2Attributes.length ? { pm2_attributes: pm2Attributes } : {}),
@@ -504,7 +505,7 @@ export class Hub extends BaseEndpoint {
     async passkeyRegister(req: IRequest): Promise<IResponse> {
         const { session } = this.session(req);
         const login = session.login;
-        const err = this.auth.stepUp(login, req.data.totp);
+        const err = this.auth.stepUp(login, req.data.totp, req.ip);
         if (err) throw { ...DefaultErrors.UNAUTHORIZED, details: "2FA code: " + err };
         const rp = this.passkeyRp(req);
         try {

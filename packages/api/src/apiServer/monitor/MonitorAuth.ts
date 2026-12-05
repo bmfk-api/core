@@ -12,7 +12,9 @@ import fs from "fs";
 import path from "path";
 import { IMonitorUser } from "../APIService";
 import { logWarn, logInfo, logError } from "../LogService";
-import { FailureCounter } from "../helper/FailureCounter";
+import { SignInLimiter } from "../helper/FailureCounter";
+import { enrollWindowProblem } from "../helper/EnrollWindow";
+import { claimTotpStep } from "../helper/TotpClaim";
 import { PasswordHash } from "../helper/PasswordHash";
 
 export interface IMonitorSession {
@@ -314,7 +316,9 @@ export class MonitorAuth {
     static LOCKOUT_MS = 30 * 60 * 1000;
 
     private static sessions = new Map<string, IMonitorSession>();
-    private static failures = new FailureCounter(MonitorAuth.MAX_FAILED_ATTEMPTS, MonitorAuth.LOCKOUT_MS);
+    private static failures = new SignInLimiter(MonitorAuth.MAX_FAILED_ATTEMPTS, MonitorAuth.LOCKOUT_MS);
+    // What a failed sign-in is told, whatever failed: a different answer for a right password would test passwords without the second factor.
+    static readonly SIGN_IN_FAILED = "Invalid login, password or code";
     // Last TOTP counter accepted per login: a 6-digit code stays valid for the whole step, so
     // without this a shoulder-surfed code could simply be replayed.
     private static usedTotpCounter = new Map<string, number>();
@@ -409,6 +413,17 @@ export class MonitorAuth {
         return "TOTP code is invalid";
     }
 
+    /**
+     * A monitor user's code: accepted once across every process that shares the 2FA store (both blue-green slots,
+     * pm2 cluster workers) — the used steps are kept next to it. In memory only when the store is.
+     */
+    static checkCode(login: string, secretBase32: string, code: string): string | null {
+        const file = MonitorAuth.authFile;
+        if (!file) return MonitorAuth.verifyTotp(login, secretBase32, code);
+        const dir = path.join(path.dirname(file), MonitorAuth.ownFolder ? "monitor-2fa-used" : `monitor-2fa-used.${MonitorAuth.fileSafe(MonitorAuth.projectKey)}`);
+        return MonitorAuth.verifyTotp(login, secretBase32, code, c => claimTotpStep(dir, MonitorAuth.projectKey + "\0" + login, c));
+    }
+
     private static base32Encode(buf: Buffer): string {
         const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
         let bits = 0, value = 0, out = "";
@@ -439,16 +454,16 @@ export class MonitorAuth {
 
     // ---- lockout ----
 
-    static lockoutRemainingMs(login: string): number {
-        return MonitorAuth.failures.lockedFor(login);
+    static lockoutRemainingMs(login: string, ip?: string | null): number {
+        return MonitorAuth.failures.lockedFor(login, ip);
     }
 
-    private static registerFailure(login: string) {
-        MonitorAuth.failures.fail(login);
+    private static registerFailure(login: string, ip?: string | null) {
+        MonitorAuth.failures.fail(login, ip);
     }
 
-    private static clearFailures(login: string) {
-        MonitorAuth.failures.clear(login);
+    private static clearFailures(login: string, ip?: string | null) {
+        MonitorAuth.failures.clear(login, ip);
     }
 
     // ---- credentials ----
@@ -461,21 +476,23 @@ export class MonitorAuth {
     /**
      * Verifies login + password (+ TOTP when the user has a secret).
      * `secondFactor`, when given, replaces the TOTP code (a passkey): it returns null when it holds.
-     * Returns the user, or a reason string — the caller decides what to reveal.
+     * Returns the user, or `error` to show (the same for every failure) and `reason` for the log.
+     * `ip`: the client (failures from one address are limited too). `enrollWindow`: a user without 2FA may set it up only
+     * before their `enroll_until` (the monitor; the API documentation enrolls at the first sign-in).
      */
-    static async authenticate(users: IMonitorUser[], login: string, password: string, totp?: string, secondFactor?: (user: IMonitorUser) => string | null)
-        : Promise<{ user?: IMonitorUser, error?: string, enrollmentRequired?: boolean }> {
+    static async authenticate(users: IMonitorUser[], login: string, password: string, totp?: string, secondFactor?: (user: IMonitorUser) => string | null, ip?: string | null, opts: { enrollWindow?: boolean } = {})
+        : Promise<{ user?: IMonitorUser, error?: string, reason?: string, enrollmentRequired?: boolean }> {
 
-        const locked = MonitorAuth.lockoutRemainingMs(login);
-        if (locked > 0)
-            return { error: `account locked, try again in ${Math.ceil(locked / 60000)} min` };
+        const locked = MonitorAuth.lockoutRemainingMs(login, ip);
+        if (locked > 0) {
+            const error = `account locked, try again in ${Math.ceil(locked / 60000)} min`;
+            return { error, reason: error };
+        }
+        const failed = (reason: string) => { MonitorAuth.registerFailure(login, ip); return { error: MonitorAuth.SIGN_IN_FAILED, reason }; };
 
         const all = users || [];
         const candidate = all.find(u => u?.login === login);
-        if (!candidate) {
-            MonitorAuth.registerFailure(login);
-            return { error: "Invalid user" };
-        }
+        if (!candidate) return failed("unknown login");
 
         if (!PasswordHash.isHash(candidate.password)) {
             // Plain text in the config is refused outright. The caller gets the same answer as for
@@ -485,29 +502,24 @@ export class MonitorAuth {
                 && MonitorAuth.sameSecret(candidate.password, password || "");
             if (matches)
                 logError(`Monitor: "${login}" signed in with the right password, but it is stored in the config as plain text — refused; store a hash: npx bmfk hash-password`);
-            MonitorAuth.registerFailure(login);
-            return { error: "Invalid user" };
+            return failed("the password is stored as plain text");
         }
-        if (!(await PasswordHash.verify(password || "", candidate.password))) {
-            MonitorAuth.registerFailure(login);
-            return { error: "Invalid user" };
-        }
+        if (!(await PasswordHash.verify(password || "", candidate.password))) return failed("wrong password");
 
         const secret = MonitorAuth.secretFor(candidate);
         if (!secret) {
             // Password is correct but there is no second factor yet. The caller must run the
             // enrollment flow; no session is issued, so the console stays unusable until then.
-            MonitorAuth.clearFailures(login);
+            const closed = opts.enrollWindow ? enrollWindowProblem(candidate.enroll_until) : null;
+            if (closed) return failed(`${closed} — open it: npx bmfk access-config → o`);
+            MonitorAuth.clearFailures(login, ip);
             return { user: candidate, enrollmentRequired: true };
         }
 
-        const totpError = secondFactor ? secondFactor(candidate) : MonitorAuth.verifyTotp(login, secret, totp || "");
-        if (totpError) {
-            MonitorAuth.registerFailure(login);
-            return { error: totpError };
-        }
+        const totpError = secondFactor ? secondFactor(candidate) : MonitorAuth.checkCode(login, secret, totp || "");
+        if (totpError) return failed(totpError);
 
-        MonitorAuth.clearFailures(login);
+        MonitorAuth.clearFailures(login, ip);
         return { user: candidate };
     }
 
@@ -542,7 +554,7 @@ export class MonitorAuth {
         if (MonitorAuth.enrolled.has(pending.login))
             return { error: "already enrolled" };
 
-        const err = MonitorAuth.verifyTotp(pending.login, pending.secret, code);
+        const err = MonitorAuth.checkCode(pending.login, pending.secret, code);
         if (err) return { error: err };
 
         const rec = { secret: pending.secret, enrolledAt: Date.now(), lastCounter: 0 };
