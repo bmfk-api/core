@@ -30,6 +30,7 @@ export const groups: DocGroup[] = [
     { slug: "ip-blocking", title: "IP blocking", description: "Blocking addresses and subnets before any request processing." },
   ] },
   { title: "Deployment", items: [
+    { slug: "deployer-guide", title: "Deployer step by step", description: "Install, find your way around, update, stop and start a deployer, and fix what goes wrong." },
     { slug: "deployer", title: "Deployer and CLI", description: "Signed deploys, project configs, secrets files, bundling and the CLI." },
     { slug: "processes", title: "Processes: systemd or pm2", description: "How deployed apps run: systemd user units or pm2, bmfk ps, start at boot, graceful stop and readiness." },
     { slug: "blue-green", title: "Blue-green", description: "Zero-downtime releases and rollbacks in seconds." },

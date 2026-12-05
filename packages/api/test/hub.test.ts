@@ -47,7 +47,8 @@ const fakeCall = (async (socket: string, op: string, args?: any) => {
 const ciKey = InterceptorSignedAuth.generateKeyPair().publicKey;
 const deployer: any = { setup: { deploy_roots: ["/var/node", "/var/www"], nginx_dirs: ["/etc/nginx/node-projects"], switch_commands: ["/usr/sbin/nginx -s reload"],
     users: [{ login: "ci", public_key: ciKey, can_deploy: true, can_review: false, hub_access: false }] },
-    isHubIpAllowed: (ip?: string) => deployer.allow, deployerDirs: () => [] };
+    isHubIpAllowed: (ip?: string) => deployer.allow, deployerDirs: () => [],
+    notices: [] as string[], securityNotice: (where: string, login: string, what: string) => { deployer.notices.push(`${where} ${login} ${what}`); } };
 deployer.allow = true;
 
 const ready = (async () => {
@@ -58,9 +59,9 @@ const ready = (async () => {
         { login: "lead", password: hash, email: "lead@example.com", can_deploy: false, can_review: true, hub_access: false },
     );
     REQ_DEPLOYMENT_CONFIG.listener = async () => new Map<string, any>([
-        ["shop", { name: "shop", description: "The shop", pm2: false, runner: "systemd", nginx: { domain: "shop.example.com" } }],
-        ["ledger", { name: "ledger", description: "", pm2: false, runner: "systemd", monitor_url: "https://ledger.example.com/api/sm/html" }],
-        ["blog", { name: "blog", description: "", pm2: false, runner: "none" }],
+        ["shop", { name: "shop", description: "The shop", runner: "systemd", nginx: { domain: "shop.example.com" } }],
+        ["ledger", { name: "ledger", description: "", runner: "systemd", monitor_url: "https://ledger.example.com/api/sm/html" }],
+        ["blog", { name: "blog", description: "", runner: "none" }],
     ]);
     const hub = new Hub(deployer, { projectName: "deployer", baseEndPoint: "/api/" } as any, dir);
     hub.fleet = new Fleet(dir, fakeCall);
@@ -125,12 +126,21 @@ test("hub: an enrolled reviewer signs in with the same code, sees every project 
 test("hub: first sign-in enrolls 2FA; every project; hub_access taken away means signed out", async () => {
     await ready;
     assert.equal((await call("login", { login: "lead", password })).status, 401);   // can_review only: no hub
+    // No 2FA yet and no set-up window opened by an administrator: refused, with the same answer as a wrong password.
+    const closed = await call("login", { login: "ann", password });
+    assert.equal(closed.status, 401);
+    assert.equal(closed.body.error.details, (await call("login", { login: "ann", password: "wrong password!!" })).body.error.details);
+    const ann0 = deployer.setup.users.find((u: any) => u.login === "ann");
+    ann0.enroll_until = new Date(Date.now() - 1000).toISOString();
+    assert.equal((await call("login", { login: "ann", password })).status, 401);
+    ann0.enroll_until = new Date(Date.now() + 30 * 60_000).toISOString();
     const first = await call("login", { login: "ann", password });
     assert.equal(first.status, 200);
     assert.equal(first.body.data.enrollmentRequired, true);
     const secret = first.body.data.secret;
     const enrolled = await call("enroll2fa", { enrollmentToken: first.body.data.enrollmentToken, totp: totpCode(secret) });
     assert.equal(enrolled.status, 200, JSON.stringify(enrolled.body));
+    assert.ok(deployer.notices.some((n: string) => /^hub ann 2FA set up from/.test(n)), "the set-up is announced");
     // Shared with the review page.
     assert.equal(new DeployerTotp(path.join(dir, ".review")).secretFor("ann"), secret);
     const token = enrolled.body.data.token;

@@ -11,7 +11,8 @@ import { projectBoundsProblems } from "./DeployBounds";
 import { DeployLog } from "./DeployLog";
 import { IProposal, Proposals } from "./Proposals";
 import { findDeployer } from "./DeployerInit";
-import { askHidden } from "./HashPassword";
+import { askHidden, askEnrollMinutes } from "./HashPassword";
+import { enrollUntil } from "../helper/EnrollWindow";
 import { palette, fmtDate } from "./cliCommon";
 import { ask, askValid } from "./cliPrompt";
 
@@ -156,8 +157,14 @@ export async function Approve(folder?: string): Promise<void> {
             const doc = readJson(setupFile);
             const users: ISetupUser[] = Array.isArray(doc?.users) ? doc.users : [];
             const i = users.findIndex(u => u.login === p.user!.login);
-            const next = { ...(i >= 0 ? users[i] : {}), ...p.user! };
+            const { enroll_until: _proposed, ...proposed } = p.user!;
+            const next: ISetupUser = { ...(i >= 0 ? users[i] : {}), ...proposed };
             for (const k of ["can_admin", "can_approve"] as const) if (!next[k]) delete next[k];
+            // A new hub user, or a new password: the 2FA set-up window starts now (PCI DSS 8.3.3).
+            if (next.hub_access && (i < 0 || proposed.password || !users[i].hub_access)) {
+                next.enroll_until = enrollUntil(await askEnrollMinutes(next.login));
+                console.log(dim(`  ${next.login} may set up 2FA in the hub until ${new Date(next.enroll_until).toLocaleTimeString()}`));
+            }
             if (i >= 0) users[i] = next; else users.push(next);
             doc.users = users;
             const errors = await Validator.validateStructure(SETUP_MODEL, structuredClone(doc));

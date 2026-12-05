@@ -1,5 +1,111 @@
 # Changelog
 
+## 1.5.4 — 2026-12-05
+
+### Changed
+
+- **`"pm2"` is gone from the project config; `"runner"` is required**: `"systemd"`, `"pm2"` or `"none"` (files only,
+  e.g. a static site). The two said the same thing and could disagree: `"runner": "systemd", "pm2": true` passed
+  silently. A config with `"pm2"`, or without `"runner"`, is ignored with the command that converts it in the log:
+  `npx bmfk migrate-configs <folder>` (`"pm2": true` → `"runner": "pm2"`, `false` → `"none"`; with `"runner"` it
+  only drops `"pm2"`). The hub, `project-config` and the site no longer write it.
+- **2FA is set up only within a window an administrator opens (PCI DSS 8.3.3).** Before, whoever first signed in
+  with a monitor or hub user's password attached their own authenticator. Now `enroll_until` in the user's entry
+  (`access.json`, `setup.json`) says until when the first sign-in may set up 2FA; after it the sign-in is refused (the
+  usual answer; the log says why). `access-config` (`1`, and `o` for a lost phone), `setup-config` (`1`, `2`, and `t`),
+  `deployer-init` and `approve` open it: 30 minutes by default, at most a day. A monitor or hub user without 2FA
+  and without the field can't enroll until it is opened — `bmfk access-config` → `o`, `bmfk setup-config` → `t`.
+  The wizards ask first for a hash the person made with `npx bmfk hash-password`, so the password never leaves them
+  (8.3.5). The API documentation keeps setting up 2FA at the first sign-in; review sets it up from the emailed link.
+  Every set-up is logged (`SECURITY: … 2FA set up`, with the address); the hub's and review's also go to Telegram and
+  the person's email. The PCI DSS page lists, per requirement, how it works and where to look, and the procedure
+  for adding a person.
+
+### Deployer
+
+- **`bmfk update`** updates the global install (`npm i -g @bmfk/api@latest`, or `--version x.y.z`) and restarts this
+  user's deployers onto it — systemd or pm2 — checking that each answers again. Run from a project's copy it says how
+  to update that instead. Deployed projects keep their own `@bmfk/api` until their next deploy.
+- **`bmfk --as <user> <command> …`** runs any command as the deployer's user through sudo, with that user's `bmfk`, a
+  clean environment and its systemd user manager: `bmfk --as bmfk ps list`, `bmfk --as bmfk setup-config`,
+  `bmfk --as bmfk update`. `ps list` suggests it for a deployer of another user.
+- **`bmfk ps monit`**, like `pm2 monit`: the processes on the left (↑↓ to choose), the chosen one live on the right —
+  state, CPU and memory charts, requests, 5xx, event loop, heap, readiness and open alerts from the app, its last
+  deploys, and its log as it comes. `r` restart, `s` stop or start (each confirmed), `l` the log alone, `e` errors
+  only, `q` quit. No dependencies: a small renderer of its own. (`ps monit` was `ps watch` before; `watch` stays.)
+- **The hints and docs said `sudo npx bmfk deployer-init`**, which a server without the package answers with 404:
+  it is `sudo npx @bmfk/api deployer-init`.
+- **`bmfk --version`** (`-v`): the version, where it is installed (global, a project, npx's cache), and Node's.
+- **`bmfk ps list` shows the version** of what each process runs: its project's `package.json`, or `@bmfk/api` for a
+  deployer from the global install. `↻` marks a version on disk newer than the running process (updated or deployed,
+  not restarted). `ps` also takes a unit's name without `.service` (`bmfk-deployer`).
+- **A step-by-step guide to the deployer** on the site (`/docs/deployer-guide`): install, where every file is, working
+  as its user, updating, stopping and starting, people and projects, logs, and a table of what goes wrong and why.
+- **The journal's rotation.** `sudo npx @bmfk/api deployer-init` asks for the journal's limits and writes
+  `/etc/systemd/journald.conf.d/50-bmfk.conf` (kept on disk, a file at most 100 MB and a new one each day, 2 GB and
+  90 days in all), then restarts journald. `bmfk ps startup` shows the limits in force (`journald.conf` and its
+  drop-ins), how much the journal takes, and says when no limits are set. The guide shows how to ship the logs to a
+  central store over TLS: rsyslog, `systemd-journal-upload` or a SIEM agent.
+- **New projects: a service or a static site first.** `bmfk project-config` asks it before anything else and, for a
+  site, skips dependencies, migrations, the runner and blue-green. The folder offered is inside a deploy root of
+  `setup.json` (a `…/www` one for a site), in `project-config` and the hub; before, the hub offered `/var/www/<name>`
+  even where the deployer would refuse it. The site's generator offers systemd first.
+
+### Fixed
+
+- **A monitor TOTP code could be used again in another process** of the same app — the other blue-green slot or
+  another pm2 cluster worker — within its 90 seconds: each process remembered only its own used codes. The used
+  steps are kept next to the 2FA store now (`monitor-2fa-used/`, files made with O_EXCL), as the deployer already
+  did for the hub, review and `bmfk approve`.
+- **An uploader could accept their own deploy.** A user in both `deployers` and `reviewers` got a review link for
+  their own upload and, with `"mode": "any"`, deployed it alone. The uploader is now left out of the reviewers of
+  that upload (no link), can't accept it, and an upload whose only reviewer is its uploader is refused (`403`).
+- **`pckg/status`, `history` and `backups` showed every project** to any user with `can_deploy` — with each
+  project's status token (the apps' credential for the slot query) and the deploy journal's addresses. They show
+  only the projects the user may deploy (`deployers`, the project's `allowed_ips`) now, and never the token.
+- **A failed sign-in said whether the password was right.** The monitor, the API documentation, the hub and the
+  review page answered a wrong password with "Invalid user" and a right one without a code with "TOTP code must
+  be 6 digits" — a password could be tested without the second factor. Every failure gets one answer now; the log
+  says what failed. 50 failures from one address also lock that address, over all logins.
+- **A request could make the validator throw:** an object in place of a string or a value (`{"toString": 1}`)
+  answered `500` and wrote a CRIT line, without signing in. It is an invalid request now (`400`), and anything the
+  validator can't handle is too.
+- **Email fields looked up the domain's MX record on every request** — a DNS query for a domain the client chose.
+  The check is syntax only now (at most 254 characters).
+- **The monitor page had no security headers.** `sm/html` is sent with a Content-Security-Policy (`connect-src
+  'self'`, no framing), `X-Frame-Options: DENY`, `nosniff` and `no-referrer`, like the hub, review and documentation
+  pages. `X-Powered-By` is no longer sent.
+
+- **Signed uploads were refused, and their signature didn't cover what was sent.** Since 1.5.2 multipart bodies are
+  read by the framework, after the interceptor, into `req.data`/`req.files`; the signature check still read the
+  request's raw body and files, which stayed empty. So every `bmfk deploy` to a 1.5.2 or 1.5.3 deployer got `401`, and
+  a signature over an empty body would have been accepted with any fields and file. Now the Signature header also
+  carries the signed `digest` (sha256 of the fields and files), so a request with files is checked before its body is
+  read — key, time, nonce and the signature itself: a wrong one writes nothing — and the fields and the sha256 of the
+  files as received must match the digest before the handler runs. The deployer also refuses an unknown user or an
+  address outside `allowed_ips` before the archive is read. A client from before 1.5.4 (no `digest`) can't send
+  files: update `@bmfk/api` in the project that deploys. Tested end to end over HTTP with real multipart.
+  New: `uploads.before(req)`, a check of an endpoint's own before its files are read.
+- **One request could stall any service for minutes, without signing in.** Every request body goes through log
+  redaction, and three of its rules (connection strings, JWTs, magstripe tracks) backtracked over their input: a
+  60 KB body blocked the event loop for 3 s, a 10 MB one for minutes — the deployer included. All rules are linear
+  now (bounded parts; PEM blocks found in one pass, and a BEGIN without END hides the rest); a body of 10 MB is cut
+  before the rules with a 64 KB margin that is dropped after them, so a value cut in two never shows. Logged in
+  5 ms instead of minutes. Log lines other than INFO are kept up to 64 KB (they had no limit). Should the regex
+  engine still give up on a huge text, the text is hidden, not logged unchecked. New: `LogService.sanitizeClip(text,
+  max)`. `sanitizeSql` (every query of a transaction, and every query with `debug`) had the same flaw: a 32 KB word in a
+  value took 4 s. A column name is now looked for only where a word starts.
+- **`bmfk ps log` works like `tail -f`**: in a terminal it shows the last 100 lines (`-n`) and then follows;
+  `--no-follow` prints and returns, as does a script. A bmfk app's lines, which carry their own time, no longer get
+  the journal's time in front of it too.
+- **Log lines could drive the terminal.** A request's text in the log (a path, a header) can carry escape sequences;
+  `bmfk ps log` printed them as they were, so a client could clear or retitle the operator's terminal. Escape
+  sequences and control characters are dropped now, in `ps log` and `ps monit`, and from the apps' readiness details
+  and alerts.
+- **The hub's new project offered `ci` as its deploy user** — a login that need not exist. It now offers the signed-in
+  operator when they may deploy (else the first user who may), and refuses a deploy user that isn't among "Who may
+  deploy this project": the deployer would refuse every upload signed as it.
+
 ## 1.5.3 — 2026-12-05
 
 1.5.2 was tagged but never published: its release stopped on this.

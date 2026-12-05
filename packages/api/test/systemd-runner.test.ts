@@ -15,13 +15,12 @@ const spec = (over: Partial<IUnitSpec> = {}): IUnitSpec => ({
     sourceMaps: true, dataDir: "/home/deploy/.bmfk/shop", settings: {}, ...over,
 });
 
-test("runner: \"runner\" wins, else pm2 true/false decides (1.0/1.1 configs unchanged)", () => {
-    assert.equal(runnerKind({ pm2: true } as any), "pm2");
-    assert.equal(runnerKind({ pm2: false } as any), "none");
-    assert.equal(runnerKind({ pm2: true, runner: "systemd" } as any), "systemd");
-    assert.equal(runnerKind({ pm2: false, runner: "pm2" } as any), "pm2");
-    assert.equal(runnerKind({ pm2: true, runner: "none" } as any), "none");
-    assert.ok(typeof runnerKind({ pm2: true, runner: "docker" } as any) === "object");
+test("runner: only \"runner\" says what runs a project; missing or unknown is an error", () => {
+    assert.equal(runnerKind({ runner: "pm2" }), "pm2");
+    assert.equal(runnerKind({ runner: "systemd" }), "systemd");
+    assert.equal(runnerKind({ runner: "none" }), "none");
+    assert.match((runnerKind({ pm2: true } as any) as any).error, /missing/);
+    assert.ok(typeof runnerKind({ runner: "docker" }) === "object");
 });
 
 test("systemd settings: anything that would need escaping in a unit file is refused", () => {

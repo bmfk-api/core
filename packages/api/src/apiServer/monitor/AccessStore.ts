@@ -71,6 +71,8 @@ export class AccessStore {
                 seen.add(u.login);
                 if (u.role !== undefined && !ROLES.includes(u.role)) return `${at}.role must be one of ${ROLES.join(", ")}`;
                 if (u.totpSecret !== undefined && typeof u.totpSecret !== "string") return `${at}.totpSecret must be a string`;
+                if (u.enroll_until !== undefined && (typeof u.enroll_until !== "string" || !Number.isFinite(Date.parse(u.enroll_until))))
+                    return `${at}.enroll_until must be a date (ISO 8601)`;
                 if (u.endpoints !== undefined && (!Array.isArray(u.endpoints) || u.endpoints.some((e: any) => typeof e !== "string")))
                     return `${at}.endpoints must be an array of strings`;
             }

@@ -104,7 +104,8 @@ async add(req: IRequest): Promise<IResponse> {
 
 - **Everywhere else** a multipart request gets `415` before anything is read or written.
 - **After the interceptor:** a caller it refuses never gets a file onto the disk. Form fields join `req.data` and
-  are validated with the model.
+  are validated with the model. `uploads.before(req)` runs then too, before a byte is read: an `IError` it returns
+  refuses the request.
 - **Limits:** `maxFiles` (default 1), `maxSize` per file (default `fileLimit`, 10 MB), `types` as the client declares
   them (`"image/*"` for a family), `fields` the form fields that may carry files. Over a limit: `413`; a type or
   field that isn't accepted: `415`.

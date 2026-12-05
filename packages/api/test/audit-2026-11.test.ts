@@ -30,6 +30,8 @@ test("SQL for statistics and reports: values of sensitive columns and card numbe
     // A card number anywhere else: by Luhn.
     assert.ok(!LogService.sanitizeSql("SELECT * FROM t WHERE comment = 'paid with 4111 1111 1111 1111'").includes("4111 1111 1111 1111"));
     assert.equal(LogService.sanitizeSql("SELECT id FROM t WHERE amount = 100"), "SELECT id FROM t WHERE amount = 100");
+    // A name after a table alias is still a name.
+    assert.equal(LogService.sanitizeSql("UPDATE users u SET u.password = 'x' WHERE u.id = 1"), `UPDATE users u SET u.password = ${R} WHERE u.id = 1`);
 });
 
 test("MySQL statistics keep the query without its values", () => {

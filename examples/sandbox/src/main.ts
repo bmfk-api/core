@@ -36,6 +36,12 @@ process.on("SIGTERM", stop);
 const logOpt = getDefaultLogOptions();
 logOpt.output = item => process.stdout.write(`[app]    ${LOG_LEVEL[item.level]} ${item.text}\n`);
 
+// As `bmfk access-config` does for a new user: each start opens the monitor's 2FA set-up for 30 minutes.
+const access = JSON.parse(fs.readFileSync(path.join(ROOT, "access.json"), "utf-8"));
+for (const u of access.monitor) u.enroll_until = new Date(Date.now() + 30 * 60_000).toISOString();
+const ACCESS = path.join(DATA, "access.json");
+fs.writeFileSync(ACCESS, JSON.stringify(access, null, 2), { mode: 0o600 });
+
 Initializer([
     new LogService(logOpt),
     new APIService(getDefaultOptions({
@@ -43,7 +49,7 @@ Initializer([
         baseEndPoint: "/api/",
         projectName: "bmfk sandbox",
         endpoints: [new Demo()],
-        access: path.join(ROOT, "access.json"),
+        access: ACCESS,
         corsHostWhiteList: ["http://localhost:3000", "http://localhost:3001"],   // the UIs' dev servers (npm run monitor / api-docs)
         websocketServer: {
             endpoint: "ws",

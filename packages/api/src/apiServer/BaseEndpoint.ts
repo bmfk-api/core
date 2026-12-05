@@ -393,7 +393,13 @@ export class BaseEndpoint implements IBaseEndpoint {
 		if (typeof structure === "object" && (!req.data || typeof req.data !== "object"))
 			throw { ...DefaultErrors.WRONG_PARAMS, details: "empty or invalid request" }
 
-		const report = await Validator.validateStructure(structure, req.data)
+		let report: any;
+		try { report = await Validator.validateStructure(structure, req.data) }
+		catch (e: any) {
+			// Input the validator didn't expect is the client's problem, not a server failure.
+			logWarn(`${req.endpoint}: invalid request — the validator gave up: ${e?.message ?? e}`);
+			throw { ...DefaultErrors.WRONG_PARAMS, details: "invalid request" }
+		}
 		if (report) {
 			if (details)
 				throw { ...DefaultErrors.WRONG_PARAMS, details: report }

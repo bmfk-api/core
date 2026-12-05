@@ -53,10 +53,10 @@ export class Documentation extends BaseEndpoint{
             throw {...DefaultErrors.UNAUTHORIZED}
         }
         const login = String(req.data.login);
-        const { user, error, enrollmentRequired } = await MonitorAuth.authenticate(Documentation.users(users), REALM + login, req.data.password, req.data.totp);
+        const { user, error, reason, enrollmentRequired } = await MonitorAuth.authenticate(Documentation.users(users), REALM + login, req.data.password, req.data.totp, undefined, req.ip);
         if(!user || error){
-            logWarn(`Documentation login failed for "${login}" from ${req.ip ?? "unknown"}: ${error}`);
-            throw {...DefaultErrors.UNAUTHORIZED,details:error ?? "Invalid user"}
+            logWarn(`Documentation login failed for "${login}" from ${req.ip ?? "unknown"}: ${reason ?? error}`);
+            throw {...DefaultErrors.UNAUTHORIZED,details:error ?? MonitorAuth.SIGN_IN_FAILED}
         }
         if(enrollmentRequired){
             const issuer = (this.apiServiceOptions.projectName || "API") + " documentation";
@@ -74,6 +74,7 @@ export class Documentation extends BaseEndpoint{
             logWarn(`Documentation 2FA enrollment failed: ${error ?? "not a documentation enrollment"}`);
             throw {...DefaultErrors.UNAUTHORIZED,details:error ?? "Enrollment failed"}
         }
+        logWarn(`SECURITY: documentation 2FA set up for "${login.slice(REALM.length)}" from ${req.ip ?? "unknown"}`);
         return {data:this.session(login.slice(REALM.length))}
     }
 
@@ -153,8 +154,11 @@ export class Documentation extends BaseEndpoint{
             rawResponse:true,
             data:this.indexHtmlFile,
             headers:{
-                "Content-Type":"text/html",
+                "Content-Type":"text/html; charset=utf-8",
                 "Content-Length":Buffer.byteLength(this.indexHtmlFile).toString(),
+                "Referrer-Policy":"no-referrer",
+                "X-Frame-Options":"DENY",
+                "X-Content-Type-Options":"nosniff",
                 // The page signs in with password + TOTP: it may talk to its own origin only.
                 "Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             }

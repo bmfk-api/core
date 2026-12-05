@@ -1,4 +1,3 @@
-import dns from "dns";
 
 type SyncOptions = {
 	fillOnlyWhenNull?: boolean;          // по умолчанию true
@@ -433,8 +432,11 @@ export class Validator {
 				}
 			}
 
-			if (typeof object[i] !== typeof structure[i])
+			if (typeof object[i] !== typeof structure[i]) {
 				errors.push("wrong datatype for field '" + i + "' expected " + typeof structure[i] + " got " + typeof object[i])
+				// The checks below assume the type: an object where a string goes (`{"toString":1}`) would make them throw.
+				continue;
+			}
 
 			if (typeof structure[i] === "object" || typeof structure[i] === "function") {
 
@@ -475,6 +477,8 @@ export class Validator {
 				const checkOneValue = (val: any): string | null => {
 					if (structureOptions.values.includes(val))
 						return null;
+					if (val !== null && typeof val === "object")
+						return "wrong value for field '" + parentPath + i + "'";
 					let caseValue = null;
 					for (const av of structureOptions.values) {
 						if (av === null || av === undefined)
@@ -528,18 +532,10 @@ export class Validator {
 
 			// sep
 			if (typeof structure[i] === "string" && (structure[i] === "@" || structure[i] === "email")) {
-				// check for email
+				// Syntax only: a DNS lookup per request, for a domain the client picks, would let anyone make the server query it.
 				const value = object[i].toString().toLowerCase().trim() as string;
-				if (value.replaceAll(/^[\w-\.]+@([\w-]+\.)+[\w-]{2,6}$/g, "").length !== 0)
+				if (value.length > 254 || !/^[\w.-]+@([\w-]+\.)+[\w-]{2,63}$/.test(value))
 					errors.push("wrong value for field '" + parentPath + i + "', expected email got: " + object[i]);
-
-				const domain = value.split("@")[1];
-				try {
-					await dns.promises.resolveMx(domain);
-				} catch (e) {
-					return ["MX Domain is incorrect"]
-				}
-
 			}
 
 			if (typeof structure[i] === "number") {

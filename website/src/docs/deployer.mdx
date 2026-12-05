@@ -13,14 +13,15 @@ npm i -g {{pkg}}          # no write access to npm's global folder? npm config s
 ```
 
 The deployer has no folder of its own: its settings (`deployer.json`) and `setup.json` live in
-`~/.bmfk/bmfk-deployer`, and its systemd unit runs the installed package. To update:
-`npm i -g {{pkg}}@latest && {{cli}} ps restart bmfk-deployer`.
+`~/.bmfk/bmfk-deployer`, and its systemd unit runs the installed package. To update it and restart the deployer onto
+the new version: `{{cli}} update`. An admin works with a deployer of another user through `{{cli}} --as <user> …`
+(sudo): `{{cli}} --as bmfk ps list`, `{{cli}} --as bmfk setup-config`, `{{cli}} --as bmfk update`.
 
 On a fresh server, as an admin (Node.js 24+ installed for the whole system, not with nvm), one command makes a
 user of its own for it first:
 
 ```bash
-sudo npx {{cli}} deployer-init
+sudo npx {{pkg}} deployer-init
 ```
 
 With sudo it first does what only root can, shows it as commands and asks before running them:
@@ -32,7 +33,9 @@ With sudo it first does what only root can, shows it as commands and asks before
 - **npm's global folder in its home** (`~/.npm-global`), so it installs and updates without sudo;
 - **nginx**, when installed: a folder the deployer writes configs to (`/etc/nginx/node-projects`, included from
   `conf.d`) and a sudoers rule that allows it only `systemctl reload nginx`, checked with `visudo`. Blue-green
-  switches need it.
+  switches need it;
+- **the journal's rotation**: kept on disk, a file at most 100 MB and one a day, 2 GB and 90 days in all (asked;
+  `/etc/systemd/journald.conf.d/50-bmfk.conf`). Shipping the logs off the server: [the guide](/docs/deployer-guide).
 
 Then, as that user (`runuser`, not ssh), it runs `npm i -g {{pkg}}` and `{{cli}} deployer-init`, with the roots,
 the nginx folder and the reload command filled in. It writes the deployer's own nginx site, reloads nginx, and at
@@ -112,8 +115,8 @@ both rights can also be proposed in the hub and approved like any other.
 - **Deploys are signed, only.** `deploy.json` holds the private key; the deployer keeps the public one. A captured
   request can't be replayed or changed, the signature covers the archive's sha256, and the deployer stores no
   secret that deploys. There are no deploy passwords.
-- **One password and one 2FA** for the review page and the hub: a hash from `npx {{cli}} hash-password`, the 2FA
-  set up at the first sign-in.
+- **One password and one 2FA** for the review page and the hub: a hash the person makes with `npx {{cli}} hash-password`,
+  the 2FA set up from a review link or in the hub within the window `setup-config` opens (`enroll_until`).
 - **`allowed_ips`** is checked before the signature for every deployer call. Other addresses get `403`.
 - **Reloaded on change.** An invalid entry rejects the whole change, and the previous setup stays in force. What
   keeps a user from doing what their flags say (a missing key, email or password) is said in the log.
@@ -321,7 +324,7 @@ names of the settings and config keys that changed (never their values).
 
 - **Where:** `<projects_path>/.audit/deploys-YYYY-MM.jsonl`, one line per event, mode `600`. Append-only: the
   deployer never rewrites or deletes it. Months older than the last three are gzipped and kept.
-- **Reading it:** `npx {{cli}} history` (the project of `deploy.json`; `--all` for every project, `-n 100`
+- **Reading it:** `npx {{cli}} history` (the project of `deploy.json`; `--all` for every project you may deploy, `-n 100`
   for more), the **Deploys** page of the deployer's own [monitor](/docs/monitor) (roles `it` and `admin`), and
   the [hub](/docs/hub), where an operator sees the journal of their projects.
 - **Keep a copy elsewhere** for PCI DSS 10.3.3: ship `.audit/` to your central log store.
@@ -350,6 +353,9 @@ names of the settings and config keys that changed (never their values).
 | `{{cli}} deploy-key [deploy.json]` | a deploy signing key: private into `deploy.json`, public for `setup.json` |
 | `{{cli}} ms-key` | a signing key pair for [microservice calls](/docs/microservices) |
 | `{{cli}} agents [folder]` | `AGENTS.md` (and `CLAUDE.md`) telling AI assistants how to use `{{pkg}}` in the project |
+| `{{cli}} --version` | this `{{cli}}`'s version, where it is installed (global, project, npx cache), and Node's |
+| `{{cli}} update [--version x.y.z] [--no-restart]` | update the global install and restart this user's deployer onto it (checked by its liveness) |
+| `{{cli}} --as <user> <command> …` | any command as the deployer's user, through sudo, with its own `{{cli}}` and systemd |
 
 To pass a config path through npm, use `--`: `npm run deploy -- deploy/prod.json`.
 

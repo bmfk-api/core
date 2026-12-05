@@ -147,8 +147,9 @@ files next to the code; a 1.x service reads the old blocked-addresses file once 
 The 6.x deployer ran every project with pm2. A 1.2 deployer can do the same, or run each project as a
 systemd user unit (`"runner": "systemd"` in the project config): started at boot without pm2, restarted
 when it exits, kept in a filesystem sandbox, with its log in the journal. `bmfk ps` lists and controls
-these processes (`list`, `watch`, `log`, `show`, `restart`, `loglevel`, `startup`). Without `"runner"`
-nothing changes: `"pm2": true` still means pm2. `bmfk deployer-init` sets the deployer itself up as a
+these processes (`list`, `watch`, `log`, `show`, `restart`, `loglevel`, `startup`). `"runner"` is required:
+`"pm2"` keeps the 6.x behaviour, `"none"` starts nothing (a static site); the 6.x `"pm2": true/false` is gone and
+`npx bmfk migrate-configs` converts it. `bmfk deployer-init` sets the deployer itself up as a
 systemd unit on Linux.
 
 ## Deployer users: one per person, signed deploys only

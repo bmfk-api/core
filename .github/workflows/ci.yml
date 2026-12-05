@@ -21,7 +21,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run build            # monitor UI from source, then @bmfk/api
       - run: npm test -w @bmfk/api
       - run: npm run build -w @bmfk/sandbox   # the public API compiles for a consumer (skipLibCheck off)
@@ -35,5 +35,5 @@ jobs:
         with:
           node-version: 26
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run build -w bmfk-website

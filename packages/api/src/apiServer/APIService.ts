@@ -4,6 +4,7 @@ import cors from 'cors'
 import { IncomingMessage } from 'http'
 import { BaseEndpoint, IBaseEndpoint } from './BaseEndpoint'
 import DefaultErrors, { ErrorUtils } from './structures/DefaultErrors'
+import { InterceptorSignedAuth } from './interceptors/InterceptorSignedAuth'
 import { IRequest, IError, IResponse } from './structures/Interfaces'
 import { Signal, Req } from "../signal/Signal";
 import { logCrit, logError, logAPI, logWarn, logInfo, LogService } from './LogService'
@@ -55,7 +56,9 @@ export interface IMonitorUser{
 	// Absent: no access at all (a warning is logged) — the role must be spelled out.
 	role?:"admin"|"it"|"analytic",
 	login:string,
-	password:string
+	password:string,
+	// Monitor users: until when (ISO time) the first sign-in may set up 2FA — written by `bmfk access-config`.
+	enroll_until?:string
 }
 
 export interface IDocumentationUser extends IMonitorUser {
@@ -582,6 +585,7 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 
 		// initialize express
 		const app = express()
+		app.disable("x-powered-by")
 
 		// Seen by every response (404s, body-parse errors and normal replies alike) through the
 		// final status code. Observation only: the request itself is never affected.
@@ -855,14 +859,29 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 
 							// After the interceptor: a caller it refuses never gets a file onto the disk.
 							if(uploads){
+								const refused = uploads.before ? await uploads.before(httpRequest) : null;
+								if(refused){
+									respond({ error: refused });
+									return;
+								}
 								const received = await receiveUploads(req, uploads, this.options.fileLimit, this.uploadDir());
 								res.on("close", () => removeTemp(received.temp));
 								if(received.error){
 									respond({ error: received.error });
 									return;
 								}
+								// Where a signature check reads the fields and files sent (raw.body / raw.files).
+								(req as any).body = received.fields;
+								(req as any).files = received.files;
 								httpRequest.files = received.files;
 								httpRequest.data = { ...received.fields, ...httpRequest.data };
+								// A signature prechecked before the body (InterceptorSignedAuth) is checked against it now.
+								const signed = await InterceptorSignedAuth.settle(httpRequest);
+								if(signed && !signed.kid){
+									logWarn(`${ep}: request refused from ${httpRequest.ip ?? "an unknown address"} — ${signed.error ?? "invalid signature"}`);
+									respond({ error: { ...DefaultErrors.UNAUTHORIZED, details: "Invalid signature" } } as any);
+									return;
+								}
 							}
 
 							const precheck=await i.__precheck(httpRequest)

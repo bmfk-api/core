@@ -22,24 +22,51 @@ under requirement 6: changes reviewed by someone other than the author (6.2.3.1)
 |---|---|---|
 | 6.2.4 — software techniques against common attacks | request validation before handlers; archive path-traversal and symlink checks; origin checks for WebSockets | validation models on every endpoint; your business logic |
 | 6.5.1 — changes follow change control | every deploy is signed, versioned and recorded; [deploy review](/docs/deploy-review) holds it until approval; projects and users proposed in the hub wait for approval on the server (`bmfk approve`), recorded with who proposed and who approved | your change-control procedure and its records |
-| 6.5.4 — separated roles so only reviewed changes are deployed | reviewers approve with password and 2FA; the archive deployed must match the one reviewed; nobody approves their own proposal; `setup.json` bounds where projects may go and what runs after a switch | assigning reviewers and approvers other than the deployer and the proposer |
+| 6.5.4 — separated roles so only reviewed changes are deployed | reviewers approve with password and 2FA; the archive deployed must match the one reviewed; nobody approves their own proposal or accepts their own upload; `setup.json` bounds where projects may go and what runs after a switch | assigning reviewers and approvers other than the deployer and the proposer |
 | 6.5.6 — test data and accounts removed before production | blue-green lets you test the new version on its own port before switching | your test data management |
 
 ## Access control and authentication
 
-| Requirement | What the framework does | What stays with you |
+The built-in consoles: the monitor (`sm/*`), the API documentation (`doc/*`), deploy review (`review/*`) and the
+deployer hub (`hub/*`). Your own endpoints use your interceptor and are yours to assess. The code and the tests that
+prove each row are in the public repository; paths below are relative to `packages/api`.
+
+| Requirement | How it works | Where to look |
 |---|---|---|
-| 7.2.1, 7.2.2 — access by role, least privilege | monitor roles `admin`, `it`, `analytic`; each deployer user has explicit rights (`can_deploy`, `can_review`, `hub_access`) and each project names its `deployers` and `reviewers` — nobody else, by default nobody; per-project deploy addresses; per-endpoint documentation access; per-caller microservice permissions | role assignment and periodic review |
-| 8.2.8 — re-authentication after 15 minutes idle | monitor, API-documentation and review sessions end after 15 minutes idle | the same for your own application |
-| 8.3.2 — authentication factors unreadable in storage | passwords and project tokens stored only as scrypt hashes; plain text refused | your application’s user store |
-| 8.3.4 — lockout after at most 10 attempts, for at least 30 minutes | monitor, API-documentation and reviewer accounts lock for 30 minutes after 10 failures | the same for your own application |
-| 8.3.6 — passwords of at least 12 characters | `hash-password` refuses shorter passwords | your application’s password policy |
-| 8.4.1, 8.4.2 — MFA for administrative and CDE access | TOTP is mandatory for the monitor, the API documentation, deploy review and the deployer hub and can’t be turned off; a passkey (with user verification) can stand in for the code, and adding one needs a fresh code | MFA for SSH, databases and your own admin tools |
+| 7.2.1, 7.2.2 — access by role, least privilege | monitor roles `admin`, `it`, `analytic` (no role: no access); deployer users have explicit rights (`can_deploy`, `can_review`, `hub_access`, `can_admin`, `can_approve`); each project names its `deployers` and `reviewers`, nobody else; `status`, `history` and `backups` show only the user's projects | `access.json`, `setup.json`, project configs; `src/apiServer/monitor/MonitorAuth.ts` (`roleAllows`); tests `audit-2026-11.test.ts`, `audit-2026-12.test.ts` |
+| 8.2.1 — unique IDs | one entry per person; a duplicate login is refused (`access.json`) or reported at start (`setup.json`) | `src/apiServer/monitor/AccessStore.ts` (`validate`), `src/apiServer/deployment/ConfigRules.ts` (`userProblems`) |
+| 8.2.8 — re-authentication after 15 minutes idle | monitor, documentation, review and hub sessions end after 15 minutes idle and 8 hours at most (review: 1 hour) | `SESSION_IDLE_MS`, `SESSION_MAX_MS` in `MonitorAuth.ts`, `ReviewAuth.ts`, `HubAuth.ts` |
+| 8.3.1, 8.4.1, 8.4.2 — MFA for administrative and CDE access | a password and TOTP (RFC 6238) for all four consoles, always; no setting turns it off. A passkey with user verification can stand in for the code; adding one needs a fresh code | `MonitorAuth.authenticate`, `HubAuth.login`, `ReviewAuth.login`; tests `hub.test.ts`, `documentation-auth.test.ts` |
+| 8.3.2 — factors unreadable in storage | passwords and project tokens only as scrypt hashes; plain text is refused at sign-in and reported at start | `src/apiServer/helper/PasswordHash.ts` |
+| 8.3.3 — identity verified before an authentication factor is added | **monitor and hub:** 2FA can be set up only within a window an administrator opens for that person — 30 minutes by default, at most a day (`enroll_until` in the user's entry); after it, a sign-in without 2FA is refused until it is opened again. **Review:** 2FA is set up only from the personal link emailed to the reviewer. Re-enrolling over the network is impossible: a reset is the removal of the record on the server, then a new window. Every set-up is logged as `SECURITY: … 2FA set up` with the address; the deployer also sends it to Telegram and the person's email | [the procedure below](#adding-a-person); `src/apiServer/helper/EnrollWindow.ts`; `bmfk access-config` → `o`, `bmfk setup-config` → `t`; test `audit-2026-12.test.ts`, `hub.test.ts` |
+| 8.3.4 — lockout after at most 10 attempts, for at least 30 minutes | 10 failures lock the login for 30 minutes, from any address; 50 failures from one address lock that address over all logins | `src/apiServer/helper/FailureCounter.ts` (`SignInLimiter`); test `audit-2026-12.test.ts` |
+| 8.3.5 — first-use passwords | the person makes their own password and sends only its hash (`npx bmfk hash-password`); the administrator never knows it, so there is no initial password to change. The wizards ask for that hash first | [the procedure below](#adding-a-person); `src/apiServer/deployment/HashPassword.ts` (`askPasswordHash`) |
+| 8.3.6 — passwords of at least 12 characters | `hash-password` and the wizards refuse shorter ones | `MonitorAuth.passwordPolicyError` |
+| 8.5.1 — MFA not bypassable, not open to replay, all factors before access | no session before both factors (enrollment: password and a code from the new authenticator); every failure gets the same answer, so a password can't be tested without the code; a TOTP code is accepted once, also across processes: both blue-green slots and pm2 cluster workers of an app, the deployer and `bmfk approve` (the used steps are files made with O_EXCL next to the 2FA store) | `MonitorAuth.checkCode`, `src/apiServer/helper/TotpClaim.ts`, `src/apiServer/review/DeployerTotp.ts`; test `audit-2026-12.test.ts` |
+
+### Adding a person
+
+To the monitor (`access.json`) or the hub (`setup.json`):
+
+1. The person runs `npx bmfk hash-password` on their own computer and sends the hash. The password never leaves them.
+2. The administrator confirms the hash came from that person (in person, by phone, from a known channel) — this is
+   the identity check of 8.3.3.
+3. The administrator adds them with `bmfk access-config` (monitor) or `bmfk setup-config` (hub), pastes the hash and
+   opens the 2FA set-up window (30 minutes by default).
+4. The person signs in within the window and scans the QR code; the set-up is logged (and, for the hub, sent to
+   Telegram and their email).
+5. Lost phone: the administrator confirms who is asking, removes the person's record from the 2FA file
+   (`monitor-2fa.json`, or `.review/reviewers-2fa.json` on the deployer) and opens a new window (`o` / `t`).
+
+The API documentation sets up 2FA at the first sign-in, without a window: it shows the API's description, not data or
+actions, and its users are usually partners elsewhere. Deploy review sets it up from the emailed link only.
 
 ## Logging and monitoring
 
 | Requirement | What the framework does | What stays with you |
 |---|---|---|
+| 10.2.1.4 — invalid access attempts | every failed sign-in to the consoles is logged with the login, the address and the reason (wrong password, wrong code, no set-up window, locked) — `Monitor login failed …`, `Documentation login failed …`, `Hub sign-in failed …`, `Review sign-in failed …`; the deployer logs refused deploys with the reason (`Deployer auth failed …`) | collecting the logs centrally and reviewing them |
+| 10.2.1.5 — changes to identification and authentication credentials | every 2FA set-up is logged as `SECURITY: … 2FA set up` with the login and address; the hub and review also notify Telegram and the person's email; changes to `access.json` and `setup.json` are made with the wizards and the deployer records project config changes in the deploy journal | keeping `access.json` and `setup.json` under configuration management; alerting on `SECURITY:` lines |
 | 10.2.1 — audit logs of access and changes | the deploy journal records every deploy, switch, rollback, restore, review decision and project config change with user, time, IP, outcome and archive hash, kept compressed and never shortened; review history records every upload and decision; failed deployer sign-ins are logged with the reason | central log collection, retention for 12 months, daily review |
 | 10.6 — time synchronization | — | NTP on every server |
 | 11.4 — penetration testing | — | testing the application, monitor and deployer endpoints |

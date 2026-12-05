@@ -24,7 +24,8 @@
 - **Service-to-service calls.** Per-caller keys, signed answers, per-caller permissions, no shared secret.
 - **Blue-green.** Applications get a read-only status token; deploy credentials never reach them.
 - **WebSocket.** Origin checks, authorization within a time limit, limits on message size, rate and connections.
-- **Built-in endpoints** are hidden from the API documentation.
+- **Built-in endpoints** are hidden from the API documentation. Their pages (monitor, documentation, review, hub) are sent
+  with a Content-Security-Policy that allows no other origin, `X-Frame-Options: DENY` and `nosniff`; no `X-Powered-By`.
 
 ## Cryptography
 

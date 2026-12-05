@@ -38,9 +38,10 @@ monitorAuthDir: "/var/lib/my-service",   // where 2FA enrollments are kept
 - **A role is required.** A user without a role, or with an unknown one, gets no access (before 1.1.1 such a
   user got `admin`). The service names such users at startup.
 - **Hashed passwords only.** Generate one with `npx {{cli}} hash-password`. A plain-text password in the config is refused.
-- **2FA is mandatory.** At the first login the console shows a QR code for any authenticator app.
+- **2FA is mandatory.** At the first login the console shows a QR code for any authenticator app — only within the
+  set-up window an administrator opens for the user (`bmfk access-config`, 30 minutes by default; PCI DSS 8.3.3).
   Re-enrolling through the API is impossible on purpose; see [resetting 2FA](/docs/authentication#3-reset-a-users-2fa-lost-phone).
-- **Sessions** end after 15 minutes idle and after 8 hours in any case. 10 failed logins lock the account for 30 minutes.
+- **Sessions** end after 15 minutes idle and after 8 hours in any case. 10 failures lock the login for 30 minutes from any address (PCI DSS 8.3.4), 50 from one address lock that address; a failed sign-in gets one answer, whatever was wrong.
 
 ## Access in a file
 

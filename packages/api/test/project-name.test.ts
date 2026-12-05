@@ -21,7 +21,7 @@ test("names that would break package.json or folders are refused", () => {
 
 test("the deployer's own files in the projects folder are not reported; a bad name is reported once", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "projects-"));
-    fs.writeFileSync(path.join(dir, "shop.json"), JSON.stringify({ name: "shop", token: "scrypt$1", deployers: ["ci"] }));
+    fs.writeFileSync(path.join(dir, "shop.json"), JSON.stringify({ name: "shop", token: "scrypt$1", deployers: ["ci"], runner: "none" }));
     fs.writeFileSync(path.join(dir, "gate_state_.json"), JSON.stringify({ active: "blue", lastDeployed: "blue", history: [] }));
     fs.writeFileSync(path.join(dir, "setup.json"), JSON.stringify({ users: [] }));
     fs.writeFileSync(path.join(dir, "bad.json"), JSON.stringify({ name: "Bad Name" }));

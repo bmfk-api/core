@@ -56,12 +56,13 @@ but their content is never shown.
 
 - **Personal links.** A link works only for its reviewer. The token is in the URL fragment, which never reaches server logs.
 - **Sessions** last 15 minutes idle and 1 hour at most, bound to one upload.
-- **Lockout** for 30 minutes after 10 failed sign-ins.
+- **Lockout:** 10 failures lock the login for 30 minutes from any address (PCI DSS 8.3.4), 50 from one address lock that address; a failed sign-in gets one answer, whatever was wrong.
 - **Mail scanners** that “visit” links can’t approve anything: accept and decline need a signed-in click.
 
 <Callout kind="security" title="Separation of duties">
 Give the review to someone other than the person who deploys. That is what change control — for example
-PCI DSS 6.5 — expects.
+PCI DSS 6.5 — expects. The uploader never reviews their own upload: they get no link and can't accept it, and an
+upload whose only reviewer is its uploader is refused.
 </Callout>
 
 ## Audit trail

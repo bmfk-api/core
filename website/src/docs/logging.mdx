@@ -33,7 +33,13 @@ SQL kept for diagnostics — the longest queries in the monitor's database panel
 
 `LogService.sanitize(text)` and `LogService.sanitizeDeep(value)` apply the same rules anywhere else, for
 example before writing an error report or a support ticket. `sanitizeDeep` returns a copy;
-`LogService.sanitizeSql(sql)` masks a query.
+`LogService.sanitizeSql(sql)` masks a query; `LogService.sanitizeClip(text, max)` masks and keeps at most `max`
+characters.
+
+**Long texts.** The rules take time in proportion to the text, never more: a request body built to make them
+backtrack costs nothing extra. A text much longer than what is kept is cut before the rules run, with a 64 KB
+margin that is dropped again after them, so a value cut in two by that first cut never shows. INFO lines are kept
+up to `textLimit`, other levels up to 64 KB. A PEM block without its END hides everything after it.
 
 <Callout kind="warn" title="A safety net, not a policy">
 Don't log card data on purpose. Masking is pattern-based and can't recognize every format.

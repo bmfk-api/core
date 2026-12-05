@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { Ps, IPsDeps, IProc, ISysInfo, bar, visibleLength, strays, parseShow, resolveTargets, parseLogArgs, journalArgs, formatJournalLine, buildRows, stateText } from "../src/apiServer/deployment/Ps";
+import { Ps, IPsDeps, IProc, ISysInfo, bar, visibleLength, strays, packageOf, parseShow, resolveTargets, parseLogArgs, journalArgs, formatJournalLine, buildRows, stateText } from "../src/apiServer/deployment/Ps";
 import { renderUnit, listUnits, IUnitSpec } from "../src/apiServer/deployment/SystemdUnit";
 
 const spec = (id: number, name: string, project: string, slot: "blue" | "green" | null, port: string | null): IUnitSpec => ({
@@ -86,6 +86,7 @@ function deps(over: Partial<IPsDeps> = {}): { d: IPsDeps; out: string[]; err: st
         journal: async () => 0,
         user: "deploy", exists: () => true, read: (p) => { try { return fs.readFileSync(p, "utf-8"); } catch { return ""; } },
         ask: async () => { throw new Error("no control channel"); },
+        list: () => [],
         ...over,
     };
     return { d, out, err, calls };
@@ -218,4 +219,31 @@ test("ps list: a box with bars, a summary of the machine and totals; narrow term
     assert.equal(bar(0.5, 6), "███░░░");
     assert.equal(bar(2, 4), "████");
     assert.equal(visibleLength("\x1b[32m● online\x1b[0m"), 8);
+});
+
+test("ps list: the version of what each unit runs — the slot's package.json, or @bmfk/api for a global deployer", () => {
+    const files: Record<string, string> = {
+        "/var/node/shop/blue/package.json": JSON.stringify({ name: "shop", version: "2.4.1" }),
+        "/home/bmfk/.npm-global/lib/node_modules/@bmfk/api/package.json": JSON.stringify({ name: "@bmfk/api", version: "1.5.4" }),
+        "/home/bmfk/package.json": JSON.stringify({ version: "9.9.9" }),
+    };
+    const read = (p: string) => files[p] ?? null;
+    const unit = (workingDirectory: string, entry: string) => ({ unit: "bmfk-x.service", file: "", id: 1, name: "x", project: "x", slot: null, port: null, control: null, workingDirectory, entry });
+    assert.equal(packageOf(unit("/var/node/shop/blue", "/var/node/shop/blue/bin/Main.js"), read)?.version, "2.4.1");
+    assert.equal(packageOf(unit("/home/bmfk/.bmfk/deployer", "/home/bmfk/.npm-global/lib/node_modules/@bmfk/api/dist/apiServer/deployment/deployerMain.js"), read)?.version, "1.5.4");
+    assert.equal(packageOf(unit("/home/bmfk/.bmfk/site", "/home/bmfk/.bmfk/site/index.js"), read), null, "never the home folder's package.json");
+    const parsed = listUnits(unitDir())[0];
+    assert.equal(parsed.workingDirectory, "/var/node/shop-blue");
+    assert.equal(parsed.entry, "/var/node/shop-blue/index.js");
+});
+
+test("ps log: like tail -f in a terminal (the last 100 lines, then new ones); a bmfk app's own time isn't shown twice", () => {
+    assert.deepEqual(parseLogArgs(["shop"], true).opts, { follow: true, lines: 100, errors: false, since: null });
+    assert.equal(parseLogArgs(["shop", "--no-follow"], true).opts!.follow, false);
+    assert.equal(parseLogArgs(["shop"], false).opts!.follow, false, "a script gets the lines and returns");
+    const plain = { red: (t: string) => t, yellow: (t: string) => t, green: (t: string) => t, blue: (t: string) => t, dim: (t: string) => t, bold: (t: string) => t };
+    const own = formatJournalLine(JSON.stringify({ __REALTIME_TIMESTAMP: "1795000000000000", MESSAGE: "2026-12-04 23:29:42 INFO started", PRIORITY: "6" }), false, plain)!;
+    assert.equal(own, "2026-12-04 23:29:42 INFO started");
+    const other = formatJournalLine(JSON.stringify({ __REALTIME_TIMESTAMP: "1795000000000000", MESSAGE: "listening", PRIORITY: "6" }), false, plain)!;
+    assert.match(other, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d listening$/);
 });

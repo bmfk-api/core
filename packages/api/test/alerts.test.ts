@@ -159,7 +159,7 @@ test("watchdog: polls each process's socket and sends what the relay says", asyn
     wd.config = new Map([
         ["shop", { name: "shop", runner: "systemd", email: ["ops@example.com"] } as any],
         ["site", { name: "site", runner: "none" } as any],
-        ["pay", { name: "pay", pm2: true, bluegreen: { blue_config: { port: "1" }, green_config: { port: "2" } } } as any],
+        ["pay", { name: "pay", runner: "pm2", bluegreen: { blue_config: { port: "1" }, green_config: { port: "2" } } } as any],
     ]);
     const asked: string[] = [];
     const call = (async (socket: string) => {

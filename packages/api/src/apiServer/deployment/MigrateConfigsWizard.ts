@@ -104,7 +104,7 @@ export async function MigrateConfigsWizard(folder?: string, assumeYes = false): 
                 const m = migrateProject(doc, deployUsers);
                 plan.doc = doc = m.cfg;
                 plan.converted = true;
-                plan.notes.push("the 1.5 format: deployers, reviewers, review.ttl_hours", ...m.notes);
+                plan.notes.push("the 1.5 format: deployers, reviewers, review.ttl_hours, runner", ...m.notes);
             }
             if (plain(doc.token)) {
                 if (doc.token.length < 32) plan.notes.push(`project "${doc.name}": short token (${doc.token.length} chars) — consider a new one: npx bmfk project-token`);

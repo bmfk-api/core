@@ -15,11 +15,14 @@
 
 import fs from "fs";
 import os from "os";
+import path from "path";
 import { execFile, execFileSync, spawn } from "child_process";
 import { promisify } from "util";
 import { palette } from "./cliCommon";
 import { IUnitInfo, listUnits, userUnitDir, UNIT_PREFIX } from "./SystemdUnit";
 import { unitFromCgroup } from "./PortOwner";
+import { Monit } from "./Monit";
+import { JOURNALD_DROPIN, journaldSettings, realList } from "./JournalConf";
 import { Systemctl, realSystemctl, sessionHint, userManagerEnv } from "./SystemdRunner";
 import { ControlOp, IControlMetrics, IControlPing, IControlReady, LOG_LEVEL_NAMES, controlCall } from "../control/Control";
 
@@ -87,19 +90,21 @@ export function parseShow(out: string): Map<string, IUnitState> {
 export function resolveTargets(arg: string, units: IUnitInfo[], allowAll: boolean): IUnitInfo[] {
     if (allowAll && arg === "all") return units;
     if (/^[0-9]+$/.test(arg)) return units.filter(u => u.id === Number(arg));
-    const exact = units.filter(u => u.name === arg || u.unit === arg);
+    const exact = units.filter(u => u.name === arg || u.unit === arg || u.unit === arg + ".service");
     if (exact.length) return exact;
     return units.filter(u => u.project === arg);
 }
 
 export interface ILogOptions { follow: boolean; lines: number; errors: boolean; since: string | null }
 
-export function parseLogArgs(args: string[]): { target?: string; opts?: ILogOptions; error?: string } {
-    const opts: ILogOptions = { follow: false, lines: 100, errors: false, since: null };
+/** `followByDefault`: like `tail -f` in a terminal; a script (no terminal) gets the lines and returns. */
+export function parseLogArgs(args: string[], followByDefault = false): { target?: string; opts?: ILogOptions; error?: string } {
+    const opts: ILogOptions = { follow: followByDefault, lines: 100, errors: false, since: null };
     let target: string | undefined;
     for (let i = 0; i < args.length; i++) {
         const a = args[i];
         if (a === "-f" || a === "--follow") opts.follow = true;
+        else if (a === "--no-follow" || a === "--once") opts.follow = false;
         else if (a === "--errors" || a === "-e") opts.errors = true;
         else if (a === "-n" || a === "--lines") {
             const v = args[++i];
@@ -128,11 +133,17 @@ export function journalArgs(units: IUnitInfo[] | "all", o: ILogOptions): string[
         ...(o.errors ? ["-p", "warning"] : []), ...(o.since ? [`--since=${o.since}`] : []), ...(o.follow ? ["-f"] : [])];
 }
 
+/** Text from a log or an app, safe to print: no escape sequences or control characters that could move the cursor or retitle the terminal. */
+export function sanitizeTerminal(s: string): string {
+    return s.replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g, "").replace(/\t/g, "  ").replace(/[\x00-\x1f\x7f-\x9f]/g, "");
+}
+
 // One journal JSON entry → a line: time, [process], message. Warnings yellow, errors red.
 export function formatJournalLine(json: string, withName: boolean, c = palette()): string | null {
     let e: any;
     try { e = JSON.parse(json); } catch { return null; }
-    let msg: string = Array.isArray(e.MESSAGE) ? Buffer.from(e.MESSAGE).toString("utf-8") : String(e.MESSAGE ?? "");
+    let msg: string = sanitizeTerminal(Array.isArray(e.MESSAGE) ? Buffer.from(e.MESSAGE).toString("utf-8") : String(e.MESSAGE ?? ""));
+    const raw = msg;
     const us = Number(e.__REALTIME_TIMESTAMP);
     const d = new Date(Number.isFinite(us) ? us / 1000 : Date.now()), p = (n: number, w = 2) => String(n).padStart(w, "0");
     const time = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
@@ -143,7 +154,9 @@ export function formatJournalLine(json: string, withName: boolean, c = palette()
     if (fromSystemd) msg = c.dim("systemd: " + msg);
     const prio = Number(e.PRIORITY);
     if (prio <= 3) msg = c.red(msg); else if (prio === 4) msg = c.yellow(msg);
-    return `${c.dim(time)} ${withName ? c.blue(name.padEnd(18)) + " " : ""}${msg}`;
+    // Lines of a bmfk app carry their own time (logLine): the journal's would be the same, twice.
+    const ownTime = /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d/.test(raw);
+    return `${ownTime ? "" : c.dim(time) + " "}${withName ? c.blue(name.padEnd(18)) + " " : ""}${msg}`;
 }
 
 export function fmtBytes(b: number | null): string {
@@ -190,6 +203,26 @@ export function stateText(s: IUnitState | undefined): { text: string; bad: boole
     if (s.activeState === "failed") return { text: s.result === "start-limit-hit" ? "failed (loop)" : "failed", bad: true };
     if (s.activeState === "inactive") return { text: "stopped", bad: false };
     return { text: s.activeState + (s.subState ? "/" + s.subState : ""), bad: s.activeState !== "active" };
+}
+
+/**
+ * The package.json of what a unit runs: up from its script (a project's slot, or @bmfk/api for a deployer from the
+ * global install), else its working folder itself — never further up, where an unrelated one may be.
+ */
+export function packageOf(u: IUnitInfo, read: (p: string) => string | null): { version: string, file: string } | null {
+    const at = (f: string) => { try { const v = JSON.parse(read(f) ?? "").version; return typeof v === "string" ? { version: v, file: f } : null; } catch { return null; } };
+    if (u.entry && path.isAbsolute(u.entry)) {
+        let dir = path.dirname(u.entry);
+        for (let i = 0; i < 6; i++) {
+            const found = at(path.join(dir, "package.json"));
+            if (found) return found;
+            if (u.workingDirectory && dir === u.workingDirectory) break;
+            const up = path.dirname(dir);
+            if (up === dir) break;
+            dir = up;
+        }
+    }
+    return u.workingDirectory ? at(path.join(u.workingDirectory, "package.json")) : null;
 }
 
 export function buildRows(units: IUnitInfo[], states: Map<string, IUnitState>, uptimeSec: number | null,
@@ -311,11 +344,11 @@ async function pm2List(): Promise<IPm2Proc[] | null> {
     } catch { return null; }   // no pm2 here
 }
 
-function systemUptime(): number | null {
+export function systemUptime(): number | null {
     try { return Number(fs.readFileSync("/proc/uptime", "utf-8").split(" ")[0]); } catch { return null; }
 }
 
-function sysInfo(): ISysInfo {
+export function sysInfo(): ISysInfo {
     let disk: ISysInfo["disk"] = null;
     try { const s = fs.statfsSync(os.homedir()); disk = { path: os.homedir(), total: s.blocks * s.bsize, free: s.bavail * s.bsize }; } catch { }
     return { host: os.hostname(), uptimeSec: systemUptime() ?? os.uptime(), load: os.loadavg(), cpus: os.cpus().length || 1,
@@ -378,6 +411,7 @@ export interface IPsDeps {
     user: string;
     exists: (p: string) => boolean;
     read: (p: string) => string | null;
+    list?: (dir: string) => string[];
     // One request to an app's control socket (control/Control.ts).
     ask: <T>(socket: string, op: ControlOp, args?: Record<string, unknown>) => Promise<T>;
     // Every process in a bmfk-* unit on the machine (/proc), for the ones this list doesn't manage.
@@ -435,7 +469,8 @@ const USAGE = [
     "Usage:",
     "  bmfk ps [list]                                      — every process: state, pid, uptime, restarts, memory, cpu, port, boot",
     "  bmfk ps watch [-i 2]                                — the list, live (cpu between frames), until Ctrl+C",
-    "  bmfk ps log <id|name|all> [-f] [-n 100] [--errors] [--since 1h]",
+    "  bmfk ps monit                                       — one process at a time, live: charts, app metrics, alerts, deploys, its log; restart/stop/start",
+    "  bmfk ps log <id|name|all> [-n 100] [--no-follow] [--errors] [--since 1h] — like tail -f: the last 100 lines, then new ones",
     "  bmfk ps show <id|name>                              — unit, paths, state, last exit, recent log",
     "  bmfk ps start|stop|restart <id|name|all>            — stop also keeps it from starting at boot; start undoes that",
     "  bmfk ps loglevel <id|name|all> [level]             — show or change the log level, until the next restart",
@@ -469,7 +504,8 @@ export async function Ps(args: string[], d: IPsDeps = defaultDeps()): Promise<nu
     try {
         switch (sub) {
             case "list": case "ls": return await list(d, units, c, linux);
-            case "watch": case "monit": return await watch(d, rest, c);
+            case "watch": return await watch(d, rest, c);
+            case "monit": return await Monit(d);
             case "log": case "logs": return await log(d, units, rest, c);
             case "show": {
                 if (rest.length !== 1) { d.err("Usage: bmfk ps show <id|name>"); return 1; }
@@ -537,23 +573,37 @@ async function listLines(d: IPsDeps, units: IUnitInfo[], c: ReturnType<typeof pa
         const rows = buildRows(units, reading.states, systemUptime(), cpuPercent(base.states, reading.states, reading.at - base.at), metrics);
         const sys = d.sys?.();
         if (sys) lines.push(summaryLine(sys, rows, c), "");
+        // A version on disk newer than the process: updated or deployed, not restarted yet.
+        const upNow = systemUptime();
+        const versions = units.map(u => {
+            const p = packageOf(u, d.read);
+            if (!p) return { text: "—", stale: false };
+            let stale = false;
+            const s = reading!.states.get(u.unit);
+            try {
+                if (s?.activeState === "active" && s.activeSinceUs && upNow !== null)
+                    stale = fs.statSync(p.file).mtimeMs > Date.now() - (upNow - s.activeSinceUs / 1e6) * 1000 + 1000;
+            } catch { }
+            return { text: p.version + (stale ? " ↻" : ""), stale };
+        });
         const icon = (r: IPsRow) => (r.state === "online" ? "● " : r.bad ? "✖ " : "○ ") + r.state;
         const cpuCell = (r: IPsRow) => r.cpuPct === null ? "—" : `${r.cpu} ${bar(r.cpuPct / 100, 5)}`;
         const memCell = (r: IPsRow) => r.memBytes === null || !sys?.memTotal ? r.mem : `${r.mem} ${bar(r.memBytes / sys.memTotal, 5)}`;
-        const header = ["id", "name", "slot", "state", "pid", "uptime", "↺", "cpu", "memory", "thr", "req/m", "5xx/m", "lag p99", "heap", "port", "boot"];
+        const header = ["id", "name", "slot", "state", "pid", "uptime", "↺", "cpu", "memory", "thr", "req/m", "5xx/m", "lag p99", "heap", "port", "boot", "version"];
         const sum = (f: (r: IPsRow) => number | null) => rows.reduce((s, r) => s + (f(r) ?? 0), 0);
         const intOf = (v: string) => /^\d+$/.test(v) ? Number(v) : null;
         const footer = rows.length > 1 ? ["", c.bold("total"), "", `${rows.filter(r => r.state === "online").length}/${rows.length} online`, "", "",
             String(sum(r => intOf(r.restarts))), `${sum(r => r.cpuPct).toFixed(1)}%`, fmtBytes(sum(r => r.memBytes)), String(sum(r => intOf(r.threads))),
-            String(sum(r => intOf(r.rpm))), String(sum(r => intOf(r.epm))), "", "", "", ""] : undefined;
-        lines.push(...renderBox(header, rows.map(r => [r.id, c.bold(r.name), r.slot, icon(r), r.pid, r.uptime, r.restarts, cpuCell(r), memCell(r), r.threads,
-            r.rpm, r.epm, r.lag, r.heap, r.port, r.boot]), {
+            String(sum(r => intOf(r.rpm))), String(sum(r => intOf(r.epm))), "", "", "", "", ""] : undefined;
+        lines.push(...renderBox(header, rows.map((r, i) => [r.id, c.bold(r.name), r.slot, icon(r), r.pid, r.uptime, r.restarts, cpuCell(r), memCell(r), r.threads,
+            r.rpm, r.epm, r.lag, r.heap, r.port, r.boot, versions[i].text]), {
             right: [0, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
             maxWidth: d.width,
-            drop: [9, 13, 12, 4, 2, 15, 6, 11, 10],
+            drop: [9, 13, 12, 4, 2, 15, 6, 11, 10, 16],
             footer,
             color: (ri, col, t) => {
                 const r = rows[ri];
+                if (col === 16 && versions[ri].stale) return c.yellow(t);
                 if (col === 3) return r.bad ? c.red(t) : r.state === "online" ? c.green(t) : c.dim(t);
                 if (col === 7 && r.cpuPct !== null) return r.cpuPct >= 80 ? c.red(t) : r.cpuPct >= 50 ? c.yellow(t) : t;
                 if (col === 6 && intOf(r.restarts)) return c.yellow(t);
@@ -588,7 +638,7 @@ async function listLines(d: IPsDeps, units: IUnitInfo[], c: ReturnType<typeof pa
         for (const s of other)
             lines.push(c.dim(`  stop for good: ${s.system ? `sudo systemctl disable --now ${s.unit}`
                 : s.uid === d.uid ? `systemctl --user stop ${s.unit} && systemctl --user reset-failed`
-                : `sudo systemctl --user -M ${s.user}@ disable --now ${s.unit}`}`));
+                : `sudo systemctl --user -M ${s.user}@ disable --now ${s.unit}   (to manage it instead: bmfk --as ${s.user} ps list)`}`));
     }
     return { lines, reading };
 }
@@ -621,8 +671,8 @@ async function watch(d: IPsDeps, args: string[], c: ReturnType<typeof palette>):
 }
 
 async function log(d: IPsDeps, units: IUnitInfo[], args: string[], c: ReturnType<typeof palette>): Promise<number> {
-    const parsed = parseLogArgs(args);
-    if (parsed.error) { d.err(parsed.error + "\nUsage: bmfk ps log <id|name|all> [-f] [-n 100] [--errors] [--since 1h]"); return 1; }
+    const parsed = parseLogArgs(args, !!process.stdout.isTTY);
+    if (parsed.error) { d.err(parsed.error + "\nUsage: bmfk ps log <id|name|all> [-n 100] [--no-follow] [--errors] [--since 1h]"); return 1; }
     const target = parsed.target!, o = parsed.opts!;
     let selected: IUnitInfo[] | "all";
     if (target === "all") selected = "all";
@@ -725,18 +775,23 @@ async function logLevel(d: IPsDeps, targets: IUnitInfo[], level: string | undefi
     return failed ? 1 : 0;
 }
 
+/** stop also keeps it from starting at boot; start undoes that. */
+export async function unitAction(systemctl: Systemctl, action: "start" | "stop" | "restart", u: IUnitInfo): Promise<void> {
+    if (action === "stop") {
+        await systemctl(["stop", u.unit]);
+        await systemctl(["disable", u.unit]);
+        return;
+    }
+    await systemctl(["reset-failed", u.unit]).catch(() => "");
+    if (action === "start") await systemctl(["enable", u.unit]);
+    await systemctl([action, u.unit]);
+}
+
 async function control(d: IPsDeps, action: "start" | "stop" | "restart", targets: IUnitInfo[], c: ReturnType<typeof palette>): Promise<number> {
     let failed = 0;
     for (const u of targets) {
         try {
-            if (action === "stop") {
-                await d.systemctl(["stop", u.unit]);
-                await d.systemctl(["disable", u.unit]);
-            } else {
-                await d.systemctl(["reset-failed", u.unit]).catch(() => "");
-                if (action === "start") await d.systemctl(["enable", u.unit]);
-                await d.systemctl([action, u.unit]);
-            }
+            await unitAction(d.systemctl, action, u);
             d.out(`${c.green("✓")} ${action === "stop" ? "stopped (won't start at boot)" : action === "start" ? "started (starts at boot)" : "restarted"}  ${u.id ?? "?"} ${u.name}`);
         } catch (e: any) {
             failed++;
@@ -774,12 +829,23 @@ async function bootReport(d: IPsDeps, units: IUnitInfo[], c: ReturnType<typeof p
         d.out(`  ${c.yellow("!")} AppArmor restricts user namespaces — if a unit fails at start with a "namespace" error, set "systemd": { "sandbox": false } for that project`);
     else ok("user namespaces available — the projects' sandbox can work");
 
-    const conf = d.read("/etc/systemd/journald.conf") ?? "";
-    const volatile = /^\s*Storage\s*=\s*(volatile|none)\s*$/m.test(conf);
-    if (!volatile && d.exists("/var/log/journal")) ok("journal kept on disk — logs survive a reboot");
+    const jc = journaldSettings(d.read, d.list ?? realList);
+    const storage = jc.Storage ?? "auto";
+    const volatile = storage === "volatile" || storage === "none";
+    if (!volatile && (storage === "persistent" || d.exists("/var/log/journal"))) ok("journal kept on disk — logs survive a reboot");
     else bad("journal kept in memory only — logs are lost at reboot",
-        volatile ? "set Storage=persistent in /etc/systemd/journald.conf, then: sudo systemctl restart systemd-journald"
+        volatile ? `set Storage=persistent in ${JOURNALD_DROPIN}, then: sudo systemctl restart systemd-journald`
             : "sudo mkdir -p /var/log/journal && sudo systemd-tmpfiles --create --prefix /var/log/journal && sudo systemctl restart systemd-journald");
+    // Rotation: journald's own defaults are a file at 1/8 of the cap and a cap at 10% of the disk (4G at most), no age limit.
+    const lim = (k: string, dflt: string) => jc[k] ? jc[k] : c.dim(dflt);
+    d.out(`    ${c.dim("rotation:")} file ${lim("SystemMaxFileSize", "auto")}, new file every ${lim("MaxFileSec", "1month")}, ` +
+        `total ${lim("SystemMaxUse", "10% of disk, ≤ 4G")}, keep ${lim("MaxRetentionSec", "no age limit")}`);
+    let usage = "";
+    await d.journal(["--disk-usage"], l => { const m = l.match(/take up (\S+)/); if (m) usage = m[1]; });
+    if (usage) d.out(`    ${c.dim("on disk now:")} ${usage}${c.dim(" (the journals this user can read)")}`);
+    if (!jc.SystemMaxUse || !jc.MaxRetentionSec)
+        d.out(`  ${c.yellow("!")} journal limits not set — journald's defaults apply. Set them: sudo npx @bmfk/api deployer-init ` +
+            c.dim(`(asks for them, writes ${JOURNALD_DROPIN}); ship the logs off the server for the long run — see the deployer guide`));
 
     if (reachable && units.length) {
         const st = await states(d, units);

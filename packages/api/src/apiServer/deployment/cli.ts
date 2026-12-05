@@ -34,6 +34,7 @@ import { DeployerInit } from "./DeployerInit";
 import { Ps } from "./Ps";
 import { DataMove } from "./DataMove";
 import { Agents } from "./Agents";
+import { RunAs, Update, Version } from "./Update";
 
 function usage(): never {
     console.error("Usage:");
@@ -54,6 +55,9 @@ function usage(): never {
     console.error("  bmfk deploy-key [deploy.json]             — a signing key pair: private key into deploy.json, public key for setup.json");
     console.error("  bmfk ms-key                               — a signing key pair for a microservice host or caller");
     console.error("  bmfk agents [folder]                      — AGENTS.md (+ CLAUDE.md) telling AI assistants how to use @bmfk/api here");
+    console.error("  bmfk update [--version x.y.z] [--no-restart] — update the global install and restart this user's deployer onto it");
+    console.error("  bmfk --version                            — this bmfk's version, where it is installed (global, project, npx), Node's");
+    console.error("  bmfk --as <user> <command> …             — any command as the deployer's user (sudo): bmfk --as bmfk ps list");
     console.error("  bmfk migrate [folder] [--write]           — move a project from the legacy server 6.x (shows the plan; --write applies it)");
     console.error("  bmfk deployer-init [folder]               — set up a deployer on this server: service (systemd or pm2), setup.json, nginx; with sudo also its user, folders, SSH keys");
     console.error("  bmfk data move [--yes]                    — move the data folders from /var/bmfk (1.0/1.1) to ~/.bmfk");
@@ -82,10 +86,25 @@ function parseArgs(args: string[]): { scheme?: "blue" | "green"; config?: string
 }
 
 async function main() {
+    // `bmfk --as <user> …`: any command as the deployer's user (sudo), with its own bmfk and systemd.
+    if (process.argv[2] === "--as") {
+        const code = RunAs(process.argv[3], process.argv.slice(4));
+        if (code >= 0) process.exit(code);
+        process.argv.splice(2, 2);
+    }
     const command = process.argv[2];
     const rest = process.argv.slice(3);
 
     switch (command) {
+        case "--version": case "-v": case "version": {
+            process.exitCode = Version();
+            break;
+        }
+
+        case "update": {
+            process.exitCode = await Update(rest);
+            break;
+        }
         case "deploy": {
             const { scheme, config } = parseArgs(rest);
             if (scheme) {

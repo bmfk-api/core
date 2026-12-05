@@ -39,3 +39,28 @@ export class FailureCounter {
         }
     }
 }
+
+// Failed sign-ins: per login (PCI DSS 8.3.4 — the user ID is locked after at most `max` failures, from anywhere)
+// and per address over all logins, so one address can't go through many logins. A login can still be locked by
+// anyone who can reach the sign-in: keep it behind an address list (monitorAllowedIps, hub_allowed_ips).
+// Behind a proxy the address must be the client's (X-Real-IP from trustedProxies), or everyone shares one.
+export class SignInLimiter {
+    private perLogin: FailureCounter;
+    private perIp: FailureCounter;
+
+    constructor(max: number, lockMs: number, maxPerIp = max * 5) {
+        this.perLogin = new FailureCounter(max, lockMs);
+        this.perIp = new FailureCounter(maxPerIp, lockMs);
+    }
+
+    lockedFor(login: string, ip?: string | null, now = Date.now()): number {
+        return Math.max(this.perLogin.lockedFor(login, now), ip ? this.perIp.lockedFor(ip, now) : 0);
+    }
+
+    fail(login: string, ip?: string | null, now = Date.now()) {
+        this.perLogin.fail(login, now);
+        if (ip) this.perIp.fail(ip, now);
+    }
+
+    clear(login: string, _ip?: string | null) { this.perLogin.clear(login); }
+}

@@ -52,12 +52,15 @@ await fetch(url, { method: "POST", headers: { authorization, "content-type": "ap
 The header looks like this:
 
 ```http
-Authorization: Signature kid="partner-1", ts="1763560000000", nonce="…", sig="…"
+Authorization: Signature kid="partner-1", ts="1763560000000", nonce="…", digest="…", sig="…"
 ```
 
 - **What is signed.** The method, path, timestamp, nonce, every field and the sha256 of every uploaded file:
   a request can’t be pointed at another path or carry other fields. One file per form field: a field with
   several files is refused. File names and MIME types are not signed — don’t trust them.
+- **With files.** The header carries the signed `digest` of the fields and files, so the signature is checked before
+  the body is read: a wrong key or signature writes nothing. The fields and files received must then match the
+  digest, before the handler runs. A client without `digest` (before 1.5.4) can't send files.
 - **Window.** A request is accepted up to 5 minutes after it was signed and 1 minute before (clock skew).
 - **Replay.** A nonce is accepted once per key.
 - **Keys.** Base64 DER: the public key as SPKI, the private key as PKCS#8. The server never needs the private key.

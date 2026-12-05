@@ -3,11 +3,12 @@ The deployer starts each project after a deploy or a restore. A project config s
 | `"runner"` | What it does |
 |---|---|
 | `"systemd"` | a systemd user unit of the deployer's user: starts at boot, restarted when it exits, kept in a filesystem sandbox, logs in the journal |
-| `"pm2"` | pm2, as in 1.0 and 1.1 |
+| `"pm2"` | pm2 |
 | `"none"` | nothing is started: a static site |
 
-Without `"runner"`, `"pm2": true` means pm2 and `"pm2": false` starts nothing, so older project configs keep
-working. The choice is per project: one deployer can run both. The [config generator](/configure) asks for it.
+`"runner"` is required. The choice is per project: one deployer can run both. The [config generator](/configure)
+asks for it. A config from before 1.5.4 with `"pm2": true/false` is ignored until `npx bmfk migrate-configs` turns
+it into `"runner"`.
 
 ## systemd
 
@@ -48,7 +49,7 @@ User units start at boot only when the user has *linger*. Once per server, as an
 sudo loginctl enable-linger <deployer user>
 ```
 
-`npx {{cli}} ps startup` checks everything a start at boot needs — linger, a journal kept on disk, the user's
+`npx {{cli}} ps startup` checks everything a start at boot needs — linger, a journal kept on disk (and its limits), the user's
 systemd reachable, user namespaces — and prints the commands that fix what is missing. It never runs sudo itself.
 `npx {{cli}} ps boot-check` lists what starts after a reboot.
 
@@ -66,7 +67,8 @@ the deployer is down, and touches only `bmfk-*` units.
 |---|---|
 | `{{cli}} ps [list]` | the machine on top (load, memory, disk); then a table: id, project, slot, state, pid, uptime, restarts, cpu and memory with bars, threads, port, start at boot; requests and 5xx per minute, event loop delay, heap; then pm2's processes, if any, and "not managed here": bmfk units of other users (an old deployer) or without a unit file, with the command that stops each |
 | `{{cli}} ps watch [-i 2]` | the list, redrawn until Ctrl+C |
-| `{{cli}} ps log <id\|name\|all> [-f] [-n 100] [--errors] [--since 1h]` | the journal of a process |
+| `{{cli}} ps monit` | like `pm2 monit`: the processes on the left, the chosen one live on the right — CPU and memory charts, requests, 5xx, event loop, heap, readiness, open alerts, the last deploys and its log; `r` restart, `s` stop/start (confirmed), `l` log only, `e` errors only, `q` quit |
+| `{{cli}} ps log <id\|name\|all> [-n 100] [--no-follow] [--errors] [--since 1h]` | the journal of a process, like `tail -f`: the last 100 lines, then new ones (`--no-follow` to just print them) |
 | `{{cli}} ps show <id\|name>` | unit, paths, state, last exit, peak memory, disk I/O, version, live or standby, log level, readiness checks with reasons, recent log |
 | `{{cli}} ps start\|stop\|restart <id\|name\|all>` | `stop` also keeps it from starting at boot; `start` undoes that |
 | `{{cli}} ps loglevel <id\|name\|all> [level]` | show or change the log level, until the next restart |

@@ -145,7 +145,8 @@ interceptor and the handler, logged with the address. With a list on the endpoin
 multipart request gets `415` before anything is read. They are read after the interceptor (a refused caller writes
 nothing), into `<data folder>/uploads` (700, random names), and removed after the response: `await req.files.doc.mv(to)`
 to keep one. Over a limit: `413`; a type or field not accepted: `415`. A file has `name` (the client's, never a
-path), `size`, `mimetype` (as declared), `tempFilePath`, `md5`, `sha256`, `mv(to)`.
+path), `size`, `mimetype` (as declared), `tempFilePath`, `md5`, `sha256`, `mv(to)`. `uploads.before(req)` runs after the
+interceptor and before a byte is read: an `IError` it returns refuses the request.
 
 A handler can return an error with `throw { ...DefaultErrors.NOT_FOUND, details: "…" }` or
 `return { error: { code, message, httpStatus } }`.
@@ -231,7 +232,9 @@ nonce replay protection:
 - **`InterceptorSignedAuth`** uses Ed25519 key pairs. The caller keeps the private key, and the
   server stores only public keys, so nothing on the server can be stolen and reused. The signature
   covers the method, path, timestamp, nonce, every field and the sha256 of every uploaded file (one
-  file per field; file names and MIME types are not signed).
+  file per field; file names and MIME types are not signed). The header carries the signed `digest` of the fields
+  and files, so with files the signature is checked before the body is read — a wrong key or signature writes
+  nothing — and the fields and files received must then match the digest, before the handler.
 
 ```ts
 import { InterceptorSignedAuth } from "@bmfk/api";
@@ -429,8 +432,11 @@ The incoming and outgoing request logs shown in the monitor go through the same 
 SQL kept for diagnostics — the longest queries in the monitor's database panel, transaction failure
 reports, `debug` query logs — is masked too: values of columns with a sensitive name (`password`, `token`,
 `cvv`, `pan`, `card_number`, `exp`, …) in `col = value` and `(cols) VALUES (…)`, and card numbers anywhere.
-`LogService.sanitize(text)`, `LogService.sanitizeDeep(value)` and `LogService.sanitizeSql(sql)` are
-available for your own output.
+`LogService.sanitize(text)`, `LogService.sanitizeDeep(value)`, `LogService.sanitizeSql(sql)` and
+`LogService.sanitizeClip(text, max)` (masked, then at most `max` characters) are available for your own output.
+The rules take time in proportion to the text, so a request body built to make them backtrack costs nothing extra;
+a text much longer than what is kept is cut first, with a 64 KB margin dropped again after masking. INFO lines are
+kept up to `textLimit`, other levels up to 64 KB.
 
 Under systemd, `logLine(item)` gives a log line with its level for the journal, so `journalctl -p warning`
 and `bmfk ps log --errors` find warnings and errors:
@@ -527,7 +533,9 @@ monitorAuthDir: "/var/lib/my-service",   // where 2FA enrollments are kept
   asks for the password interactively and prints the config entry. A plain-text password in the config
   is refused.
 - **2FA (TOTP) is mandatory.** At first login the console shows a QR code to scan with any
-  authenticator app. Re-enrolling through the API is deliberately impossible: to reset 2FA, remove
+  authenticator app — only within the set-up window an administrator opens for the user (`enroll_until`, written
+  by `npx bmfk access-config`: 30 minutes by default, at most a day; PCI DSS 8.3.3). The person makes their
+  password hash themselves (`npx bmfk hash-password`) and sends only the hash. Re-enrolling through the API is deliberately impossible: to reset 2FA, remove
   the user's record from the 2FA file on the server.
 - **Roles:**
 
@@ -826,7 +834,9 @@ Authorization: Bearer <token>
 
 - **Lifetime.** A session ends after 15 minutes without requests, or after 8 hours in any case.
   `POST sm/logout` ends it at once.
-- **Lockout.** 10 failed logins lock the account for 30 minutes.
+- **Lockout.** 10 failed logins lock the account for 30 minutes, from any address (PCI DSS 8.3.4), and 50 from one
+  address lock that address. Anyone who reaches the sign-in can lock an account, so keep it behind
+  `monitorAllowedIps`. A failed sign-in gets one answer, whatever was wrong; the log says what.
 - **Revocation.** Removing a user from `access`, or changing their password, ends their sessions
   immediately.
 - **Restart.** `sm/restart` asks for the password and the TOTP code again, even within a valid session.
@@ -840,9 +850,10 @@ could attach their own authenticator. To reset:
 1. Open `~/.bmfk/<project>/monitor-2fa.json` on the server (with `monitorAuthDir` set:
    `<monitorAuthDir>/monitor-2fa.<projectName>.json`).
 2. Delete the user's entry under `projects.<projectName>.users.<login>`.
+3. Open a new set-up window: `npx bmfk access-config` → `o`.
 
 No restart is needed. The file is watched like `access.json`: within a second the user's sessions
-end, and their next login shows a new QR code. Deleting the whole file resets 2FA for every user of
+end, and their next login within the window shows a new QR code. Deleting the whole file resets 2FA for every user of
 the project in the same way. A broken file (invalid JSON) is ignored, and the current enrollments
 stay in force.
 
@@ -873,7 +884,7 @@ partner's 2FA, remove `doc:<login>` from it (see above).
 - **Addresses.** `allowed_ips` in `setup.json` limits which addresses can use the deployer at all.
 - **Client.** The deploying machine keeps the login and the private key in `deploy.json`
   (`npx bmfk deploy-key deploy.json`). The file can deploy on its own: never share it or commit it.
-- **What goes over the wire.** `Authorization: Signature kid=…, ts=…, nonce=…, sig=…`. The
+- **What goes over the wire.** `Authorization: Signature kid=…, ts=…, nonce=…, digest=…, sig=…`. The
   signature is good for one request and five minutes, and covers the project, the fields and the
   archive. Unsigned requests are refused.
 - **Project token.** Deploying, switching and restoring also require the project's own `token`. The
@@ -946,6 +957,9 @@ user unit or in pm2, see [Processes](#processes-systemd-or-pm2).
 
 The CLI is `bmfk` (`npx bmfk <command>`, or just `bmfk` after `npm i -g @bmfk/api`, like pm2).
 
+**Step by step** — installing, where the files are, working as the deployer's user, updating, stopping and
+starting, and what to do when something goes wrong: https://bmfk.net/docs/deployer-guide.
+
 **On the server**, like pm2: install it globally as the user it will run as, and set it up. It runs as that user.
 
 ```bash
@@ -954,14 +968,15 @@ bmfk deployer-init
 ```
 
 The deployer has no folder of its own: its settings (`deployer.json`) and `setup.json` live in
-`~/.bmfk/bmfk-deployer`, and its systemd unit runs the installed package. To update:
-`npm i -g @bmfk/api@latest && bmfk ps restart bmfk-deployer`.
+`~/.bmfk/bmfk-deployer`, and its systemd unit runs the installed package. To update it and restart the deployer onto
+the new version: `bmfk update`. An admin works with a deployer of another user through `bmfk --as <user> …`
+(sudo): `bmfk --as bmfk ps list`, `bmfk --as bmfk setup-config`, `bmfk --as bmfk update`.
 
 **On a fresh server**, as an admin (Node.js 24+ installed for the whole system, not with nvm), one command makes
 a user of its own for it first:
 
 ```bash
-sudo npx bmfk deployer-init
+sudo npx @bmfk/api deployer-init
 ```
 
 With sudo it does first what only root can, shows it as commands and asks before running them:
@@ -973,7 +988,9 @@ With sudo it does first what only root can, shows it as commands and asks before
 - **npm's global folder in its home** (`~/.npm-global`), so it installs and updates without sudo;
 - **nginx**, when installed: a folder the deployer writes configs to (`/etc/nginx/node-projects`, included
   from `conf.d`) and a sudoers rule that allows it only `systemctl reload nginx` (checked with `visudo`). Blue-green
-  switches need it.
+  switches need it;
+- **the journal's rotation**: kept on disk, a file at most 100 MB and one a day, 2 GB and 90 days in all (asked;
+  `/etc/systemd/journald.conf.d/50-bmfk.conf`). Shipping the logs off the server: [the deployer guide](https://bmfk.net/docs/deployer-guide).
 
 Then, as that user (`runuser`, not ssh), it runs `npm i -g @bmfk/api` and `bmfk deployer-init`, with the roots,
 the nginx folder and the reload command already filled in. It writes the deployer's nginx site, reloads nginx,
@@ -1114,7 +1131,8 @@ on the site, [bmfk.net/configure](https://bmfk.net/configure), makes the same fi
 }
 ```
 
-Requests for the project from other users or addresses get `403`, with the reason in the log; a project without
+Requests for the project from other users or addresses get `403`, with the reason in the log; `status`, `history` and
+`backups` show only the projects the user may deploy (without their status tokens); a project without
 `deployers` can't be deployed by anyone. Logins that aren't users with `can_deploy` and address lists that don't
 parse are reported at start; a broken address list refuses everything. `reviewers` (and `review`) make uploads
 wait for approval, see [Deploy review](#deploy-review). A config from before 1.5 (`users`, `review.reviewers`)
@@ -1132,7 +1150,7 @@ Every deploy, upload for review, review decision, switch, rollback and restore i
 which address, when, the outcome or the error, the slot, the deployed version, the archive's SHA-256 and the
 duration — and every project config change: added, removed, and the names of the changed settings and config
 keys (never values). One JSON line per event in `<projects_path>/.audit/deploys-YYYY-MM.jsonl` (mode `600`),
-append-only; months older than the last three are gzipped and kept. Read it with `bmfk history` (`--all`,
+append-only; months older than the last three are gzipped and kept. Read it with `bmfk history` (`--all`: every project you may deploy;
 `-n 100`), on the **Deploys** page of the deployer's monitor (roles `it`, `admin`) or in the
 [hub](#deployer-hub). Ship `.audit/` to a central log store as well (PCI DSS 10.3.3).
 
@@ -1248,6 +1266,9 @@ entry file is still `bin/`. `./bin` itself is not changed.
 | `bmfk approve [folder]` | approve or decline projects and users proposed in the hub (`can_approve` + 2FA) |
 | `bmfk deploy-key [deploy.json]` | generate a signing key: private key into `deploy.json`, public key for `setup.json` |
 | `bmfk agents [folder]` | `AGENTS.md` (and `CLAUDE.md`) telling AI assistants how to use `@bmfk/api` in the project |
+| `bmfk --version` | this `bmfk`'s version, where it is installed (global, project, npx cache), and Node's |
+| `bmfk update [--version x.y.z] [--no-restart]` | update the global install and restart this user's deployer onto it (checked by its liveness) |
+| `bmfk --as <user> <command> …` | any command as the deployer's user, through sudo, with its own `bmfk` and systemd |
 
 To pass a config path through npm, use `--`: `npm run deploy -- deploy/prod.json`.
 
@@ -1279,11 +1300,11 @@ The deployer starts each project after a deploy or a restore. A project config s
 | `"runner"` | What it does |
 |---|---|
 | `"systemd"` | a systemd user unit of the deployer's user: starts at boot, restarted when it exits, kept in a filesystem sandbox, logs in the journal |
-| `"pm2"` | pm2, as in 1.0 and 1.1 |
+| `"pm2"` | pm2 |
 | `"none"` | nothing is started: a static site |
 
-Without `"runner"`, `"pm2": true` means pm2 and `"pm2": false` starts nothing, so older project configs
-keep working. The choice is per project: one deployer can run both.
+`"runner"` is required. The choice is per project: one deployer can run both. A config from before 1.5.4 with
+`"pm2": true/false` is ignored until `npx bmfk migrate-configs` turns it into `"runner"`.
 
 ### systemd
 
@@ -1318,7 +1339,7 @@ later fails the deploy. The unit is written again on every deploy and restore, s
 
 **Start at boot.** User units start at boot only when the user has *linger*. Once per server, as an
 administrator: `sudo loginctl enable-linger <deployer user>`. `bmfk ps startup` checks everything a start
-at boot needs — linger, a journal kept on disk, the user's systemd reachable, user namespaces — and prints
+at boot needs — linger, a journal kept on disk (and its limits), the user's systemd reachable, user namespaces — and prints
 the commands that fix what is missing; it never runs sudo itself. `bmfk ps boot-check` lists what starts
 after a reboot. `systemctl --user` and `bmfk ps` need the user's manager: with linger it runs from boot;
 connect as that user over SSH, or, for a user without a login, `sudo machinectl shell <user>@ /bin/bash`.
@@ -1332,7 +1353,8 @@ while the deployer is down, and touches only `bmfk-*` units.
 |---|---|
 | `bmfk ps [list]` | the machine on top (load, memory, disk); then a table: id, project, slot, state, pid, uptime, restarts, cpu and memory with bars, threads, port, start at boot; requests and 5xx per minute, event loop delay, heap; then pm2's processes, if any, and "not managed here": bmfk units of other users (an old deployer) or without a unit file, with the command that stops each |
 | `bmfk ps watch [-i 2]` | the list, redrawn until Ctrl+C |
-| `bmfk ps log <id\|name\|all> [-f] [-n 100] [--errors] [--since 1h]` | the journal of a process |
+| `bmfk ps monit` | like `pm2 monit`: the processes on the left, the chosen one live on the right — CPU and memory charts, requests, 5xx, event loop, heap, readiness, open alerts, the last deploys and its log; `r` restart, `s` stop/start (confirmed), `l` log only, `e` errors only, `q` quit |
+| `bmfk ps log <id\|name\|all> [-n 100] [--no-follow] [--errors] [--since 1h]` | the journal of a process, like `tail -f`: the last 100 lines, then new ones (`--no-follow` to just print them) |
 | `bmfk ps show <id\|name>` | unit, paths, state, last exit, peak memory, disk I/O, version, live or standby, log level, readiness checks with reasons, recent log |
 | `bmfk ps start\|stop\|restart <id\|name\|all>` | `stop` also keeps it from starting at boot; `start` undoes that |
 | `bmfk ps loglevel <id\|name\|all> [level]` | show or change the log level, until the next restart |
@@ -1618,7 +1640,8 @@ compare with, so every file is shown as added.
 - **Mail scanners.** Opening the link changes nothing. Accept and decline need a signed-in click, so
   a mail scanner that "visits" links can't approve anything.
 - **Separation of duties.** Give the review to someone other than the person who deploys. That's
-  what change control (for example PCI DSS 6.5) expects.
+  what change control (for example PCI DSS 6.5) expects. The uploader never reviews their own upload: they get
+  no link and can't accept it, and an upload whose only reviewer is its uploader is refused.
 
 ### Audit trail and maintenance
 
@@ -1653,7 +1676,9 @@ monitor **as admin**, so give it only to people who may manage every project.
 ]
 ```
 
-- **Sign-in:** login, password (a hash) and a TOTP code, enrolled at the first sign-in. The review page uses the
+- **Sign-in:** login, password (a hash) and a TOTP code, enrolled at the first sign-in within the window an
+  administrator opens (`enroll_until`: `bmfk setup-config` → `1` or `t`, `bmfk approve`), or from a review link;
+  each set-up goes to Telegram and the person's email. The review page uses the
   same password and the same 2FA (`.review/reviewers-2fa.json`). Lockout after 10 failures; sessions end after
   15 min idle or 8 h; a user who loses `hub_access` is signed out at once.
 - **Face ID / Touch ID:** add a passkey in the hub with a fresh code; then login + password + passkey instead of
@@ -1694,6 +1719,7 @@ What has to survive restarts and deploys lives in one folder per project, outsid
   blocked-ips.json
   access.json         monitor and documentation users (option `access: ""`, the default)
   monitor-2fa.json    monitor 2FA enrollments
+  monitor-2fa-used/   the TOTP steps already used, so a code works once in every process
   monitor-passkeys.json  monitor passkeys (public keys)
   monitor-devices.json   paired displays (token hashes)
   uploads/            uploaded files while their request runs
@@ -1786,6 +1812,9 @@ What has to survive restarts and deploys lives in one folder per project, outsid
 - **Built-in endpoints.** The monitor, hub and deployer endpoints are hidden from the API documentation.
 
 ### What you must configure before going to production
+
+For an assessment: https://bmfk.net/docs/pci-dss maps each PCI DSS requirement to how it works and where to
+look in the code, the configs and the logs, with the procedure for adding a person to the monitor or the hub.
 
 1. List your other front-end origins in `corsHostWhiteList` (the API's own origin is always allowed;
    behind nginx pass the host: `proxy_set_header Host $host;`).

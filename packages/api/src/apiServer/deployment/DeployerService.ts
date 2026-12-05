@@ -60,6 +60,8 @@ const _TSetup={
         $__can_admin_optional:true,
         can_approve:false,      // approves proposals on the server: bmfk approve
         $__can_approve_optional:true,
+        enroll_until:"",        // hub_access: until when (ISO time) the first hub sign-in may set up 2FA
+        $__enroll_until_optional:true,
     }] as const,
     $__users_optional:true,
 
@@ -144,6 +146,8 @@ export const REQ_DEPLOYER_PUBLIC_KEY=new Req<string,string|null>(undefined,"REQ_
 export const REQ_DEPLOYMENT_RESTORE=new Req<{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name:string,token:string,backup:string},any>(undefined,"REQ_DEPLOYER_RESTORE")
 // The deploy journal (DeployLog): deployer user auth, like status.
 export const REQ_DEPLOYMENT_HISTORY=new Req<{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name?:string,before?:number,limit?:number},any>(undefined,"REQ_DEPLOYER_HISTORY")
+// Before an upload is read: the address and the signature's header (its user, time, nonce); the signature itself after.
+export const REQ_DEPLOYMENT_PRECHECK=new Req<{ip?:string,sig:ISignedAuthVerdict},{error?:IError}>(undefined,"REQ_DEPLOYER_PRECHECK")
 
 export class DeployerService extends BaseService{
     // State files are parsed on every pckg/slot query — keep history bounded so they don't grow forever.
@@ -157,6 +161,14 @@ export class DeployerService extends BaseService{
     options:IDeployerServiceOptions;
     setup:TDeployerSetup|null=null;
     notifier:IDeploymentNotifier|null=null;
+
+    /** A change to someone's sign-in (2FA set up): Telegram, and the person's email when they have one. */
+    securityNotice(where: string, login: string, what: string) {
+        logWarn(`SECURITY: ${where} — ${what} for "${login}"`);
+        this.telegram(where, what, login);
+        const email = (this.setup?.users ?? []).find(u => u?.login === login)?.email;
+        if (email) void this.notifier?.notifyEmailStatus(email, what, where, login);
+    }
 
     // Fire-and-forget: a slow or failing Telegram never holds up a deploy.
     private telegram(project: string, status: string, user: string) {
@@ -239,6 +251,10 @@ export class DeployerService extends BaseService{
         REQ_DEPLOYMENT_BACKUPS.listener=async data=>this.listBackups(data);
         REQ_DEPLOYMENT_RESTORE.listener=async data=>this.restoreBackup(data);
         REQ_DEPLOYMENT_HISTORY.listener=async data=>this.history(data);
+        REQ_DEPLOYMENT_PRECHECK.listener=async data=>{
+            const auth = await this._checkUserAuth(data.ip, data.sig);
+            return auth.user ? {} : {error:{code:20,message:auth.error ?? "Unauthorized.",httpStatus:auth.status ?? 401}};
+        };
         REQ_DEPLOYER_PUBLIC_KEY.listener=async login=>{
             const u = (this.setup?.users ?? []).find(u => u.login === login);
             return u?.can_deploy && u.public_key ? u.public_key : null;
@@ -900,6 +916,12 @@ export class DeployerService extends BaseService{
             logError(`Deploy of "${realName}" not queued — review is misconfigured: ${setup.error}`);
             return {error:{code:61,message:"Review is misconfigured on the deployer.",details:setup.error,httpStatus:500}}
         }
+        // The uploader never reviews their own upload: someone else must be left to.
+        setup.reviewers = setup.reviewers!.filter(r => r.login !== user.login);
+        if(!setup.reviewers.length){
+            logWarn(`Deploy of "${realName}" by ${user.login} not queued — they are its only reviewer; another must be listed in "reviewers"`);
+            return {error:{code:63,message:"No reviewer other than you — the upload was not queued.",httpStatus:403}}
+        }
 
         this.busy.set(realName,true);
         try{
@@ -972,6 +994,11 @@ export class DeployerService extends BaseService{
         const mine = pending.reviewers[reviewer];
         if(!mine) return { error: "You are not a reviewer of this upload." };
         if(mine.decision) return { error: `You already chose "${mine.decision}".` };
+        // Change control: someone else approves. Declining one's own upload is allowed.
+        if(decision === "accept" && reviewer === pending.uploadedBy){
+            logWarn(`Review of "${project}": ${reviewer} tried to accept their own upload — refused`);
+            return { error: "You uploaded this — another reviewer must accept it." };
+        }
 
         mine.decision = decision; mine.at = Date.now(); mine.ip = ip;
         this.reviews.journal(project, decision, { reviewer, ip, sha256 });
@@ -1231,6 +1258,8 @@ export class DeployerService extends BaseService{
 
         for(const cfg of configurations.values()){
             if(data.name && cfg.name !== data.name) continue;
+            // Only the projects this user may deploy, from this address.
+            if(DeployerService.projectAccessProblem(cfg, user.login, data.ip)) continue;
 
             const statePath = path.resolve(this.options.projects_path, cfg.name + "_state_.json");
             let state: IProjectState | null = null;
@@ -1239,6 +1268,8 @@ export class DeployerService extends BaseService{
                     state = JSON.parse(fs.readFileSync(statePath,"utf-8"));
                 }catch{}
             }
+            // The apps' credential for the slot query: never handed out.
+            if(state) delete (state as any).statusToken;
 
             results[cfg.name] = {
                 hasBlueGreen: !!(cfg.bluegreen && cfg.bluegreen.blue_config && cfg.bluegreen.green_config),
@@ -1257,7 +1288,11 @@ export class DeployerService extends BaseService{
             return {error:{code:50,message:auth.error ?? "Unauthorized.",httpStatus:auth.status ?? 401}}
         }
         const before = Number(data.before) > 0 ? Number(data.before) : undefined;
-        return {data: this.deployLog.list({ project: data.name || undefined, before, limit: Number(data.limit) || 50 })}
+        const mine = new Set([...(await REQ_DEPLOYMENT_CONFIG.request()).values()]
+            .filter(c => !DeployerService.projectAccessProblem(c, auth.user!.login, data.ip)).map(c => c.name));
+        if(data.name && !mine.has(data.name))
+            return {error:{code:71,message:"Not allowed for this project.",httpStatus:403}}
+        return {data: this.deployLog.list({ project: data.name || undefined, projects: mine, before, limit: Number(data.limit) || 50 })}
     }
 
     private static _isBlueGreen(found: IConfig): boolean {
@@ -1283,6 +1318,8 @@ export class DeployerService extends BaseService{
         const found = Array.from(configurations.values()).find(c => c.name === data.name);
         if(!found)
             return {error:{code:58,message:"Project not found.",httpStatus:404}}
+        const listRefused = this._refusedForProject(found, user.login, data.ip, "Backup list");
+        if(listRefused) return listRefused;
 
         const backups = await BackupManager.list(DeployerService._backupRoot(found), found.name, true);
 

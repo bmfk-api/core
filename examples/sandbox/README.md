@@ -9,7 +9,7 @@ npm run sandbox          # at the repository root: builds the UIs and the librar
 | What | Where |
 |---|---|
 | Start page: buttons for every call, a WebSocket tester | http://localhost:18900/api/demo/page |
-| Monitor (2FA is set up at the first sign-in) | http://localhost:18900/api/sm/html — `admin` / `sandbox` |
+| Monitor (2FA is set up at the first sign-in, within 30 minutes of the start) | http://localhost:18900/api/sm/html — `admin` / `sandbox` |
 | API documentation (2FA as well) | http://localhost:18900/api/doc/html — `doc` / `sandbox` |
 | Ledger: a second service, a signed microservice host | http://localhost:18901/api |
 

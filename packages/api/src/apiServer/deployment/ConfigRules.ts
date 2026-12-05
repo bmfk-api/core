@@ -174,7 +174,6 @@ export function buildProject(a: IProjectAnswers, s: { token: string, tokenHash: 
         install: service,
         migrate: service && !!a.migrate,
         runner,
-        pm2: runner === "pm2",
         ...(systemd && Object.keys(systemd).length ? { systemd } : {}),
         ...(service && a.omitDev ? { omitDev: true } : {}),
         ...(runner === "pm2" && a.pm2Attributes?.length ? { pm2_attributes: a.pm2Attributes } : {}),
@@ -205,6 +204,14 @@ export function buildProject(a: IProjectAnswers, s: { token: string, tokenHash: 
 
 /** Where a project's config goes on the deployer. */
 export const projectConfigPath = (projectsPath: string, name: string) => `${projectsPath.replace(/\/+$/, "")}/${name}.json`;
+
+/** The folder offered for a new project: inside a deploy root of setup.json (a …/www one for a site, …/node for a service). */
+export function defaultDestination(name: string, kind: "service" | "static", roots: unknown): string {
+    if (!name) return "";
+    const list = Array.isArray(roots) ? roots.filter((r): r is string => typeof r === "string" && r.startsWith("/")).map(r => r.replace(/\/+$/, "")) : [];
+    const root = list.find(r => kind === "static" ? /\/www$/.test(r) : /\/node$/.test(r)) ?? list[0] ?? (kind === "static" ? "/var/www" : "/var/node");
+    return `${root}/${name}`;
+}
 
 // ---- setup.json (the deployer) and access.json (monitor, documentation): add entries to a document ----
 
@@ -237,6 +244,7 @@ export interface ISetupUser {
     hub_access?: boolean;       // the hub: every project, its monitor as admin
     can_admin?: boolean;        // proposes projects and users in the hub
     can_approve?: boolean;      // approves proposals on the server (bmfk approve, with 2FA)
+    enroll_until?: string;      // hub_access: until when the first hub sign-in may set up 2FA (EnrollWindow.ts)
 }
 
 export const ED25519_PUBLIC_KEY = /^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$/;
@@ -297,6 +305,8 @@ export function oldProjectFormat(cfg: TDoc): string | null {
     if (cfg && "users" in cfg) return "it has \"users\" (now \"deployers\")";
     if (cfg?.review && ("reviewers" in cfg.review || "ttlHours" in cfg.review)) return "it has review.reviewers or review.ttlHours (now \"reviewers\" and review.ttl_hours)";
     if (cfg && !("deployers" in cfg)) return "it has no \"deployers\" (before 1.5 that meant every user)";
+    if (cfg && "pm2" in cfg) return "it has \"pm2\" (now \"runner\": \"pm2\", \"systemd\" or \"none\")";
+    if (cfg && !("runner" in cfg)) return "it has no \"runner\" (\"pm2\", \"systemd\" or \"none\")";
     return null;
 }
 
@@ -352,16 +362,17 @@ export function migrateSetup(doc: TDoc): { doc: TDoc, notes: string[] } {
 
 /**
  * A project config from before 1.5: "users" → "deployers" (no list meant every user: now they are
- * listed by name), review.reviewers → "reviewers", review.ttlHours → review.ttl_hours.
+ * listed by name), review.reviewers → "reviewers", review.ttlHours → review.ttl_hours, "pm2": true/false →
+ * "runner": "pm2"/"none".
  */
 export function migrateProject(cfg: TDoc, deployUsers: string[]): { cfg: TDoc, notes: string[] } {
     const notes: string[] = [];
     const out: TDoc = {};
     const listed = Array.isArray(cfg.users) ? cfg.users.filter((u: unknown) => typeof u === "string" && u) : [];
     const deployers = listed.length ? listed : deployUsers;
-    if (!listed.length) notes.push(deployers.length ? `deployers: ${deployers.join(", ")} (it had no list — every user)` : "no deployers: nobody may deploy it until some are listed");
+    if (!listed.length && !("deployers" in cfg)) notes.push(deployers.length ? `deployers: ${deployers.join(", ")} (it had no list — every user)` : "no deployers: nobody may deploy it until some are listed");
     for (const [k, v] of Object.entries(cfg)) {
-        if (k === "users") continue;
+        if (k === "users" || k === "pm2") continue;
         if (k === "review" && v && typeof v === "object") {
             const r = v as TDoc;
             if (Array.isArray(r.reviewers)) out.reviewers = r.reviewers;
@@ -371,6 +382,11 @@ export function migrateProject(cfg: TDoc, deployUsers: string[]): { cfg: TDoc, n
         out[k] = v;
     }
     if (!("deployers" in out)) out.deployers = deployers;
+    if (!("runner" in out)) {
+        out.runner = cfg.pm2 ? "pm2" : "none";
+        notes.push(`runner: "${out.runner}" (from "pm2": ${!!cfg.pm2})`);
+    } else if ("pm2" in cfg && (cfg.pm2 === true) !== (out.runner === "pm2"))
+        notes.push(`"pm2": ${cfg.pm2} removed — "runner": "${out.runner}" decides, as before`);
     return { cfg: out, notes };
 }
 

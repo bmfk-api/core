@@ -4,6 +4,8 @@ import { stdin as input, stdout as output } from "process";
 import { PasswordHash } from "../helper/PasswordHash";
 import { MonitorAuth } from "../monitor/MonitorAuth";
 import { palette } from "./cliCommon";
+import { askValid } from "./cliPrompt";
+import { ENROLL_MINUTES_DEFAULT, ENROLL_MINUTES_MAX } from "../helper/EnrollWindow";
 
 // Read a line with the terminal in raw mode and nothing echoed. Done by hand on purpose: muting
 // readline's output relies on its internals, which differ between Node versions — in Node 21 the
@@ -70,7 +72,34 @@ export async function HashPassword(): Promise<void> {
         console.log(green(bold("✓ Put this in the config instead of the plain password:")));
         console.log(`\n  { "login": ${JSON.stringify(login)}, "password": ${JSON.stringify(hash)} }\n`);
         console.log(dim("  The hash is salted — running this again for the same password gives a different, equally valid hash."));
+        console.log(dim("  Send the hash (never the password) to the administrator who adds you; they confirm it came from you."));
     }
+}
+
+/**
+ * A password for someone else's account, as a hash. Best (PCI DSS 8.3.3, 8.3.5): they run `npx bmfk hash-password`
+ * and send the hash — the password never leaves them; the administrator confirms the hash came from that person.
+ * Typing the password here is the fallback.
+ */
+export async function askPasswordHash(login: string, purpose: string): Promise<string> {
+    const { red, dim } = palette();
+    console.log(dim(`  ${login} makes the hash themselves: npx bmfk hash-password (the password never leaves them). Confirm it came from them.`));
+    const pasted = await askValid(`  hash from ${login} for ${purpose} (scrypt$…; empty = type the password here)`, "",
+        v => !v || PasswordHash.isHash(v) ? null : "not a hash from npx bmfk hash-password");
+    if (pasted) return pasted;
+    for (;;) {
+        const p1 = await askHidden(`  password for ${login} (hidden, 12+ characters): `);
+        const policy = MonitorAuth.passwordPolicyError(p1);
+        if (policy) { console.log(red(`  ✗ ${policy}`)); continue; }
+        if (p1 !== await askHidden("  repeat: ")) { console.log(red("  ✗ passwords do not match")); continue; }
+        return PasswordHash.hash(p1);
+    }
+}
+
+/** Minutes the first sign-in may set up 2FA (see EnrollWindow.ts). */
+export async function askEnrollMinutes(who: string): Promise<number> {
+    return Number(await askValid(`  minutes ${who} has to sign in and set up 2FA (1–${ENROLL_MINUTES_MAX})`, String(ENROLL_MINUTES_DEFAULT),
+        v => /^\d+$/.test(v) && +v >= 1 && +v <= ENROLL_MINUTES_MAX ? null : `1 to ${ENROLL_MINUTES_MAX}`));
 }
 
 /**
