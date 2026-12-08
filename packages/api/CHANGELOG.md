@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.6.0 — 2026-12-08
+
+### Deployer
+
+- **`bmfk ps monit` is a console in the manner of Midnight Commander**: a menu line with four screens, framed
+  panels, the F keys at the bottom, keyboard and mouse (clicks, the wheel). **Processes** — as before, the list and
+  the chosen one live with its log, now with `F2` for the log level, a log you can scroll back in (`Tab` to it, `End`
+  follows again), and restart/stop/start in a dialog where `No` is the default. **Deploys** — the deployer's journal
+  with the chosen entry in full. **Alerts** — open and recent alerts of every running app. **Backups** — each
+  project's backups, read-only (`F3` counts the sizes; a restore stays with `bmfk restore`: signed and logged).
+  `1`–`4`, `Alt`+letter, `F9` or a click switch screens; `Esc` then a digit is an F key, for terminals that keep
+  them. Still no dependencies and no port: a renderer of its own that redraws only the cells that changed, so it is
+  light over SSH. Text from logs, apps and the journal is cleaned of escape sequences before it is drawn.
+
 ## 1.5.4 — 2026-12-05
 
 ### Changed

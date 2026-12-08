@@ -67,7 +67,7 @@ the deployer is down, and touches only `bmfk-*` units.
 |---|---|
 | `{{cli}} ps [list]` | the machine on top (load, memory, disk); then a table: id, project, slot, state, pid, uptime, restarts, cpu and memory with bars, threads, port, start at boot; requests and 5xx per minute, event loop delay, heap; then pm2's processes, if any, and "not managed here": bmfk units of other users (an old deployer) or without a unit file, with the command that stops each |
 | `{{cli}} ps watch [-i 2]` | the list, redrawn until Ctrl+C |
-| `{{cli}} ps monit` | like `pm2 monit`: the processes on the left, the chosen one live on the right — CPU and memory charts, requests, 5xx, event loop, heap, readiness, open alerts, the last deploys and its log; `r` restart, `s` stop/start (confirmed), `l` log only, `e` errors only, `q` quit |
+| `{{cli}} ps monit` | the server's console in the manner of Midnight Commander, with keyboard and mouse — see below |
 | `{{cli}} ps log <id\|name\|all> [-n 100] [--no-follow] [--errors] [--since 1h]` | the journal of a process, like `tail -f`: the last 100 lines, then new ones (`--no-follow` to just print them) |
 | `{{cli}} ps show <id\|name>` | unit, paths, state, last exit, peak memory, disk I/O, version, live or standby, log level, readiness checks with reasons, recent log |
 | `{{cli}} ps start\|stop\|restart <id\|name\|all>` | `stop` also keeps it from starting at boot; `start` undoes that |
@@ -76,6 +76,33 @@ the deployer is down, and touches only `bmfk-*` units.
 
 Ids are kept in the units and don't change between deploys. A project name means both of its slots
 (`shop`), a process name one slot (`shop-blue`).
+
+### bmfk ps monit
+
+The server's console in the terminal, in the manner of Midnight Commander: a menu line with four screens, blue
+panels, the F keys at the bottom; keyboard and mouse. It works over SSH and opens no port.
+
+| Screen | What it shows |
+|---|---|
+| Processes | the processes on the left; the chosen one on the right, live — CPU and memory charts, requests, 5xx, event loop, heap, readiness, open alerts, its last deploys — and its log as it comes |
+| Deploys | the deployer's journal: who deployed, switched, rolled back or restored what, when, from where; the chosen entry in full under it |
+| Alerts | open alerts of every running app, then the recent ones |
+| Backups | each project's deploy backups: version, slot, why, by whom, size (`F3`); a restore goes through the deployer — `bmfk restore` from where you deploy, signed and logged |
+
+| Key | |
+|---|---|
+| `1`–`4`, `Alt`+letter, `F9`, a click on the menu | the screens |
+| `↑↓` `PgUp` `PgDn` `Home` `End`, the wheel | move; the wheel scrolls what it is over |
+| `Tab` | the list ⇄ the log; reading back stops the log in place, `End` follows it again |
+| `F2` | the log level of the chosen process, until its next restart |
+| `F3` / `F4` | the log alone / errors only |
+| `F5` / `F6` | restart / stop or start — each asks first, `No` is the default; on the other screens `F5` reloads |
+| `F1`, `F10` or `q` | help, quit |
+
+In a terminal that keeps the F keys for itself (macOS Terminal), press `Esc` and then the digit, as in mc.
+`Shift`+drag selects text while the mouse is on. `NO_COLOR` turns the colours off. Text from logs, apps and the
+journal is cleaned of escape sequences before it is drawn, so a log line can't move the cursor or retitle the
+terminal.
 
 ### Crash reports
 

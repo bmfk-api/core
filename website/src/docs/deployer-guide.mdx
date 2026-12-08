@@ -80,7 +80,7 @@ sudo -iu bmfk                   # or on the server, from your admin account
 ```bash
 {{cli}} --version               # which version, installed where
 {{cli}} ps list                 # the machine, the deployer and every project: state, cpu, memory, version
-{{cli}} ps monit                # one at a time, live: charts, app metrics, alerts, deploys, log; r / s / q
+{{cli}} ps monit                # the console, like mc: processes, deploys, alerts, backups; keys and mouse, F10 quits
 {{cli}} ps log <name>           # like tail -f: the last 100 lines, then new ones (Ctrl+C); --errors, --since 1h, -n 200
 {{cli}} ps show <name>          # unit, paths, last exit, recent log
 {{cli}} ps restart <name>       # <name>: the name in ps list (deployer, shop), shop-blue, an id, or all
