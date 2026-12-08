@@ -1,43 +1,23 @@
+import "./helpers";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { detailLines, fit, renderMonit, sparkline } from "../src/apiServer/deployment/Monit";
-import { formatJournalLine, sanitizeTerminal, visibleLength, IPsRow } from "../src/apiServer/deployment/Ps";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { IMonitSource, MonitApp, detailLines, readBackups, sparkline } from "../src/apiServer/deployment/Monit";
+import { formatJournalLine, parseShow, sanitizeTerminal, IPsRow } from "../src/apiServer/deployment/Ps";
+import { renderUnit, listUnits, IUnitInfo } from "../src/apiServer/deployment/SystemdUnit";
+import { BACKUP_META } from "../src/apiServer/deployment/BackupManager";
+import { Screen, textWidth } from "../src/apiServer/deployment/tui/Screen";
+import { CLASSIC, MONO } from "../src/apiServer/deployment/tui/Widgets";
+import { TInputEvent } from "../src/apiServer/deployment/tui/Input";
 
-const plain = { red: (t: string) => t, green: (t: string) => t, yellow: (t: string) => t, blue: (t: string) => t, dim: (t: string) => t, bold: (t: string) => t };
+const plain = MONO.ink;
 
-test("monit: charts and fitting text to the screen", () => {
+test("monit: charts", () => {
     assert.equal(sparkline([0, 50, 100], 3, 100), "▁▅█");
     assert.equal(sparkline([5], 4, 100), "   ▁");
     assert.equal(sparkline([], 3), "   ");
-    assert.equal(fit("abcdef", 4), "abcd\x1b[0m");
-    assert.equal(fit("ab", 4), "ab  ");
-    assert.equal(visibleLength(fit("\x1b[32m● online\x1b[0m", 5)), 5);
-});
-
-test("monit: the screen is exactly as tall and wide as the terminal; the chosen process is marked", () => {
-    const frame = {
-        header: [" srv1 · up 1d", " ● 1 online"],
-        items: [
-            { name: "deployer", slot: "—", state: "online", bad: false, online: true, version: "1.5.4" },
-            { name: "shop", slot: "blue", state: "online", bad: false, online: true, version: "2.4.1" },
-            { name: "ledger", slot: "—", state: "failed", bad: true, online: false, version: "1.1.0" },
-        ],
-        selected: 1, title: "shop blue", detail: ["● online 3h", "cpu ▁▂▃ 4.2%"], log: Array.from({ length: 50 }, (_, i) => `line ${i}`),
-        footer: " ↑↓ select · q quit",
-    };
-    for (const [cols, rows] of [[100, 30], [60, 15], [200, 50]]) {
-        const lines = renderMonit(frame, cols, rows, plain);
-        assert.equal(lines.length, rows, `${cols}x${rows}`);
-        for (const l of lines) assert.equal(visibleLength(l), cols, JSON.stringify(l));
-    }
-    const text = renderMonit(frame, 100, 30, plain).join("\n");
-    assert.match(text, /▸ ● shop blue/);
-    assert.match(text, /✖ ledger/);
-    assert.match(text, /line 49/, "the newest log lines");
-    assert.ok(!text.includes("line 0\u2502"), "older lines scroll away");
-    const logOnly = renderMonit({ ...frame, logOnly: true }, 100, 30, plain).join("\n");
-    assert.ok(!logOnly.includes("processes"));
-    assert.match(logOnly, /shop blue — log/);
 });
 
 test("monit: details — app metrics, readiness, open alerts, the last deploys", () => {
@@ -63,4 +43,200 @@ test("log lines can't drive the terminal: escape sequences and control character
     assert.equal(sanitizeTerminal("a\tb"), "a  b");
     const line = formatJournalLine(JSON.stringify({ MESSAGE: "GET /x \x1b[2Jcleared", PRIORITY: "6" }), false, plain)!;
     assert.ok(line.endsWith("GET /x cleared"), line);
+});
+
+// ---- the application, on a fake server ----
+
+function units(): IUnitInfo[] {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "monit-units-"));
+    for (const [id, name, project, slot] of [[1, "shop-blue", "shop", "blue"], [2, "ledger", "ledger", null]] as const)
+        fs.writeFileSync(path.join(dir, `bmfk-${name}.service`), renderUnit({ id, name, project, slot, port: String(8080 + id),
+            workingDirectory: `/var/node/${name}`, node: "/usr/bin/node", entry: `/var/node/${name}/index.js`, sourceMaps: false,
+            dataDir: `/tmp/${project}`, control: `/tmp/${project}/control.sock`, settings: {} } as any).text!);
+    return listUnits(dir);
+}
+
+const SHOW = [
+    "Id=bmfk-shop-blue.service\nActiveState=active\nSubState=running\nMainPID=4123\nNRestarts=0\nMemoryCurrent=190840832\nCPUUsageNSec=1000000000\nActiveEnterTimestampMonotonic=1000000000\nUnitFileState=enabled\nResult=success",
+    "Id=bmfk-ledger.service\nActiveState=failed\nSubState=failed\nMainPID=0\nNRestarts=10\nUnitFileState=enabled\nResult=start-limit-hit",
+].join("\n\n");
+
+function fake() {
+    const calls: string[] = [];
+    const list = units();
+    const src: IMonitSource = {
+        units: () => list,
+        states: async () => parseShow(SHOW),
+        ask: async <T>(_sock: string, op: string, args?: Record<string, unknown>): Promise<T> => {
+            calls.push(`ask ${op}${args?.level ? " " + args.level : ""}`);
+            if (op === "ping") return { logLevel: "info" } as T;
+            if (op === "loglevel") return { level: args!.level, before: "info" } as T;
+            if (op === "alerts") return { boot: "b", seq: 2, open: [{ id: "cpu", kind: "cpu", state: "open", severity: "critical", text: "CPU 99%\x1b[2J", value: 99, threshold: 90, since: Date.UTC(2026, 11, 8, 10), at: 0, seq: 1 }],
+                events: [{ id: "memory", kind: "memory", state: "resolved", severity: "warning", text: "memory back to 40%", value: 40, threshold: 85, since: 0, at: Date.UTC(2026, 11, 8, 9), seq: 2 }] } as T;
+            if (op === "metrics") return { requestsPerMin: 7, errorsPerMin: 0, inFlight: 0, connections: 1, loopDelayP99Ms: 3, loopDelayMeanMs: 1, loopUtilizationPct: 1, heapUsed: 1, heapLimit: 100, rss: 1 } as T;
+            if (op === "ready") return { ready: true, checks: [] } as T;
+            throw new Error("no " + op);
+        },
+        version: (u) => u.name === "ledger" ? "1.1.0" : "2.4.1",
+        sys: () => ({ host: "srv1", uptimeSec: 86400, load: [0.1, 0.2, 0.3], cpus: 2, memTotal: 4 * 1024 ** 3, memFree: 2 * 1024 ** 3, disk: null }),
+        uptime: () => 5000,
+        follow: (u, errorsOnly, onLine) => {
+            calls.push(`follow ${u.name}${errorsOnly ? " errors" : ""}`);
+            for (let i = 0; i < 40; i++) onLine(JSON.stringify({ MESSAGE: `${u.name} line ${i}`, PRIORITY: "6", __REALTIME_TIMESTAMP: "1765000000000000" }));
+            onLine(JSON.stringify({ MESSAGE: "evil \x1b]0;pwned\x07\x1b[2Jend", PRIORITY: "3" }));
+            return () => calls.push(`unfollow ${u.name}`);
+        },
+        action: async (a, u) => { calls.push(`${a} ${u.name}`); },
+        deploys: () => [
+            { at: Date.UTC(2026, 11, 8, 12), project: "shop", action: "deploy", result: "ok", user: "ci\x1b]0;x\x07", version: "2.4.1", slot: "blue", ip: "10.0.0.5", durationMs: 42_000, sha256: "ab".repeat(32), size: 2_000_000 },
+            { at: Date.UTC(2026, 11, 7, 12), project: "ledger", action: "restore", result: "failed", user: "igor", detail: "copy failed" },
+        ],
+        backups: async () => [{ project: "shop", bluegreen: true, active: "blue", root: "/var/node/shop", enabled: true,
+            backups: [{ version: 1, project: "shop", slot: "green", createdAt: Date.UTC(2026, 11, 1), user: "ci", reason: "deploy", appVersion: "2.4.0", name: "2026-12-01_00-00-00-shop-green", sizeKb: null }] },
+            { project: "ledger", bluegreen: false, active: null, root: "/var/node", enabled: false, backups: [] }],
+    };
+    return { src, calls };
+}
+
+const key = (name: string, extra: object = {}): TInputEvent => ({ type: "key", name, ...extra });
+
+async function setup(cols = 120, rows = 32) {
+    const { src, calls } = fake();
+    const app = new MonitApp(src, CLASSIC, () => { });
+    const s = new Screen(cols, rows);
+    await app.refresh();
+    app.draw(s);
+    const show = () => { app.draw(s); return s.text().join("\n"); };
+    return { app, s, calls, show };
+}
+
+test("monit app: the processes screen — menu, the list, the chosen one, its log, the F keys; every size", async () => {
+    const { app, s, show } = await setup();
+    const text = show();
+    assert.match(s.text()[0], /Processes +Deploys +Alerts +Backups/);
+    assert.match(text, /srv1/);
+    assert.match(text, /● shop blue +2\.4\.1/);
+    assert.match(text, /✖ ledger +1\.1\.0/);
+    assert.match(text, /req\/m 7/);
+    assert.match(text, /shop-blue line 39/);
+    assert.match(text, /evil end/, "a log line can't retitle or clear the terminal");
+    assert.match(s.text().at(-1)!, /^ 1Help .* 5Restrt .* 6Stop .*10Quit/);
+    const out = s.flush();
+    assert.ok(!out.includes("\x1b]") && !out.includes("\x1b[2J"));
+    for (const [c, r] of [[80, 24], [200, 50], [40, 12]]) {
+        const small = new Screen(c, r);
+        app.draw(small);
+        assert.equal(small.text().length, r);
+        for (const l of small.text()) assert.equal(textWidth(l), c);
+    }
+});
+
+test("monit app: choosing another process follows its log; restart and stop ask first; F2 sets the log level", async () => {
+    const { app, calls, show } = await setup();
+    app.handle(key("down"));
+    await app.refresh();
+    assert.deepEqual(calls.filter(c => c.includes("follow")), ["follow shop-blue", "unfollow shop-blue", "follow ledger"]);
+    assert.match(show(), /ledger line 39/);
+
+    app.handle(key("f5"));
+    assert.match(show(), /Restart ledger\?/);
+    app.handle(key("enter"));
+    assert.ok(!calls.includes("restart ledger"), "No is the default");
+    app.handle(key("r", { ch: "r" }));
+    app.handle(key("y", { ch: "y" }));
+    await new Promise(r => setTimeout(r, 10));
+    assert.ok(calls.includes("restart ledger"));
+    assert.match(show(), /✓ restart ledger/);
+
+    app.handle(key("up"));
+    await app.refresh();
+    app.handle(key("f6"));
+    assert.match(show(), /Stop shop blue\?/);
+    app.handle(key("escape"));
+    assert.ok(!calls.includes("stop shop-blue"));
+
+    app.handle(key("f2"));
+    await new Promise(r => setTimeout(r, 10));
+    assert.match(show(), /\(•\) info/);
+    app.handle(key("down"));
+    app.handle(key("enter"));
+    await new Promise(r => setTimeout(r, 10));
+    assert.ok(calls.includes("ask loglevel db"), calls.join(","));
+    assert.match(show(), /✓ shop blue: info → db/);
+
+    app.handle(key("f4"));
+    assert.ok(calls.includes("follow shop-blue errors"));
+    app.handle(key("f3"));
+    assert.ok(!show().includes("║ ● shop blue"), "log only: no list");
+    app.handle(key("f10"));
+    assert.equal(app.quit, true);
+});
+
+test("monit app: the mouse — the menu, the list, the wheel on the log, the F key bar", async () => {
+    const { app, s, calls, show } = await setup();
+    const rows = s.text();
+    const ledgerRow = rows.findIndex(l => l.includes("✖ ledger"));
+    app.handle({ type: "mouse", action: "down", button: 0, x: 5, y: ledgerRow });
+    await app.refresh();
+    assert.ok(calls.includes("follow ledger"));
+    const logRow = rows.length - 5;
+    app.handle({ type: "mouse", action: "wheel-up", button: 0, x: 80, y: logRow });
+    assert.equal(app.log.back, 3);
+    assert.match(show(), /↑3 \(End: follow\)/);
+    app.handle({ type: "mouse", action: "down", button: 0, x: 1, y: rows.length - 1 });
+    assert.match(show(), /Help/);
+    app.handle(key("enter"));
+    const alertsX = rows[0].indexOf("Alerts");
+    app.handle({ type: "mouse", action: "down", button: 0, x: alertsX, y: 0 });
+    assert.equal(app.screen, 2);
+});
+
+test("monit app: deploys, alerts and backups — from the journal, every app, the projects folder; nothing from them drives the terminal", async () => {
+    const { app, s, show } = await setup(140, 32);
+    app.handle(key("2", { ch: "2" }));
+    await app.refresh();
+    let text = show();
+    assert.match(text, /when +project +action +result +user/);
+    assert.match(text, /shop +deploy +ok +ci +2\.4\.1 +blue +42\.0s +10\.0\.0\.5/);
+    assert.match(text, /ledger +restore +failed +igor/);
+    assert.match(text, /archive sha256 abab/);
+    const narrow = new Screen(78, 22);
+    app.draw(narrow);
+    assert.match(narrow.text().join("\n"), /when +project +action +result +user +version +║/, "narrow: the last columns go, the rest keep their width");
+    assert.ok(!s.flush().includes("\x1b]"));
+    app.handle(key("down"));
+    assert.match(show(), /copy failed/);
+
+    app.handle(key("a", { alt: true }));
+    await app.refresh();
+    text = show();
+    assert.match(text, /⚠ shop blue +critical +open .*CPU 99%/);
+    assert.match(text, /· shop blue +warning +resolved .*memory back to 40%/);
+    assert.ok(!s.flush().includes("\x1b[2J"));
+
+    app.handle(key("f9"));
+    await app.refresh();
+    text = show();
+    assert.match(text, /shop +2026-12-01_00-00-00-shop-green +2\.4\.0 +green +deploy +ci/);
+    assert.match(text, /ledger +backups off/);
+    assert.match(text, /blue-green, live: blue/);
+    assert.match(text, /bmfk restore \[config\.json\] 2026-12-01_00-00-00-shop-green/);
+});
+
+test("monit backups: read from the deployer's projects folder — only names, folders and slots", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "monit-backups-"));
+    const projects = path.join(root, "projects"), node = path.join(root, "node");
+    fs.mkdirSync(projects); fs.mkdirSync(path.join(node, "shop"), { recursive: true });
+    fs.writeFileSync(path.join(projects, "shop.json"), JSON.stringify({ name: "shop", destination: path.join(node, "shop"), backup: true, token: "x", config: { db_password: "secret" } }));
+    fs.writeFileSync(path.join(projects, "shop_state_.json"), JSON.stringify({ active: "blue" }));
+    fs.writeFileSync(path.join(projects, "bad.json"), JSON.stringify({ name: "../etc", destination: "/etc" }));
+    fs.writeFileSync(path.join(projects, "broken.json"), "{");
+    const b = path.join(node, "2026-12-01_10-00-00-shop");
+    fs.mkdirSync(b);
+    fs.writeFileSync(path.join(b, BACKUP_META), JSON.stringify({ version: 1, project: "shop", slot: null, createdAt: 1, user: "ci", reason: "deploy", appVersion: "1.0.0" }));
+    const list = await readBackups(projects);
+    assert.ok(Array.isArray(list));
+    assert.deepEqual(list.map(p => [p.project, p.root, p.bluegreen, p.backups.map(x => x.name)]), [["shop", node, false, ["2026-12-01_10-00-00-shop"]]]);
+    assert.ok(!JSON.stringify(list).includes("secret"));
+    assert.match(String(await readBackups(path.join(root, "missing"))), /Can't read .*missing/);
 });

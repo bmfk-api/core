@@ -1353,7 +1353,7 @@ while the deployer is down, and touches only `bmfk-*` units.
 |---|---|
 | `bmfk ps [list]` | the machine on top (load, memory, disk); then a table: id, project, slot, state, pid, uptime, restarts, cpu and memory with bars, threads, port, start at boot; requests and 5xx per minute, event loop delay, heap; then pm2's processes, if any, and "not managed here": bmfk units of other users (an old deployer) or without a unit file, with the command that stops each |
 | `bmfk ps watch [-i 2]` | the list, redrawn until Ctrl+C |
-| `bmfk ps monit` | like `pm2 monit`: the processes on the left, the chosen one live on the right — CPU and memory charts, requests, 5xx, event loop, heap, readiness, open alerts, the last deploys and its log; `r` restart, `s` stop/start (confirmed), `l` log only, `e` errors only, `q` quit |
+| `bmfk ps monit` | the server's console in the manner of Midnight Commander, keyboard and mouse: screens Processes (the list; the chosen one live — charts, app metrics, alerts, last deploys, its log; F2 log level, F5 restart, F6 stop/start, confirmed), Deploys (the journal), Alerts (every running app), Backups (to look at); `1`–`4` or a click switch screens, `Tab` list ⇄ log, `F10` quits; `Esc` then a digit where the terminal keeps the F keys |
 | `bmfk ps log <id\|name\|all> [-n 100] [--no-follow] [--errors] [--since 1h]` | the journal of a process, like `tail -f`: the last 100 lines, then new ones (`--no-follow` to just print them) |
 | `bmfk ps show <id\|name>` | unit, paths, state, last exit, peak memory, disk I/O, version, live or standby, log level, readiness checks with reasons, recent log |
 | `bmfk ps start\|stop\|restart <id\|name\|all>` | `stop` also keeps it from starting at boot; `start` undoes that |

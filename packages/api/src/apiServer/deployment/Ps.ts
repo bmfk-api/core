@@ -469,7 +469,7 @@ const USAGE = [
     "Usage:",
     "  bmfk ps [list]                                      — every process: state, pid, uptime, restarts, memory, cpu, port, boot",
     "  bmfk ps watch [-i 2]                                — the list, live (cpu between frames), until Ctrl+C",
-    "  bmfk ps monit                                       — one process at a time, live: charts, app metrics, alerts, deploys, its log; restart/stop/start",
+    "  bmfk ps monit                                       — the console, like mc: processes (live, log, restart/stop/start), deploys, alerts, backups; keys and mouse",
     "  bmfk ps log <id|name|all> [-n 100] [--no-follow] [--errors] [--since 1h] — like tail -f: the last 100 lines, then new ones",
     "  bmfk ps show <id|name>                              — unit, paths, state, last exit, recent log",
     "  bmfk ps start|stop|restart <id|name|all>            — stop also keeps it from starting at boot; start undoes that",
