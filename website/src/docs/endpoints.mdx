@@ -131,6 +131,6 @@ A handler returns a `IResponse`. Besides `data` and `error` it can carry:
 | Field | Effect |
 |---|---|
 | `file` | send a file from disk |
-| `redirect` | redirect the client |
-| `headers` | extra response headers |
+| `redirect` | send the user to this URL: 302, or `httpStatus` when it is 301, 303, 307 or 308 |
+| `headers` | extra HTTP response headers — on every answer (JSON, raw, file, redirect), never in the body |
 | `httpStatus` | the status code of a successful response |

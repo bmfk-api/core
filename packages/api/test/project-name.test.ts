@@ -7,7 +7,7 @@ import { ConfigService, projectNameProblem } from "../src/apiServer/deployment/C
 import { LOG_LEVEL, S_LOG } from "../src/apiServer/LogService";
 
 test("project names that work as a package name and a folder are accepted", () => {
-    for (const n of ["api.gateway.newtech.lv", "api.v2.cabinet.impaya.com", "shop", "my-service_2", "0x"])
+    for (const n of ["api.gateway.example.org", "api.v2.cabinet.example.com", "shop", "my-service_2", "0x"])
         assert.equal(projectNameProblem(n), null, n);
 });
 

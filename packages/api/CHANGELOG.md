@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.7.0 — 2026-12-11
+
+### Fixed
+
+- **A handler's `headers` are no longer sent in the response body.** `return { data, headers: { "Cache-Control":
+  "no-store" } }` set the HTTP headers and also put `"headers": {…}` into the JSON — a `Set-Cookie` there showed
+  the client, and the request journal, the cookie as data. Now the body (and the journal) carry only the envelope:
+  `headers`, `rawResponse`, `file`, `redirect`, `blockResponse` and `ignoreHttpLogging` are instructions to the
+  server and stay out of it.
+- **`headers` now go on a redirect and a file too.** Before, only a JSON or `rawResponse` answer got them: a
+  `Set-Cookie` on a sign-in that redirects, or a `Content-Disposition` on a file, was dropped. A redirect takes the
+  status from `httpStatus` when it is 301, 302, 303, 307 or 308 (default 302). `rawResponse` is unchanged: `data`
+  exactly as it is, without the envelope. A file answer with `ignoreHttpLogging` no longer reaches the request journal.
+
+### Added
+
+- **`bmfk project init [folder] [--name n] [--port p] [--db mysql]`: a new service from a template.** After
+  `npm install @bmfk/api`, one command writes a project that runs (`npm run dev`) and deploys (`bmfk deploy`) as it
+  is: `src/Main.ts` with `LogService`, `APIService` and (with `--db mysql`) `DBService` wired up; `src/Config.ts`
+  that reads `.env` locally and holds `_{{KEY}}_` placeholders for the deployer on the server; an interceptor on
+  every endpoint (`src/auth/ApiKeyInterceptor.ts`: one key, constant-time comparison, refuses everything while the
+  key is shorter than 32 characters); an example endpoint with a validation model; `.env` with a random key (mode
+  `600`), `tsconfig.json` (`src` → `bin`), `.gitignore` (`.env`, `deploy.json`, `bin/`), and `AGENTS.md` /
+  `CLAUDE.md` as `bmfk agents` writes them. The safe defaults stay as they are: production mode unless
+  `NODE_ENV=development`, CORS same-origin only, monitor and documentation closed until `bmfk access-config`. It
+  never overwrites a file — what exists is kept and listed — and adds to `package.json` only what it lacks. The test
+  type-checks both variants against the library.
+
 ## 1.6.0 — 2026-12-09
 
 ### Deployer
