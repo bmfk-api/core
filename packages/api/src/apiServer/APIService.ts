@@ -409,6 +409,18 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 		return dir ? path.join(dir, "access.json") : appDataPath("access", ".json");
 	}
 
+	/** What the request journal keeps of a response: all but its HTTP headers. */
+	static withoutHeaders(data: IResponse): IResponse {
+		const { headers: _h, ...rest } = data;
+		return rest;
+	}
+
+	/** The response body: what a handler returned without its instructions to the server (headers, raw, file, redirect, logging). */
+	static envelope(data: IResponse): IResponse {
+		const { headers: _h, rawResponse: _r, file: _f, redirect: _d, blockResponse: _b, ignoreHttpLogging: _i, ...body } = data;
+		return body;
+	}
+
 	static withoutStack(data: IResponse): IResponse {
 		if (!data.error || data.error.stack === undefined) return data;
 		const { stack, ...error } = data.error;
@@ -1156,6 +1168,13 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 				logAPI("Connection already closed, can't send response for: "+data.endpoint)
 		}else{
 			try{
+				// The handler's headers go on every kind of answer: JSON, raw, a file (Content-Disposition),
+				// a redirect (Set-Cookie after a sign-in). They are HTTP headers only: never in the body, and
+				// not in the request journal either (a Set-Cookie is a credential).
+				if(data.headers){
+					for(let i in data.headers)
+						res.setHeader(i,data.headers[i]);
+				}
 
 				if(data.file){
 
@@ -1190,8 +1209,8 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 							if(err){
 								onSendFileError(err);
 							}else{
-								if(req && !data.ignoreHttpLogging)
-									this.addNetlog(data,req,requestTime,0);
+								if(req && !ignoreHttpLogging)
+									this.addNetlog(APIService.withoutHeaders(data),req,requestTime,0);
 							}
 						})
 					}catch(e){
@@ -1203,22 +1222,27 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 				}
 				
 				if(data.redirect){
-					res.redirect(data.redirect);
-					if(!data.ignoreHttpLogging)
+					// The user is sent to data.redirect: 302, or the redirect status the handler asked for.
+					const status = data.httpStatus;
+					if(status === 301 || status === 302 || status === 303 || status === 307 || status === 308)
+						res.redirect(status, data.redirect);
+					else
+						res.redirect(data.redirect);
+					if(!ignoreHttpLogging)
 						logAPI("redirect: "+data.redirect)
+					data = APIService.withoutHeaders(data);
 				}else{
-					// setup headers
-					if(data.headers){
-						for(let i in data.headers)
-							res.setHeader(i,data.headers[i]);
-					}
+					// rawResponse: data exactly as it is, without the envelope. Otherwise the envelope,
+					// without the instructions to the server.
+					const raw = data.rawResponse === true;
+					data = APIService.envelope(data);
 
 					if(data.error && data.error.httpStatus && data.error.httpStatus>99)
 						res.statusCode = data.error.httpStatus
 					else
 						res.statusCode=data.httpStatus ?? 200
-					
-					if(data.rawResponse){
+
+					if(raw){
 						res.send(data.data)
 						if(!ignoreHttpLogging)
 							logAPI(this.checkDataLength(data))

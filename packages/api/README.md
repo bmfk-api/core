@@ -46,6 +46,17 @@ package has no other entry points.
 
 ## Quick start
 
+From the template — `src/Main.ts` with logs, the API, an interceptor and an example endpoint wired up (`--db mysql`
+adds the database), `.env`, `tsconfig.json`, `AGENTS.md`; it never overwrites a file:
+
+```bash
+npm install @bmfk/api
+npx bmfk project init        # --name, --port, --db mysql
+npm install && npm run dev
+```
+
+By hand:
+
 ```ts
 import { APIService, Initializer, getDefaultOptions } from "@bmfk/api";
 import { Users } from "./endpoints/Users";
@@ -1265,6 +1276,7 @@ entry file is still `bin/`. `./bin` itself is not changed.
 | `bmfk setup-config [file\|folder]` | edit the deployer's `setup.json`: users and what they may do, keys, passwords, bounds, allowed IPs, the hub's addresses |
 | `bmfk approve [folder]` | approve or decline projects and users proposed in the hub (`can_approve` + 2FA) |
 | `bmfk deploy-key [deploy.json]` | generate a signing key: private key into `deploy.json`, public key for `setup.json` |
+| `bmfk project init [folder] [--name n] [--port p] [--db mysql]` | a new service from the template: `src/Main.ts` wired up, `Config.ts`, an interceptor, an endpoint, `.env`, `tsconfig.json`, `AGENTS.md`; never overwrites a file |
 | `bmfk agents [folder]` | `AGENTS.md` (and `CLAUDE.md`) telling AI assistants how to use `@bmfk/api` in the project |
 | `bmfk --version` | this `bmfk`'s version, where it is installed (global, project, npx cache), and Node's |
 | `bmfk update [--version x.y.z] [--no-restart]` | update the global install and restart this user's deployer onto it (checked by its liveness) |

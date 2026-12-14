@@ -59,6 +59,9 @@ Initializer([new APIService(getDefaultOptions({ port: 8080, baseEndPoint: "/api/
 - `npx bmfk wizards` — every interactive wizard (project config, access file, deployer setup).
 - `npx bmfk deploy` — build and upload the project (reads `deploy.json`); `npx bmfk deploy-key deploy.json` makes
   its signing key.
+- `npx bmfk project init [--db mysql]` — a new service: `src/Main.ts` wired up (logs, API, interceptor, database),
+  `src/Config.ts` with deployer placeholders, an example endpoint, `.env`. Use it instead of writing the setup by hand;
+  it never overwrites a file.
 - `npx bmfk agents` — writes an `AGENTS.md` for the project that points here.
 - Built-in routes: `<base>doc/html` (API documentation), `<base>sm/html` (monitor), `<base>liveness`,
   `<base>readiness`.

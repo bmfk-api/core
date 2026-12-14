@@ -47,7 +47,7 @@ test("default folder: <root>/<project>/<sub>, one per project", () => {
     const saved = process.env.BMFK_DATA_DIR;
     process.env.BMFK_DATA_DIR = root;
     try {
-        assert.equal(AppData.projectDir("api.gateway.newtech.lv"), path.join(root, "api.gateway.newtech.lv"));
+        assert.equal(AppData.projectDir("api.gateway.example.org"), path.join(root, "api.gateway.example.org"));
         assert.equal(AppData.projectDir("@scope/my api"), path.join(root, "my_api"));
         const dir = AppData.dir("metrics")!;
         assert.equal(dir, path.join(root, AppData.project(), "metrics"));   // package.json name of whatever runs the test

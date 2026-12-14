@@ -34,6 +34,7 @@ import { DeployerInit } from "./DeployerInit";
 import { Ps } from "./Ps";
 import { DataMove } from "./DataMove";
 import { Agents } from "./Agents";
+import { ProjectInit } from "./ProjectInit";
 import { RunAs, Update, Version } from "./Update";
 
 function usage(): never {
@@ -54,6 +55,7 @@ function usage(): never {
     console.error("  bmfk approve [folder]                     — approve or decline projects and users proposed in the hub (can_approve + 2FA)");
     console.error("  bmfk deploy-key [deploy.json]             — a signing key pair: private key into deploy.json, public key for setup.json");
     console.error("  bmfk ms-key                               — a signing key pair for a microservice host or caller");
+    console.error("  bmfk project init [folder] [--name n] [--port p] [--db mysql] — a new service: src/Main.ts with logs, API, auth, an endpoint; tsconfig, .env, AGENTS.md");
     console.error("  bmfk agents [folder]                      — AGENTS.md (+ CLAUDE.md) telling AI assistants how to use @bmfk/api here");
     console.error("  bmfk update [--version x.y.z] [--no-restart] — update the global install and restart this user's deployer onto it");
     console.error("  bmfk --version                            — this bmfk's version, where it is installed (global, project, npx), Node's");
@@ -186,6 +188,15 @@ async function main() {
                 process.exit(1);
             }
             Agents(rest);
+            break;
+        }
+
+        case "project": {
+            if (rest[0] !== "init") {
+                console.error("Usage: bmfk project init [folder] [--name <name>] [--port <port>] [--db mysql|none]");
+                process.exit(1);
+            }
+            process.exitCode = ProjectInit(rest.slice(1));
             break;
         }
 

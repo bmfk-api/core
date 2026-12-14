@@ -4,6 +4,28 @@
 npm install {{pkg}}
 ```
 
+## Or start from the template
+
+```bash
+npx {{cli}} project init                  # in the project's folder; --name, --port, --db mysql
+npm install && npm run dev
+```
+
+It writes a service that runs and deploys as it is, and never overwrites a file of yours:
+
+| File | What |
+|---|---|
+| `src/Main.ts` | `LogService`, `APIService` with an interceptor on every endpoint, safe defaults; with `--db mysql` also `DBService` |
+| `src/Config.ts` | values from `.env` locally, `_{{KEY}}_` placeholders the deployer fills on the server |
+| `src/auth/ApiKeyInterceptor.ts` | a starting point: one key as `Authorization: Bearer …`, compared in constant time; shorter than 32 characters refuses everything |
+| `src/endpoints/Example.ts` | an endpoint with a validation model (and with `--db`, a query through `REQ_DB`) |
+| `.env` | `NODE_ENV=development`, the port, a random `API_KEY` (mode `600`, not in git) |
+| `tsconfig.json`, `.gitignore` | `src` → `bin`; `.env`, `deploy.json`, `bin/` stay out of git |
+| `package.json` | only what it lacks: `main: bin/Main.js`, `build`, `dev`, `start`, `deploy` |
+| `AGENTS.md`, `CLAUDE.md` | the notes for AI assistants, as `{{cli}} agents` writes them |
+
+The sections below build the same thing by hand.
+
 ## Create the service
 
 ```ts
