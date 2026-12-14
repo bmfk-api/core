@@ -8,6 +8,7 @@ export const groups: DocGroup[] = [
   { title: "Getting started", items: [
     { slug: "introduction", title: "Introduction", description: "What the framework is, what it includes and how the parts fit together." },
     { slug: "quick-start", title: "Quick start", description: "A running service with one endpoint in a few minutes." },
+    { slug: "ai-assistants", title: "AI assistants", description: "Notes, an MCP server and a code check, so an assistant uses the framework instead of reinventing it." },
   ] },
   { title: "Building APIs", items: [
     { slug: "endpoints", title: "Endpoints", description: "Endpoint classes, handlers, per-method routing and per-endpoint flags." },

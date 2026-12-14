@@ -87,8 +87,13 @@ while the app stops or one of [its checks](#readiness) fails), `doc/*` (API docu
 `sm/*` (monitor console) and, if configured, `pckg/*` (deployer).
 
 **With an AI assistant.** The package carries notes for it — `AGENTS.md` and the whole documentation as Markdown in
-`docs/` — and `npx bmfk agents` points your project's `AGENTS.md` (and `CLAUDE.md`) at them. Online:
-https://bmfk.net/llms.txt and `llms-full.txt`.
+`docs/` — and `npx bmfk agents` points your project's `AGENTS.md` (and `CLAUDE.md`) at them. It also adds the
+`bmfk` MCP server to `.mcp.json` (`npx bmfk mcp`, read-only): the docs of the installed version, the project's
+endpoints, what a validation model accepts, and `npx bmfk check` — the sources checked for SQL built from request
+data, secrets in code, open CORS, public endpoints without a reason and the like. Both are development tools: they
+run on your machine or in CI, never in production, add no dependency, write nothing, make no network request and
+can't reach keys, access files or the deployer — nothing new in PCI DSS scope (details:
+https://bmfk.net/docs/ai-assistants#pci-dss). Online: https://bmfk.net/llms.txt and `llms-full.txt`.
 
 ---
 
@@ -1277,7 +1282,9 @@ entry file is still `bin/`. `./bin` itself is not changed.
 | `bmfk approve [folder]` | approve or decline projects and users proposed in the hub (`can_approve` + 2FA) |
 | `bmfk deploy-key [deploy.json]` | generate a signing key: private key into `deploy.json`, public key for `setup.json` |
 | `bmfk project init [folder] [--name n] [--port p] [--db mysql]` | a new service from the template: `src/Main.ts` wired up, `Config.ts`, an interceptor, an endpoint, `.env`, `tsconfig.json`, `AGENTS.md`; never overwrites a file |
-| `bmfk agents [folder]` | `AGENTS.md` (and `CLAUDE.md`) telling AI assistants how to use `@bmfk/api` in the project |
+| `bmfk check [folder] [--json] [--strict]` | what goes against the framework in the sources: SQL from request data, secrets, open CORS, public endpoints without a reason; exit code 1 on errors |
+| `bmfk mcp [folder]` | an MCP server on stdio for AI assistants: docs of the installed version, the project's endpoints, `check`, validation models; read-only |
+| `bmfk agents [folder]` | `AGENTS.md`, `CLAUDE.md` and `.mcp.json` telling AI assistants how to use `@bmfk/api` in the project |
 | `bmfk --version` | this `bmfk`'s version, where it is installed (global, project, npx cache), and Node's |
 | `bmfk update [--version x.y.z] [--no-restart]` | update the global install and restart this user's deployer onto it (checked by its liveness) |
 | `bmfk --as <user> <command> …` | any command as the deployer's user, through sudo, with its own `bmfk` and systemd |

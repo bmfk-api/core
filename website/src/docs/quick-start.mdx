@@ -22,7 +22,7 @@ It writes a service that runs and deploys as it is, and never overwrites a file 
 | `.env` | `NODE_ENV=development`, the port, a random `API_KEY` (mode `600`, not in git) |
 | `tsconfig.json`, `.gitignore` | `src` → `bin`; `.env`, `deploy.json`, `bin/` stay out of git |
 | `package.json` | only what it lacks: `main: bin/Main.js`, `build`, `dev`, `start`, `deploy` |
-| `AGENTS.md`, `CLAUDE.md` | the notes for AI assistants, as `{{cli}} agents` writes them |
+| `AGENTS.md`, `CLAUDE.md`, `.mcp.json` | the notes and the MCP server for AI assistants, as `{{cli}} agents` writes them |
 
 The sections below build the same thing by hand.
 
@@ -99,11 +99,10 @@ A request without `id`, or with a string in it, is rejected before the handler r
 npx {{cli}} agents
 ```
 
-It adds a section to the project's `AGENTS.md` (Copilot, Cursor, Codex) and imports it from `CLAUDE.md` (Claude
-Code): the project uses `{{pkg}}`, its rules, and where its notes are — `node_modules/{{pkg}}/AGENTS.md` and the
-whole documentation as Markdown in `node_modules/{{pkg}}/docs/`. Run again, it updates only its own section. The
-site serves the same pages for assistants: [/llms.txt](https://bmfk.net/llms.txt), `/llms-full.txt` (everything
-in one file) and `/docs/<page>.md`.
+It tells the assistant how to use `{{pkg}}` (`AGENTS.md`, `CLAUDE.md`) and connects the `bmfk` MCP server
+(`.mcp.json`): the docs of the installed version, your endpoints, what a validation model accepts. `npx {{cli}} check`
+then points at SQL built from request data, secrets in code and the like. Both are read-only and stay on your
+machine — see [AI assistants](/docs/ai-assistants), including what they mean for PCI DSS.
 
 ## Next steps
 

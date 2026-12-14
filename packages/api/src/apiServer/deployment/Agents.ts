@@ -22,6 +22,8 @@ This project is built on **@bmfk/api** (HTTP API framework, deployer, monitor). 
 - Errors: \`throw { ...DefaultErrors.X, details }\`; no stack traces, SQL or database messages to the client.
 - Secrets as \`"_{{KEY}}_"\` placeholders filled by the deployer; none in the repository (\`deploy.json\` stays out of git).
 - Keep the framework's safe defaults (CORS, production mode, interceptor on every endpoint) unless asked otherwise.
+- After changing code run \`npx bmfk check\`. The \`bmfk\` MCP server (\`.mcp.json\`) answers from the installed version:
+  docs, this project's endpoints, what a validation model accepts, the standard errors.
 ${END}
 `;
 
@@ -38,8 +40,26 @@ export function withImport(existing: string): string {
     return existing ? existing.trimEnd() + "\n\n@AGENTS.md\n" : "@AGENTS.md\n";
 }
 
+/** The MCP server entry: `npx bmfk mcp`, run by the assistant in the project folder. */
+export const MCP_SERVER = { command: "npx", args: ["bmfk", "mcp"] };
+
+/**
+ * .mcp.json (Claude Code's project servers; the same shape for Cursor's .cursor/mcp.json) with "bmfk" added. Other
+ * servers and an existing "bmfk" entry stay as they are; a file that isn't JSON is left alone (null).
+ */
+export function withMcpServer(existing: string): string | null {
+    let cfg: any = {};
+    if (existing.trim()) {
+        try { cfg = JSON.parse(existing); } catch { return null; }
+        if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return null;
+    }
+    if (cfg.mcpServers?.bmfk) return existing;
+    const next = { ...cfg, mcpServers: { ...(cfg.mcpServers ?? {}), bmfk: MCP_SERVER } };
+    return JSON.stringify(next, null, 2) + "\n";
+}
+
 export function Agents(args: string[]): number {
-    const { green, dim } = palette();
+    const { green, dim, yellow } = palette();
     const dir = path.resolve(args[0] ?? ".");
     const write = (name: string, next: (s: string) => string) => {
         const file = path.join(dir, name);
@@ -51,6 +71,11 @@ export function Agents(args: string[]): number {
     };
     write("AGENTS.md", withSection);
     write("CLAUDE.md", withImport);
-    console.log(dim("  Copilot, Cursor and Codex read AGENTS.md; Claude Code reads CLAUDE.md, which imports it. Commit both."));
+    const mcpFile = path.join(dir, ".mcp.json");
+    if (withMcpServer(fs.existsSync(mcpFile) ? fs.readFileSync(mcpFile, "utf-8") : "") === null)
+        console.log(yellow(`  ! ${mcpFile} is not a JSON object — add "bmfk": ${JSON.stringify(MCP_SERVER)} to its mcpServers by hand`));
+    else write(".mcp.json", s => withMcpServer(s) ?? s);
+    console.log(dim("  Copilot, Cursor and Codex read AGENTS.md; Claude Code reads CLAUDE.md, which imports it, and starts"));
+    console.log(dim("  `npx bmfk mcp` from .mcp.json (it asks you first). Commit all three."));
     return 0;
 }

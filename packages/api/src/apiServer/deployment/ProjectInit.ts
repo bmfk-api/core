@@ -3,7 +3,7 @@ import path from "path";
 import crypto from "crypto";
 import { palette } from "./cliCommon";
 import { projectNameProblem } from "./ConfigRules";
-import { withImport, withSection } from "./Agents";
+import { withImport, withMcpServer, withSection } from "./Agents";
 
 // `bmfk project init [folder] [--name <name>] [--port <port>] [--db mysql]` — a new service in the current (or
 // given) folder, ready for `npm run dev` and `bmfk deploy`: src/Main.ts with the logs, the API service, an
@@ -298,7 +298,7 @@ export function ProjectInit(args: string[]): number {
     if (existing && pkg.main !== "bin/Main.js")
         console.log(yellow(`  ! package.json "main" is "${pkg.main}": bmfk deploy starts that file; the template builds bin/Main.js`));
 
-    for (const [rel, next] of [["AGENTS.md", withSection], ["CLAUDE.md", withImport]] as const) {
+    for (const [rel, next] of [["AGENTS.md", withSection], ["CLAUDE.md", withImport], [".mcp.json", (x: string) => withMcpServer(x) ?? x]] as const) {
         const file = path.join(dir, rel);
         const before = fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : "";
         const after = next(before);

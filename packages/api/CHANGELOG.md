@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.7.1 — 2026-12-14
+
+### Added
+
+- **`bmfk mcp`: an MCP server for the AI assistant in a project.** On stdio, no dependencies, read-only: it writes
+  no file, runs no project code, opens no port, and never reads deploy keys, `access.json` or secrets — only the
+  project folder and the package's own docs. Tools: `docs_list` / `docs_get` / `docs_search` (the documentation of
+  the installed version), `project_describe` (services, every endpoint with its route, public or not, validated or
+  not — read from the sources), `check`, `validation_model` (what a model accepts, and whether a given request
+  passes, so a handler doesn't repeat the checks) and `errors_list` (`DefaultErrors`).
+- **`bmfk check [folder] [--json] [--strict]`: the sources checked against the framework's rules.** Errors: SQL built
+  from request data (`${…}` or `+`), `dbField(req.data…, { system: true })`, passwords and keys in the code, a PEM
+  private key, CORS `"*"`, `isProductionEnvironment: false`, `trustedProxies` open to everyone, imports from
+  `@bmfk/api/…`, `deploy.json` or `.env` outside `.gitignore`. Warnings: a public endpoint without a comment saying
+  why, `console.*`, an exception's message sent to the client, checks the validation model already does. Exit code 1
+  on an error (`--strict`: on a warning too), for CI. `// bmfk-check-ignore <rule> — why` skips a rule on its line.
+  A project from `bmfk project init` passes clean (tested).
+- **`bmfk agents` and `bmfk project init` add the server to `.mcp.json`** (Claude Code; the same entry works for
+  Cursor and VS Code). Other servers in the file, and a `bmfk` entry of your own, stay as they are. The `AGENTS.md`
+  section now says to run `bmfk check` after changing code.
+
+### Documentation
+
+- **A page of its own: [AI assistants](https://bmfk.net/docs/ai-assistants)** — `AGENTS.md`, the MCP server and how to
+  connect it (Claude Code, Cursor, VS Code), `bmfk check` and its rules, and what an assessor will ask about these
+  tools under PCI DSS: not in the cardholder data environment, no new component, no access to data, keys or
+  production, and what stays with you (which assistants your secure development policy allows). The PCI DSS mapping
+  gains 6.2.3 (`bmfk check` in CI as evidence for review) and the check in 6.2.4.
+
 ## 1.7.0 — 2026-12-11
 
 ### Fixed

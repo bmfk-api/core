@@ -20,10 +20,19 @@ under requirement 6: changes reviewed by someone other than the author (6.2.3.1)
 
 | Requirement | What the framework does | What stays with you |
 |---|---|---|
-| 6.2.4 — software techniques against common attacks | request validation before handlers; archive path-traversal and symlink checks; origin checks for WebSockets | validation models on every endpoint; your business logic |
+| 6.2.3 — bespoke software reviewed before release | `bmfk check` in CI flags SQL built from request data, secrets in code, open CORS, public endpoints without a stated reason; each skipped rule carries its reason in the code (`bmfk-check-ignore <rule> — why`) | the review itself, by someone other than the author |
+| 6.2.4 — software techniques against common attacks | request validation before handlers; values in SQL always escaped (`REQ_DB`); `bmfk check` catches queries built from request data; archive path-traversal and symlink checks; origin checks for WebSockets | validation models on every endpoint; your business logic |
 | 6.5.1 — changes follow change control | every deploy is signed, versioned and recorded; [deploy review](/docs/deploy-review) holds it until approval; projects and users proposed in the hub wait for approval on the server (`bmfk approve`), recorded with who proposed and who approved | your change-control procedure and its records |
 | 6.5.4 — separated roles so only reviewed changes are deployed | reviewers approve with password and 2FA; the archive deployed must match the one reviewed; nobody approves their own proposal or accepts their own upload; `setup.json` bounds where projects may go and what runs after a switch | assigning reviewers and approvers other than the deployer and the proposer |
 | 6.5.6 — test data and accounts removed before production | blue-green lets you test the new version on its own port before switching | your test data management |
+
+### AI assistants and the MCP server
+
+`bmfk mcp` and `bmfk check` are development tools: they run on a developer's machine or in CI, never in the
+cardholder data environment. They are part of the package (no new component to inventory under 6.3.2), read only
+the project folder and the package's docs, write nothing, make no network request and have no access to keys,
+access files, the deployer or production. The assistant that uses them is a separate tool your secure development
+policy has to cover: it sends what it reads to its provider. Details: [AI assistants](/docs/ai-assistants#pci-dss).
 
 ## Access control and authentication
 

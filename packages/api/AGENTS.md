@@ -62,6 +62,11 @@ Initializer([new APIService(getDefaultOptions({ port: 8080, baseEndPoint: "/api/
 - `npx bmfk project init [--db mysql]` — a new service: `src/Main.ts` wired up (logs, API, interceptor, database),
   `src/Config.ts` with deployer placeholders, an example endpoint, `.env`. Use it instead of writing the setup by hand;
   it never overwrites a file.
-- `npx bmfk agents` — writes an `AGENTS.md` for the project that points here.
+- `npx bmfk check [--strict]` — reads the sources and points at what goes against these rules (SQL from request data,
+  secrets, open CORS, public endpoints without a reason, `console.*`, checks the model already does). Run it after
+  changing code; exit code 1 on errors.
+- `npx bmfk mcp` — an MCP server (stdio, read-only) with the docs of the installed version, the project's endpoints,
+  `check`, what a validation model accepts and `DefaultErrors`. `bmfk agents` puts it into `.mcp.json`.
+- `npx bmfk agents` — writes an `AGENTS.md` (and `CLAUDE.md`, `.mcp.json`) for the project that points here.
 - Built-in routes: `<base>doc/html` (API documentation), `<base>sm/html` (monitor), `<base>liveness`,
   `<base>readiness`.
