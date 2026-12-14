@@ -1,0 +1,107 @@
+An AI assistant writes better code with a framework it knows. `{{pkg}}` gives it three things: notes it reads
+before it starts, an MCP server it asks while it works, and a check it runs when it is done. All three come from
+the installed version, so the assistant sees the API you actually have, not one it remembers.
+
+```bash
+npx {{cli}} agents
+```
+
+One command, run in the project, sets up all of it. Run it again after an update: it rewrites only its own parts.
+
+## Notes: AGENTS.md
+
+`{{cli}} agents` adds a section to the project's `AGENTS.md` (read by Copilot, Cursor, Codex and others) and
+imports it from `CLAUDE.md` (Claude Code). The section says the project uses `{{pkg}}`, gives the rules that keep
+code right — validation models, SQL through `REQ_DB`, errors, secrets as placeholders, the safe defaults — and
+points at the full notes: `node_modules/{{pkg}}/AGENTS.md` and the whole documentation as Markdown in
+`node_modules/{{pkg}}/docs/`. The rest of your `AGENTS.md` and `CLAUDE.md` stays as it is.
+
+The site serves the same pages: [/llms.txt](https://bmfk.net/llms.txt), `/llms-full.txt` (everything in one file)
+and `/docs/<page>.md`.
+
+## MCP server: bmfk mcp
+
+`{{cli}} mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server. The assistant starts it in the
+project and calls its tools instead of guessing — what a validation model already checks, which error to throw,
+which endpoints are public.
+
+| Tool | What it answers |
+|---|---|
+| `docs_list`, `docs_get`, `docs_search` | the documentation of the installed `{{pkg}}`, page by page or by search |
+| `project_describe` | the project read from its sources: services, every endpoint with its route, public or not, validated or not, and whether an interceptor is set at all |
+| `check` | `{{cli}} check`, below |
+| `validation_model` | what a model accepts — types, optional fields, allowed values, bounds — and, given a request, whether it passes and why not |
+| `errors_list` | `DefaultErrors`: code, message, HTTP status |
+
+### Connecting it
+
+`{{cli}} agents` (and `{{cli}} project init`) writes the entry into `.mcp.json`; Claude Code asks once before it
+starts a project's server. Other servers in the file stay. For other assistants the entry is the same:
+
+| Assistant | File | Key |
+|---|---|---|
+| Claude Code | `.mcp.json` | `mcpServers` |
+| Cursor | `.cursor/mcp.json` | `mcpServers` |
+| VS Code (Copilot) | `.vscode/mcp.json` | `servers` |
+
+```json
+{ "mcpServers": { "bmfk": { "command": "npx", "args": ["{{cli}}", "mcp"] } } }
+```
+
+### What it can and can't do
+
+<Callout kind="security" title="Read-only, local, no secrets">
+The server reads two places: the project folder and the package's own `docs/`. It writes no file, runs no
+project code (endpoints are read from the source text), opens no port and makes no network request — it talks
+only to the assistant that started it, over stdin and stdout. It has no tool for deploying, keys, `access.json`,
+`deploy.json`, `.env` or the deployer, and no way to reach a server. It adds no dependency: the protocol is
+implemented in the package itself.
+</Callout>
+
+## Checking the code: bmfk check
+
+```bash
+npx {{cli}} check            # --strict: warnings fail too; --json for tools
+```
+
+It reads the sources and points at what goes against the framework:
+
+| Errors | Warnings |
+|---|---|
+| SQL built from request data (`${…}` or `+`) | an endpoint with `ignoreInterceptor: true` and no comment saying why |
+| `dbField(req.data…, { system: true })` — raw SQL from a client | `console.*` instead of `logInfo` / `logWarn` / `logError` |
+| a password, key or token written in the code; a PEM private key | an exception's message or stack sent to the client |
+| CORS `"*"`, `isProductionEnvironment: false`, `trustedProxies` open to everyone | a type or presence check of `req.data` the validation model already does |
+| an import from `{{pkg}}/…` | |
+| `deploy.json` or `.env` not in `.gitignore` | |
+
+Exit code 1 on an error (with `--strict`, on a warning too), so CI can run it next to the tests. A line, or the
+line above it, with `// bmfk-check-ignore <rule> — why` skips that rule there; the reason stays in the code for
+the reviewer. A project made by `{{cli}} project init` passes clean.
+
+<Callout kind="note" title="A net, not a proof">
+The check reads the text; nothing runs. It catches what slips in — the concatenated query, the forgotten
+`console.log`, the key pasted for a quick test — and does not prove the code right. Code review stays.
+</Callout>
+
+## PCI DSS
+
+Neither the MCP server nor the check is part of what runs in production: both are development tools, run on a
+developer's machine or in CI. What an assessor will ask about them, and the answers:
+
+| Question | Answer |
+|---|---|
+| Does it bring a new component into the cardholder data environment? | No. It runs where code is written, not on the servers; the deployed app never starts it. |
+| Does it add a third-party dependency to inventory (6.3.2) and patch (6.3.3)? | No. It is part of `{{pkg}}`, already in your inventory, with no dependency of its own. |
+| Can it reach account data, credentials or production? | No. It reads the project folder and the package's docs, has no network access and no tool for keys, access files, deploy or the deployer. It can't change anything: read-only by design. |
+| Can it be used to change code or configuration behind review? | No. It writes nothing. Changes made by the assistant go through your change control (6.5.1) like any other. |
+| Does it help with requirement 6? | Yes. `{{cli}} check` in CI is a repeatable control for 6.2.4 (injection, secrets, insecure defaults) and supports the code review of 6.2.3 — its findings and `bmfk-check-ignore` reasons are evidence. The MCP server steers the assistant to the framework's validated paths instead of hand-written checks. |
+
+<Callout kind="warn" title="The assistant is yours to assess">
+The tools above keep their own footprint small. The AI assistant is a separate tool: it sends the code it reads to
+its provider. Under your secure development policy (6.2.1, 12.3.4 for hardware and software in use) decide which
+assistants are allowed, on which repositories, and that no account data, keys or production configs are in what
+they can read. Real card numbers don't belong in source code or test fixtures in any case.
+</Callout>
+
+See also [PCI DSS mapping](/docs/pci-dss) and the [security model](/docs/security).

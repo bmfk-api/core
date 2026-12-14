@@ -353,7 +353,9 @@ names of the settings and config keys that changed (never their values).
 | `{{cli}} deploy-key [deploy.json]` | a deploy signing key: private into `deploy.json`, public for `setup.json` |
 | `{{cli}} ms-key` | a signing key pair for [microservice calls](/docs/microservices) |
 | `{{cli}} project init [folder] [--name n] [--port p] [--db mysql]` | a new service from the template: `src/Main.ts` wired up, `Config.ts`, an interceptor, an endpoint, `.env`, `tsconfig.json`, `AGENTS.md`; never overwrites a file |
-| `{{cli}} agents [folder]` | `AGENTS.md` (and `CLAUDE.md`) telling AI assistants how to use `{{pkg}}` in the project |
+| `{{cli}} check [folder] [--json] [--strict]` | what goes against the framework in the sources: SQL from request data, secrets, open CORS, public endpoints without a reason; exit code 1 on errors |
+| `{{cli}} mcp [folder]` | an MCP server on stdio for AI assistants: docs of the installed version, the project's endpoints, `check`, validation models; read-only |
+| `{{cli}} agents [folder]` | `AGENTS.md`, `CLAUDE.md` and `.mcp.json` telling AI assistants how to use `{{pkg}}` in the project |
 | `{{cli}} --version` | this `{{cli}}`'s version, where it is installed (global, project, npx cache), and Node's |
 | `{{cli}} update [--version x.y.z] [--no-restart]` | update the global install and restart this user's deployer onto it (checked by its liveness) |
 | `{{cli}} --as <user> <command> …` | any command as the deployer's user, through sudo, with its own `{{cli}}` and systemd |

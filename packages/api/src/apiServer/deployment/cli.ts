@@ -35,6 +35,8 @@ import { Ps } from "./Ps";
 import { DataMove } from "./DataMove";
 import { Agents } from "./Agents";
 import { ProjectInit } from "./ProjectInit";
+import { Check } from "./Check";
+import { Mcp } from "./Mcp";
 import { RunAs, Update, Version } from "./Update";
 
 function usage(): never {
@@ -56,6 +58,8 @@ function usage(): never {
     console.error("  bmfk deploy-key [deploy.json]             — a signing key pair: private key into deploy.json, public key for setup.json");
     console.error("  bmfk ms-key                               — a signing key pair for a microservice host or caller");
     console.error("  bmfk project init [folder] [--name n] [--port p] [--db mysql] — a new service: src/Main.ts with logs, API, auth, an endpoint; tsconfig, .env, AGENTS.md");
+    console.error("  bmfk check [folder] [--json] [--strict]  — what goes against the framework in the sources: SQL from request data, secrets, open CORS…");
+    console.error("  bmfk mcp [folder]                         — an MCP server on stdio for AI assistants: docs, endpoints, check (read-only)");
     console.error("  bmfk agents [folder]                      — AGENTS.md (+ CLAUDE.md) telling AI assistants how to use @bmfk/api here");
     console.error("  bmfk update [--version x.y.z] [--no-restart] — update the global install and restart this user's deployer onto it");
     console.error("  bmfk --version                            — this bmfk's version, where it is installed (global, project, npx), Node's");
@@ -197,6 +201,16 @@ async function main() {
                 process.exit(1);
             }
             process.exitCode = ProjectInit(rest.slice(1));
+            break;
+        }
+
+        case "check": {
+            process.exitCode = Check(rest);
+            break;
+        }
+
+        case "mcp": {
+            process.exitCode = await Mcp(rest);
             break;
         }
 
