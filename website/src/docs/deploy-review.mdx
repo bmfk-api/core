@@ -5,7 +5,7 @@ production.
 ## Setup
 
 Reviewers are users in the deployer's `setup.json` with `can_review`, a password hash from
-`npx {{cli}} hash-password` and an email. They set up 2FA at the first sign-in; with `hub_access` too, the
+`npx bmfk hash-password` and an email. They set up 2FA at the first sign-in; with `hub_access` too, the
 [deployer's hub](/docs/hub) takes the same password and code.
 
 ```jsonc
@@ -37,7 +37,7 @@ the deployer says so at startup and refuses that project’s uploads until it is
 
 ## How it works
 
-1. **`{{cli}} deploy`** uploads as usual. The archive passes every check and is held. The CLI prints
+1. **`bmfk deploy`** uploads as usual. The archive passes every check and is held. The CLI prints
    `WAITING FOR REVIEW`; production is untouched.
 2. **Each reviewer gets an email** with a personal link, which opens a sign-in with login, password and 2FA.
 3. **The page shows the changes** against the last deployed version: versions, dependency changes (`package.json` and

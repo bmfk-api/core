@@ -8,7 +8,7 @@ something goes wrong. The details of each part are in [Deployer and CLI](/docs/d
   of the deployer's user, started at boot. It receives signed uploads and runs the projects.
 - **One user, `bmfk`** (or the one you chose): owns the deployer, the deployed projects and their processes. No
   password, no sudo; you reach it with SSH or `sudo -iu bmfk`.
-- **The code** of the deployer is the package itself, installed for that user like pm2: `npm i -g {{pkg}}` into
+- **The code** of the deployer is the package itself, installed for that user like pm2: `npm i -g @bmfk/api` into
   `~/.npm-global`. It has no folder of its own.
 
 ## Before you start
@@ -23,7 +23,7 @@ something goes wrong. The details of each part are in [Deployer and CLI](/docs/d
 On a fresh server, as an admin:
 
 ```bash
-sudo npx {{pkg}} deployer-init
+sudo npx @bmfk/api deployer-init
 ```
 
 It asks, shows the commands and runs them after `y`: the user (`bmfk`), linger, the deploy roots (`/var/node`), your
@@ -38,8 +38,8 @@ On a server where the user already exists, as that user:
 ```bash
 npm config set prefix ~/.npm-global            # once, if npm's global folder isn't writable
 echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.profile && . ~/.profile
-npm i -g {{pkg}}
-{{cli}} deployer-init
+npm i -g @bmfk/api
+bmfk deployer-init
 ```
 
 Run it from your home folder. In a folder with `bin/Main.js` (a deployer from before 1.5.2) it sets up that old
@@ -50,13 +50,13 @@ kind of deployer instead.
 | What | Where |
 |---|---|
 | the deployer's settings (port, base path, archive limit, the two folders below) | `~/.bmfk/<name>/deployer.json` |
-| who may do what | `~/.bmfk/<name>/setup/setup.json` (`{{cli}} setup-config`) |
-| one config per project | `~/.bmfk/<name>/projects/<project>.json` (`{{cli}} project-config`) |
+| who may do what | `~/.bmfk/<name>/setup/setup.json` (`bmfk setup-config`) |
+| one config per project | `~/.bmfk/<name>/projects/<project>.json` (`bmfk project-config`) |
 | the deploy journal, reviews, proposals from the hub | `projects/.audit/`, `projects/.review/`, `projects/.pending/` |
 | 2FA of the review page and the hub, and the key it is encrypted with | `projects/.review/reviewers-2fa.json`, `projects/.review/2fa.key` |
 | which blue-green slot is live | `projects/<project>_state_.json` |
 | the systemd unit | `~/.config/systemd/user/bmfk-<name>.service` |
-| the package (its code) | `~/.npm-global/lib/node_modules/{{pkg}}` |
+| the package (its code) | `~/.npm-global/lib/node_modules/@bmfk/api` |
 | each project's data (metrics, threats, secrets file) | `~/.bmfk/<project>/` |
 | the projects' code | inside the deploy roots, e.g. `/var/node/<project>` |
 | nginx configs of the projects | e.g. `/etc/nginx/node-projects/`, root's |
@@ -74,23 +74,23 @@ sudo -iu bmfk                   # or on the server, from your admin account
 ```
 
 - **`-i` matters**: it loads `~/.profile`, where `~/.npm-global/bin` is in `PATH`. With plain `sudo -u bmfk bash`,
-  `{{cli}}` may not be found.
+  `bmfk` may not be found.
 - **`sudo machinectl shell bmfk@`** works too once `systemd-container` is installed (`apt install systemd-container`).
-- **Without switching**: `{{cli}} --as bmfk <command>` runs one command as `bmfk` through sudo, if `{{pkg}}` is
+- **Without switching**: `bmfk --as bmfk <command>` runs one command as `bmfk` through sudo, if `@bmfk/api` is
   installed for your own user too.
 
 ## 4. Everyday commands
 
 ```bash
-{{cli}} --version               # which version, installed where
-{{cli}} ps list                 # the machine, the deployer and every project: state, cpu, memory, version
-{{cli}} ps monit                # the console, like mc: processes, deploys, alerts, backups; keys and mouse, F10 quits
-{{cli}} ps log <name>           # like tail -f: the last 100 lines, then new ones (Ctrl+C); --errors, --since 1h, -n 200
-{{cli}} ps show <name>          # unit, paths, last exit, recent log
-{{cli}} ps restart <name>       # <name>: the name in ps list (deployer, shop), shop-blue, an id, or all
+bmfk --version               # which version, installed where
+bmfk ps list                 # the machine, the deployer and every project: state, cpu, memory, version
+bmfk ps monit                # the console, like mc: processes, deploys, alerts, backups; keys and mouse, F10 quits
+bmfk ps log <name>           # like tail -f: the last 100 lines, then new ones (Ctrl+C); --errors, --since 1h, -n 200
+bmfk ps show <name>          # unit, paths, last exit, recent log
+bmfk ps restart <name>       # <name>: the name in ps list (deployer, shop), shop-blue, an id, or all
 ```
 
-Who deployed, switched or restored what and when: the deploy journal in the hub and the monitor, or `{{cli}} history`
+Who deployed, switched or restored what and when: the deploy journal in the hub and the monitor, or `bmfk history`
 in a project (with its `deploy.json`).
 
 A version in `ps list` marked `↻` is newer on disk than the running process: it was updated or deployed but not
@@ -99,18 +99,18 @@ restarted yet.
 ## 5. Update the deployer
 
 ```bash
-{{cli}} update                  # the newest version; --version x.y.z for a given one
+bmfk update                  # the newest version; --version x.y.z for a given one
 ```
 
 It installs the new version, restarts the deployer and checks that it answers again. The projects keep their own
-copy of `{{pkg}}` (in their `node_modules`) until their next deploy. Avoid updating in the middle of a deploy: the
+copy of `@bmfk/api` (in their `node_modules`) until their next deploy. Avoid updating in the middle of a deploy: the
 restart cuts it short.
 
 **From a version before 1.7.1**, two things are done once by hand:
 
 ```bash
-sudo npx {{pkg}} nginx-init       # as an admin: the nginx configs become root's
-npx {{cli}} encrypt-2fa           # as bmfk, once the projects run 1.7.1 or later too: older 2FA secrets
+sudo npx @bmfk/api nginx-init       # as an admin: the nginx configs become root's
+npx bmfk encrypt-2fa           # as bmfk, once the projects run 1.7.1 or later too: older 2FA secrets
 ```
 
 Both show first what they will do. Why: [nginx and root](/docs/deployer#nginx-and-root),
@@ -120,38 +120,38 @@ warning at the start.
 ## 6. Stop and start
 
 ```bash
-{{cli}} ps stop <name>          # stops it and keeps it from starting at boot
-{{cli}} ps start <name>         # starts it, and at boot again
-{{cli}} ps startup              # what's missing for everything to start after a reboot
+bmfk ps stop <name>          # stops it and keeps it from starting at boot
+bmfk ps start <name>         # starts it, and at boot again
+bmfk ps startup              # what's missing for everything to start after a reboot
 ```
 
 ## 7. People and projects
 
-- **A person who deploys**: on their computer, in the project, `npx {{cli}} deploy-key deploy.json` (the private key
-  stays in `deploy.json`, out of git), then on the server `{{cli}} setup-config` → `1` with the printed public key
+- **A person who deploys**: on their computer, in the project, `npx bmfk deploy-key deploy.json` (the private key
+  stays in `deploy.json`, out of git), then on the server `bmfk setup-config` → `1` with the printed public key
   and `can_deploy`.
-- **A person who reviews or opens the hub**: they run `npx {{cli}} hash-password` on their computer and send you the
-  hash; you check it came from them, then `{{cli}} setup-config` → `1` with the hash (and an email for review). They
+- **A person who reviews or opens the hub**: they run `npx bmfk hash-password` on their computer and send you the
+  hash; you check it came from them, then `bmfk setup-config` → `1` with the hash (and an email for review). They
   sign in to `https://<deployer>/api/hub/html` and set up 2FA within the window you open (30 minutes by default;
   later: `t`). Lost phone: [PCI DSS → Adding a person](/docs/pci-dss#adding-a-person).
-- **A project**: `{{cli}} project-config` on the server: its folder inside the deploy roots, its deployers, its
+- **A project**: `bmfk project-config` on the server: its folder inside the deploy roots, its deployers, its
   config values. Copy the `deploy.json` it prints to the project, add the `privateKey`, then `npm run deploy`.
-- **From the hub**: users with `can_admin` send projects and users for approval; `{{cli}} approve` on the server.
+- **From the hub**: users with `can_admin` send projects and users for approval; `bmfk approve` on the server.
 
 ## 8. When something goes wrong
 
 | What you see | Why, and what to do |
 |---|---|
 | `bmfk: command not found` | not installed for this user, or `~/.npm-global/bin` isn't in `PATH`: use `sudo -iu bmfk` (not `-u`), or install for your user |
-| `npx bmfk …` → `404 Not Found` | the package is `{{pkg}}`: `npx {{pkg}} …`, or install it and use `{{cli}}` |
+| `npx bmfk …` → `404 Not Found` | the package is `@bmfk/api`: `npx @bmfk/api …`, or install it and use `bmfk` |
 | `Failed to connect to bus` | no systemd session for this user: `sudo loginctl enable-linger bmfk`, and switch with `sudo -iu` or SSH |
-| `ps list` shows the deployer under "Not managed here" | it belongs to another user: switch to that user, or `{{cli}} --as <user> ps list`. Don't stop it unless it is an old one |
+| `ps list` shows the deployer under "Not managed here" | it belongs to another user: switch to that user, or `bmfk --as <user> ps list`. Don't stop it unless it is an old one |
 | `port 9915 is in use` | another process holds it; `deployer-init` says whose and offers to stop an old deployer |
-| the deployer doesn't start: `deploy_roots is required` | `{{cli}} setup-config` → `b` |
+| the deployer doesn't start: `deploy_roots is required` | `bmfk setup-config` → `b` |
 | `deployer-init` refuses: Node is inside a home folder | Node from nvm: install it for the whole system |
 | `EACCES` on a deployer file | the file is another user's: run as its owner |
-| `Can't write nginx configs to …` (48), or a `SECURITY` warning about that folder at the start | root's script isn't installed: `sudo npx {{pkg}} nginx-init` |
-| `activate`: the slot was never deployed or its deploy failed (74), nothing listens on its port (75), it isn't ready (76) | deploy the slot again; look at its log: `{{cli}} ps log shop-green`; [what activate checks](/docs/blue-green#what-activate-checks) |
+| `Can't write nginx configs to …` (48), or a `SECURITY` warning about that folder at the start | root's script isn't installed: `sudo npx @bmfk/api nginx-init` |
+| `activate`: the slot was never deployed or its deploy failed (74), nothing listens on its port (75), it isn't ready (76) | deploy the slot again; look at its log: `bmfk ps log shop-green`; [what activate checks](/docs/blue-green#what-activate-checks) |
 | `It isn't known which slot is live` (45) | the project's `_state_.json` is damaged or gone: [write it again](/docs/blue-green#which-slot-is-live) |
 | `the 2FA secret … can't be decrypted` in the log | `2fa.key` is missing or another one: restore it from the backup, or [reset 2FA](/docs/authentication#3-reset-a-users-2fa-lost-phone) |
 | a change of a project config does nothing | the log says why: the file can't be read, or two files have the same `name` |
@@ -163,14 +163,14 @@ The deployer and every project under systemd write to the **systemd journal**; t
 what) is in `projects/.audit/`, and nginx writes `/var/log/nginx/`.
 
 ```bash
-{{cli}} ps log shop                         # one project, as its user
+bmfk ps log shop                         # one project, as its user
 journalctl --user -u bmfk-shop.service      # the same, plain journalctl
 sudo journalctl _UID=$(id -u bmfk) -f       # everything of the deployer's user, from an admin account
 ```
 
 ### Rotation on the server
 
-`sudo npx {{pkg}} deployer-init` asks for the journal's limits and writes them to
+`sudo npx @bmfk/api deployer-init` asks for the journal's limits and writes them to
 `/etc/systemd/journald.conf.d/50-bmfk.conf`, then restarts `systemd-journald`. The defaults:
 
 ```ini
@@ -191,7 +191,7 @@ The limits are for the whole journal of the server, every user's included. By ha
 run `sudo systemctl restart systemd-journald`. Check:
 
 ```bash
-{{cli}} ps startup                          # kept on disk, the limits in force, how much it takes now
+bmfk ps startup                          # kept on disk, the limits in force, how much it takes now
 journalctl --disk-usage
 sudo journalctl --verify                    # the files are intact
 ```
@@ -263,6 +263,6 @@ running as that user, or with your backups.
 
 ## 10. Remove a deployer
 
-As its user: `{{cli}} ps stop <name>` and `rm ~/.config/systemd/user/bmfk-<name>.service`, then
+As its user: `bmfk ps stop <name>` and `rm ~/.config/systemd/user/bmfk-<name>.service`, then
 `systemctl --user daemon-reload`. Its data stays in `~/.bmfk/<name>` until you remove it; the projects keep running
 until you stop them the same way.

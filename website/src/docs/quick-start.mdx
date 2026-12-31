@@ -1,13 +1,13 @@
 ## Install
 
 ```bash
-npm install {{pkg}}
+npm install @bmfk/api
 ```
 
 ## Or start from the template
 
 ```bash
-npx {{cli}} project init                  # in the project's folder; --name, --port, --db mysql
+npx bmfk project init                  # in the project's folder; --name, --port, --db mysql
 npm install && npm run dev
 ```
 
@@ -22,7 +22,7 @@ It writes a service that runs and deploys as it is, and never overwrites a file 
 | `.env` | `NODE_ENV=development`, the port, a random `API_KEY` (mode `600`, not in git) |
 | `tsconfig.json`, `.gitignore` | `src` → `bin`; `.env`, `deploy.json`, `bin/` stay out of git |
 | `package.json` | only what it lacks: `main: bin/Main.js`, `build`, `dev`, `start`, `deploy` |
-| `AGENTS.md`, `CLAUDE.md`, `.mcp.json` | the notes and the MCP server for AI assistants, as `{{cli}} agents` writes them |
+| `AGENTS.md`, `CLAUDE.md`, `.mcp.json` | the notes and the MCP server for AI assistants, as `bmfk agents` writes them |
 
 The sections below build the same thing by hand.
 
@@ -30,7 +30,7 @@ The sections below build the same thing by hand.
 
 ```ts
 // src/Main.ts
-import { APIService, Initializer, LogService, getDefaultLogOptions, getDefaultOptions, logLine } from "{{pkg}}";
+import { APIService, Initializer, LogService, getDefaultLogOptions, getDefaultOptions, logLine } from "@bmfk/api";
 import { ApiKeyInterceptor } from "./auth/ApiKeyInterceptor";
 import { Users } from "./endpoints/Users";
 
@@ -62,7 +62,7 @@ when you have them:
 ```ts
 // src/auth/ApiKeyInterceptor.ts
 import crypto from "crypto";
-import { DefaultErrors, IError, IInterceptor, IRequest } from "{{pkg}}";
+import { DefaultErrors, IError, IInterceptor, IRequest } from "@bmfk/api";
 
 const digest = (key: string) => crypto.createHash("sha256").update(key).digest();
 
@@ -85,7 +85,7 @@ Without an interceptor anyone may call every endpoint; the log says so at the st
 
 ```ts
 // src/endpoints/Users.ts
-import { BaseEndpoint, IRequest, IResponse } from "{{pkg}}";
+import { BaseEndpoint, IRequest, IResponse } from "@bmfk/api";
 
 export class Users extends BaseEndpoint {
   constructor() {
@@ -131,11 +131,11 @@ handler runs.
 ## With an AI assistant
 
 ```bash
-npx {{cli}} agents
+npx bmfk agents
 ```
 
-It tells the assistant how to use `{{pkg}}` (`AGENTS.md`, `CLAUDE.md`) and connects the `bmfk` MCP server
-(`.mcp.json`): the docs of the installed version, your endpoints, what a validation model accepts. `npx {{cli}} check`
+It tells the assistant how to use `@bmfk/api` (`AGENTS.md`, `CLAUDE.md`) and connects the `bmfk` MCP server
+(`.mcp.json`): the docs of the installed version, your endpoints, what a validation model accepts. `npx bmfk check`
 then points at SQL built from request data, secrets in code and the like. Both are read-only and stay on your
 machine — see [AI assistants](/docs/ai-assistants), including what they mean for PCI DSS.
 

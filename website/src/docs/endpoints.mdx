@@ -1,7 +1,7 @@
 An endpoint class groups handlers under one path segment.
 
 ```ts
-import { BaseEndpoint, IRequest, IResponse } from "{{pkg}}";
+import { BaseEndpoint, IRequest, IResponse } from "@bmfk/api";
 
 export class Users extends BaseEndpoint {
   constructor() {
@@ -149,7 +149,7 @@ async add(req: IRequest): Promise<IResponse> {
 Throw or return an error object; both produce the standard error envelope.
 
 ```ts
-import { DefaultErrors } from "{{pkg}}";
+import { DefaultErrors } from "@bmfk/api";
 
 throw { ...DefaultErrors.NOT_FOUND, details: "no such user" };
 // or

@@ -1,5 +1,5 @@
 ```ts
-import { logInfo, logWarn, logError, logCrit } from "{{pkg}}";
+import { logInfo, logWarn, logError, logCrit } from "@bmfk/api";
 
 logInfo("Order created", { orderId, amount });
 ```
@@ -7,7 +7,7 @@ logInfo("Order created", { orderId, amount });
 The log needs a `LogService` with an `output`, started first. Without one only the last 100 entries are kept, in memory:
 
 ```ts
-import { Initializer, LogService, getDefaultLogOptions, logLine } from "{{pkg}}";
+import { Initializer, LogService, getDefaultLogOptions, logLine } from "@bmfk/api";
 
 const logOpt = getDefaultLogOptions();
 // stdout: the systemd journal or pm2 keeps it

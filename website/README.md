@@ -18,9 +18,8 @@ Works on Node 21 and later.
   `<Cards>` and `<Card>` are available without imports.
 - **A new page:** add `src/docs/<slug>.mdx` and an entry in `src/docs/nav.ts`; it then appears in the sidebar,
   the pager and search.
-- **Names:** `src/site.ts` holds the product name, npm package and CLI name. In code blocks and inline code of
-  `.mdx` files, `{{pkg}}`, `{{cli}}` and `{{name}}` are replaced with them at build time, so a rename is a
-  change in one file.
+- **Names:** `src/site.ts` holds the product name, npm package and CLI name for the site's own code. In `.mdx` files
+  write them out (`@bmfk/api`, `bmfk`): GitHub and Context7 show the sources as they are.
 
 ## Deploying
 

@@ -1,6 +1,5 @@
 import GithubSlugger from "github-slugger";
 import { docs, rawDoc } from "../docs/nav";
-import { replaceTokens } from "./remarkSiteTokens";
 
 export interface SearchSection { slug: string, page: string, heading: string, anchor: string, text: string }
 
@@ -12,7 +11,7 @@ function build(): SearchSection[] {
     const slugger = new GithubSlugger();
     let current: SearchSection = { slug: d.slug, page: d.title, heading: d.title, anchor: "", text: d.description };
     let inCode = false;
-    for (const line of replaceTokens(rawDoc(d.slug)).split("\n")) {
+    for (const line of rawDoc(d.slug).split("\n")) {
       if (line.startsWith("```")) { inCode = !inCode; continue; }
       const h = !inCode && /^(#{2,3})\s+(.*)$/.exec(line);
       if (h) {

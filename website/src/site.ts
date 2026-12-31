@@ -1,5 +1,4 @@
-// Names in one place: a rename is a change here, not across the docs.
-// In .mdx files, {{pkg}} / {{cli}} / {{name}} in text and code are replaced at build time (remarkSiteTokens).
+// Names for the site's code. The .mdx files write them out: GitHub and Context7 read the sources as they are.
 export const site = {
   name: "bmfk",
   fullName: "Backend Modular Framework Kit",

@@ -22,7 +22,7 @@ getDefaultOptions({
 ## Events and broadcasting
 
 ```ts
-import { S_WS_ON_CONNECTED, S_WS_ON_MESSAGE, S_WS_ON_CLOSE, REQ_WS_SERVER } from "{{pkg}}";
+import { S_WS_ON_CONNECTED, S_WS_ON_MESSAGE, S_WS_ON_CLOSE, REQ_WS_SERVER } from "@bmfk/api";
 
 S_WS_ON_CONNECTED.subscribe(conn => conn.send({ hello: conn.auth.name }));
 S_WS_ON_MESSAGE.subscribe(({ connection, message }) => { /* … */ });

@@ -8,20 +8,20 @@ only what is signed for it.
 Like pm2: install it globally as the user it will run as, and set it up. It runs as that user.
 
 ```bash
-npm i -g {{pkg}}          # no write access to npm's global folder? npm config set prefix ~/.npm-global
-{{cli}} deployer-init
+npm i -g @bmfk/api          # no write access to npm's global folder? npm config set prefix ~/.npm-global
+bmfk deployer-init
 ```
 
 The deployer has no folder of its own: its settings (`deployer.json`) and `setup.json` live in
 `~/.bmfk/bmfk-deployer`, and its systemd unit runs the installed package. To update it and restart the deployer onto
-the new version: `{{cli}} update`. An admin works with a deployer of another user through `{{cli}} --as <user> …`
-(sudo): `{{cli}} --as bmfk ps list`, `{{cli}} --as bmfk setup-config`, `{{cli}} --as bmfk update`.
+the new version: `bmfk update`. An admin works with a deployer of another user through `bmfk --as <user> …`
+(sudo): `bmfk --as bmfk ps list`, `bmfk --as bmfk setup-config`, `bmfk --as bmfk update`.
 
 On a fresh server, as an admin (Node.js 24+ installed for the whole system, not with nvm), one command makes a
 user of its own for it first:
 
 ```bash
-sudo npx {{pkg}} deployer-init
+sudo npx @bmfk/api deployer-init
 ```
 
 With sudo it first does what only root can, shows it as commands and asks before running them:
@@ -37,7 +37,7 @@ With sudo it first does what only root can, shows it as commands and asks before
 - **the journal's rotation**: kept on disk, a file at most 100 MB and one a day, 2 GB and 90 days in all (asked;
   `/etc/systemd/journald.conf.d/50-bmfk.conf`). Shipping the logs off the server: [the guide](/docs/deployer-guide).
 
-Then, as that user (`runuser`, not ssh), it runs `npm i -g {{pkg}}` and `{{cli}} deployer-init`, with the roots,
+Then, as that user (`runuser`, not ssh), it runs `npm i -g @bmfk/api` and `bmfk deployer-init`, with the roots,
 the nginx folder and the reload command filled in. It writes the deployer's own nginx site, reloads nginx, and at
 the end runs `certbot --nginx` for its domain. Run again, it adds only what is missing. Root writes into the user's
 home only through real folders, never through a symlink.
@@ -46,7 +46,7 @@ A deployer with a folder of its own (`bin/Main.js`, from before 1.5.2) keeps wor
 folder, or given one, sets it up there as before.
 
 It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`; it warns when `/var/bmfk` from
-1.0/1.1 is still in use, see `{{cli}} data move`, and when the user is in `sudo` or `wheel`), asks how to run the
+1.0/1.1 is still in use, see `bmfk data move`, and when the user is in `sudo` or `wheel`), asks how to run the
 deployer, the port, the folders, the first [users](#who-may-do-what-setupjson) and what each may do (deploy with
 a public key, review, open the [hub](/docs/hub) — all optional, they can be added later), the addresses allowed to
 deploy and to open the hub, the deployer's public `https://` address (for
@@ -57,12 +57,12 @@ how it runs — and an old deployer can be stopped for good from there (its unit
 `pm2 delete`); its data stays.
 
 **The public key** is the deploy user's own: each user signs its deploys, and the deployer keeps only the public
-half. On the machine that deploys (CI, a laptop), in the project, `npx {{cli}} deploy-key deploy.json` writes the
+half. On the machine that deploys (CI, a laptop), in the project, `npx bmfk deploy-key deploy.json` writes the
 private key into `deploy.json` (keep it out of git) and prints the public one. Without a key yet, skip it: add
-the user later with `{{cli}} setup-config` → `1` (or `k` for an existing user), or the hub's key button.
+the user later with `bmfk setup-config` → `1` (or `k` for an existing user), or the hub's key button.
 
 - **On Linux the deployer runs as a systemd user unit** by default, `bmfk-deployer.service`: the wizard writes,
-  enables and starts it, then runs `npx {{cli}} ps startup` to check the start at boot. pm2 is not needed then.
+  enables and starts it, then runs `npx bmfk ps startup` to check the start at boot. pm2 is not needed then.
 - **With pm2** (on request, or where systemd's user manager isn't reachable) it writes `ecosystem.config.cjs`
   instead.
 
@@ -86,7 +86,7 @@ One entry per person. What they may do is a flag; what each right needs sits nex
 ```jsonc
 {
   "users": [
-    { "login": "ci", "public_key": "MCowBQYDK2VwAyEA…",                 // from npx {{cli}} deploy-key
+    { "login": "ci", "public_key": "MCowBQYDK2VwAyEA…",                 // from npx bmfk deploy-key
       "can_deploy": true, "can_review": false, "hub_access": false },
     { "login": "igor", "public_key": "MCowBQYDK2VwAyEA…", "password": "scrypt$16384$8$1$…", "email": "igor@example.com",
       "can_deploy": true, "can_review": true, "hub_access": true }
@@ -107,22 +107,22 @@ One entry per person. What they may do is a flag; what each right needs sits nex
 | `can_review` | `password`, `email` | approve or decline uploads — of the projects that list the user in `reviewers` |
 | `hub_access` | `password` | the [hub](/docs/hub): every project, its monitor as admin |
 | `can_admin` | `hub_access` | propose new projects and users (or changes of users) in the hub |
-| `can_approve` | `password` (for the 2FA) | approve or decline those proposals on the server: `npx {{cli}} approve` |
+| `can_approve` | `password` (for the 2FA) | approve or decline those proposals on the server: `npx bmfk approve` |
 
-The first `can_approve` is set by editing `setup.json` on the server (or `{{cli}} setup-config` there); after that,
+The first `can_approve` is set by editing `setup.json` on the server (or `bmfk setup-config` there); after that,
 both rights can also be proposed in the hub and approved like any other.
 
 - **Deploys are signed, only.** `deploy.json` holds the private key; the deployer keeps the public one. A captured
   request can't be replayed or changed, the signature covers the archive's sha256, and the deployer stores no
   secret that deploys. There are no deploy passwords.
-- **One password and one 2FA** for the review page and the hub: a hash the person makes with `npx {{cli}} hash-password`,
+- **One password and one 2FA** for the review page and the hub: a hash the person makes with `npx bmfk hash-password`,
   the 2FA set up from a review link or in the hub within the window `setup-config` opens (`enroll_until`).
 - **`allowed_ips`** is checked before the signature for every deployer call. Other addresses get `403`.
 - **Reloaded on change.** An invalid entry rejects the whole change, and the previous setup stays in force. What
   keeps a user from doing what their flags say (a missing key, email or password) is said in the log.
 - **Failures are explained in the server log**, while the client only gets `Unauthorized`.
 - **A `setup.json` from before 1.5** (`reviewers`, `operators`, `publicKey`, `require_signature`) stops the
-  deployer with the command that converts it: `npx {{cli}} migrate-configs <folder>`.
+  deployer with the command that converts it: `npx bmfk migrate-configs <folder>`.
 
 ### Bounds: where projects may go
 
@@ -143,7 +143,7 @@ both rights can also be proposed in the hub and approved like any other.
   `/boot`, `/proc`, `/sys`, `/dev`, `/run` can be; code can't go below `/etc` or `/root`. A setup with such a
   root is refused as a whole.
 - **Checked everywhere:** at start (in the log), on every deploy, switch and restore (`403`), in the hub, in
-  `{{cli}} project-config` and in `{{cli}} approve`. `{{cli}} setup-config` → `b` sets them; `deployer-init` asks;
+  `bmfk project-config` and in `bmfk approve`. `bmfk setup-config` → `b` sets them; `deployer-init` asks;
   `migrate-configs` takes them from the projects you have, for you to check.
 
 ### nginx and root
@@ -164,7 +164,7 @@ sudo nginx -t && sudo systemctl reload nginx
 ```
 
 <Callout kind="security" title="A server set up before 1.7.1">
-There the folder still belongs to the deployer's user. Run `sudo npx {{pkg}} nginx-init` once: it lists the files root
+There the folder still belongs to the deployer's user. Run `sudo npx @bmfk/api nginx-init` once: it lists the files root
 didn't write, for you to look through, shows every command and asks first. Nothing is moved or reworded, and the deployer
 needs no restart. Until then it works as before and warns about it at its start. Do two deployers share the folder? Run it
 for the user of each: once the folder is root's, a deployer without the script can't switch its projects.
@@ -177,7 +177,7 @@ password or email of one) **for approval**. Nothing changes yet: the proposal wa
 `<projects_path>/.pending/` (`600`), a folder the deployer never reads. On the server:
 
 ```bash
-npx {{cli}} approve          # in the deployer's folder
+npx bmfk approve          # in the deployer's folder
 ```
 
 It asks your login (a user with `can_approve`) and your 2FA code — the one of the hub and the review page; a code
@@ -206,7 +206,7 @@ The bot must be a member of the chat. The token is a secret: keep `setup.json` a
 leaks, revoke it in @BotFather. It is sent only to `api.telegram.org` and never written to logs or the
 monitor's journal. Changes apply without a restart; a failed send is logged and never stops a deploy.
 
-`npx {{cli}} setup-config <folder>` adds, changes and removes users and what they may do, and the allowed
+`npx bmfk setup-config <folder>` adds, changes and removes users and what they may do, and the allowed
 addresses, from a menu, and hashes passwords for you.
 
 <Callout kind="warn" title="Behind nginx">
@@ -216,7 +216,7 @@ Pass the real client address: `proxy_set_header X-Real-IP $remote_addr;`. Never 
 
 ### A project config
 
-`npx {{cli}} project-config` asks for everything, generates the token, takes config values as hidden input,
+`npx bmfk project-config` asks for everything, generates the token, takes config values as hidden input,
 checks the result against the deployer’s schema and saves both the project config and a matching
 `deploy.json` with permissions `600`. Run in the deployer's folder, it lists the users of `setup.json` who may
 deploy and review, to pick by number, and takes the upload address from `review_url`. The [config generator](/configure) makes the same files in the browser.
@@ -225,7 +225,7 @@ deploy and review, to pick by number, and takes the upload address from `review_
 {
   "name": "my-service",
   "destination": "/var/node/my-service",
-  "token": "scrypt$16384$8$1$…",   // hash of the project token: npx {{cli}} project-token
+  "token": "scrypt$16384$8$1$…",   // hash of the project token: npx bmfk project-token
   "unpack": true, "install": true,
   "runner": "systemd",  // or "pm2", or "none" for files only: see Processes
   "backup": true,     // copy the current version aside before each deploy
@@ -245,13 +245,13 @@ deploy and review, to pick by number, and takes the upload address from `review_
   request for that project rather than letting it through.
 - **`reviewers`** (and `review`) make uploads wait for approval: see [Deploy review](/docs/deploy-review).
 - **A config from before 1.5** (`users`, `review.reviewers`) is ignored, with the command that converts it in the
-  log: `npx {{cli}} migrate-configs <folder>`.
+  log: `npx bmfk migrate-configs <folder>`.
 
 The `name` becomes the deployed `package.json` name, the data folder `~/.bmfk/<name>` and part of the
 state, backup, unit and secrets file names. So it is restricted: lowercase letters, digits, `.`, `_` and `-`,
 starting with a letter or digit, up to 100 characters — for example `api.gateway.example.com`. A
 project config with any other name is ignored, with an error in the deployer's log;
-`{{cli}} migrate-configs` lists such configs too.
+`bmfk migrate-configs` lists such configs too.
 
 **Which files are read:** every `*.json` in the projects folder that has a `name`; not `shop.json.bak`, nor files that
 start with a dot. The folder is watched, and a change applies without a restart. A file that can't be read (a typo, a
@@ -293,9 +293,9 @@ Create `deploy.json`, or a `deploy/` folder with one config per target. Keep it 
 {
   "name": "my-service",
   "host": "https://deployer.example.com/api/pckg/add",
-  "token": "<project token, printed by npx {{cli}} project-token>",
+  "token": "<project token, printed by npx bmfk project-token>",
   "username": "ci",
-  "privateKey": "<from npx {{cli}} deploy-key>",
+  "privateKey": "<from npx bmfk deploy-key>",
   "includes": ["certs", { "src": "assets/logo.png", "dest": "bin/logo.png" }],
   "excludes": ["*.map"],
   "bundle": true,
@@ -305,11 +305,11 @@ Create `deploy.json`, or a `deploy/` folder with one config per target. Keep it 
 
 ```json
 "scripts": {
-  "deploy":   "{{cli}} deploy",
-  "activate": "{{cli}} activate",
-  "status":   "{{cli}} status",
-  "backups":  "{{cli}} backups",
-  "restore":  "{{cli}} restore"
+  "deploy":   "bmfk deploy",
+  "activate": "bmfk activate",
+  "status":   "bmfk status",
+  "backups":  "bmfk backups",
+  "restore":  "bmfk restore"
 }
 ```
 
@@ -353,7 +353,7 @@ names of the settings and config keys that changed (never their values).
 
 - **Where:** `<projects_path>/.audit/deploys-YYYY-MM.jsonl`, one line per event, mode `600`. Append-only: the
   deployer never rewrites or deletes it. Months older than the last three are gzipped and kept.
-- **Reading it:** `npx {{cli}} history` (the project of `deploy.json`; `--all` for every project you may deploy, `-n 100`
+- **Reading it:** `npx bmfk history` (the project of `deploy.json`; `--all` for every project you may deploy, `-n 100`
   for more), the **Deploys** page of the deployer's own [monitor](/docs/monitor) (roles `it` and `admin`), and
   the [hub](/docs/hub), where an operator sees the journal of their projects.
 - **Keep a copy elsewhere** for PCI DSS 10.3.3: ship `.audit/` to your central log store.
@@ -362,34 +362,34 @@ names of the settings and config keys that changed (never their values).
 
 | Command | What it does |
 |---|---|
-| `{{cli}} wizards` | list every interactive wizard and run one |
-| `{{cli}} deployer-init [folder]` | set up a deployer on this server: service, systemd unit or pm2 file, `setup.json`, nginx block; with sudo also its user, roots, SSH keys, nginx folder and reload rule |
-| `sudo npx {{pkg}} nginx-init` | a deployer set up before 1.7.1: its nginx configs become root's, see [nginx and root](#nginx-and-root) |
-| `{{cli}} ps …` | the processes under systemd: list, logs, restart, start at boot — see [Processes](/docs/processes#bmfk-ps) |
-| `{{cli}} data move [--yes]` | move data folders from `/var/bmfk` (1.0/1.1) to `~/.bmfk`, see [Data folder](/docs/options#data-folder) |
-| `{{cli}} encrypt-2fa [file…] [--decrypt] [--yes]` | encrypt the 2FA secrets enrolled before 1.7.1, see [Authentication](/docs/authentication#2fa-secrets-on-the-disk) |
-| `{{cli}} deploy [config]` | build and upload the project |
-| `{{cli}} activate [config] [blue\|green] [--force]` | switch traffic to a slot; `--force`: even if it [isn't ready](/docs/blue-green#what-activate-checks) |
-| `{{cli}} status [config]` | active and last deployed slot, recent history |
-| `{{cli}} history [config] [--all] [-n N]` | the deploy journal: who deployed, switched, restored what and when |
-| `{{cli}} backups [config]` | list backups |
-| `{{cli}} restore [config] [backup] [--yes]` | restore a backup |
-| `{{cli}} hash-password` | hash a password for the monitor or a `setup.json` user |
-| `{{cli}} project-token [--hash]` | a project token and its hash, or hash an existing one |
-| `{{cli}} project-config` | build a project config step by step, plus a `deploy.json` |
-| `{{cli}} access-config [file]` | create or edit `access.json` |
-| `{{cli}} migrate-configs [folder] [--yes]` | convert `setup.json` and project configs to the 1.5 format and hash plain-text secrets, in place |
-| `{{cli}} setup-config [file\|folder]` | edit `setup.json`: users and what they may do, keys, passwords, bounds, allowed IPs, the hub's addresses |
-| `{{cli}} approve [folder]` | approve or decline projects and users proposed in the hub (`can_approve` + 2FA) |
-| `{{cli}} deploy-key [deploy.json]` | a deploy signing key: private into `deploy.json`, public for `setup.json` |
-| `{{cli}} ms-key` | a signing key pair for [microservice calls](/docs/microservices) |
-| `{{cli}} project init [folder] [--name n] [--port p] [--db mysql]` | a new service from the template: `src/Main.ts` wired up, `Config.ts`, an interceptor, an endpoint, `.env`, `tsconfig.json`, `AGENTS.md`; never overwrites a file |
-| `{{cli}} check [folder] [--json] [--strict]` | what goes against the framework in the sources: SQL from request data, secrets, open CORS, an API without an interceptor, public endpoints without a reason; exit code 1 on errors |
-| `{{cli}} mcp [folder]` | an MCP server on stdio for AI assistants: docs of the installed version, the project's endpoints, `check`, validation models; read-only |
-| `{{cli}} agents [folder]` | `AGENTS.md`, `CLAUDE.md` and `.mcp.json` telling AI assistants how to use `{{pkg}}` in the project |
-| `{{cli}} --version` | this `{{cli}}`'s version, where it is installed (global, project, npx cache), and Node's |
-| `{{cli}} update [--version x.y.z] [--no-restart]` | update the global install and restart this user's deployer onto it (checked by its liveness) |
-| `{{cli}} --as <user> <command> …` | any command as the deployer's user, through sudo, with its own `{{cli}}` and systemd |
+| `bmfk wizards` | list every interactive wizard and run one |
+| `bmfk deployer-init [folder]` | set up a deployer on this server: service, systemd unit or pm2 file, `setup.json`, nginx block; with sudo also its user, roots, SSH keys, nginx folder and reload rule |
+| `sudo npx @bmfk/api nginx-init` | a deployer set up before 1.7.1: its nginx configs become root's, see [nginx and root](#nginx-and-root) |
+| `bmfk ps …` | the processes under systemd: list, logs, restart, start at boot — see [Processes](/docs/processes#bmfk-ps) |
+| `bmfk data move [--yes]` | move data folders from `/var/bmfk` (1.0/1.1) to `~/.bmfk`, see [Data folder](/docs/options#data-folder) |
+| `bmfk encrypt-2fa [file…] [--decrypt] [--yes]` | encrypt the 2FA secrets enrolled before 1.7.1, see [Authentication](/docs/authentication#2fa-secrets-on-the-disk) |
+| `bmfk deploy [config]` | build and upload the project |
+| `bmfk activate [config] [blue\|green] [--force]` | switch traffic to a slot; `--force`: even if it [isn't ready](/docs/blue-green#what-activate-checks) |
+| `bmfk status [config]` | active and last deployed slot, recent history |
+| `bmfk history [config] [--all] [-n N]` | the deploy journal: who deployed, switched, restored what and when |
+| `bmfk backups [config]` | list backups |
+| `bmfk restore [config] [backup] [--yes]` | restore a backup |
+| `bmfk hash-password` | hash a password for the monitor or a `setup.json` user |
+| `bmfk project-token [--hash]` | a project token and its hash, or hash an existing one |
+| `bmfk project-config` | build a project config step by step, plus a `deploy.json` |
+| `bmfk access-config [file]` | create or edit `access.json` |
+| `bmfk migrate-configs [folder] [--yes]` | convert `setup.json` and project configs to the 1.5 format and hash plain-text secrets, in place |
+| `bmfk setup-config [file\|folder]` | edit `setup.json`: users and what they may do, keys, passwords, bounds, allowed IPs, the hub's addresses |
+| `bmfk approve [folder]` | approve or decline projects and users proposed in the hub (`can_approve` + 2FA) |
+| `bmfk deploy-key [deploy.json]` | a deploy signing key: private into `deploy.json`, public for `setup.json` |
+| `bmfk ms-key` | a signing key pair for [microservice calls](/docs/microservices) |
+| `bmfk project init [folder] [--name n] [--port p] [--db mysql]` | a new service from the template: `src/Main.ts` wired up, `Config.ts`, an interceptor, an endpoint, `.env`, `tsconfig.json`, `AGENTS.md`; never overwrites a file |
+| `bmfk check [folder] [--json] [--strict]` | what goes against the framework in the sources: SQL from request data, secrets, open CORS, an API without an interceptor, public endpoints without a reason; exit code 1 on errors |
+| `bmfk mcp [folder]` | an MCP server on stdio for AI assistants: docs of the installed version, the project's endpoints, `check`, validation models; read-only |
+| `bmfk agents [folder]` | `AGENTS.md`, `CLAUDE.md` and `.mcp.json` telling AI assistants how to use `@bmfk/api` in the project |
+| `bmfk --version` | this `bmfk`'s version, where it is installed (global, project, npx cache), and Node's |
+| `bmfk update [--version x.y.z] [--no-restart]` | update the global install and restart this user's deployer onto it (checked by its liveness) |
+| `bmfk --as <user> <command> …` | any command as the deployer's user, through sudo, with its own `bmfk` and systemd |
 
 To pass a config path through npm, use `--`: `npm run deploy -- deploy/prod.json`.
 
