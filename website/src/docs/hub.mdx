@@ -4,7 +4,7 @@ replaces the 2FA code.
 
 It lives on the deployer itself, at `<baseEndPoint>hub/html` — for example
 `https://deployer.example.com/api/hub/html`. Nothing is sent anywhere else. Behind nginx it needs its own
-`location <baseEndPoint>hub/` with `proxy_set_header Host $host;` — the block `{{cli}} deployer-init` prints has it.
+`location <baseEndPoint>hub/` with `proxy_set_header Host $host;` — the block `bmfk deployer-init` prints has it.
 
 **Who may open it** is `hub_allowed_ips` in `setup.json` — IPs and CIDR subnets, typically the office and the VPN:
 
@@ -80,14 +80,14 @@ Users in `setup.json` with `hub_access` and a password:
 ]
 ```
 
-- **`password`** is a hash from `npx {{cli}} hash-password`. Plain text is refused, with an error in the log.
+- **`password`** is a hash from `npx bmfk hash-password`. Plain text is refused, with an error in the log.
 - **Every project, as admin.** The hub shows every project of the deployer and opens each monitor with the
   `admin` role. Give `hub_access` only to people who may see and manage every project; for a narrower view, give
   them a monitor account of that app instead.
 - **Changes apply at once.** A user who loses `hub_access` (or is removed), or whose password or 2FA changes, is signed
   out on the next request — of the hub and of the monitors opened from it.
 
-`npx {{cli}} setup-config` adds users and changes what they may do from a menu, and the
+`npx bmfk setup-config` adds users and changes what they may do from a menu, and the
 [config generator](/configure) has them in its deployer setup tab.
 
 ### Sign-in

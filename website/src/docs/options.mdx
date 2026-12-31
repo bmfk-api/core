@@ -54,7 +54,7 @@ What has to survive restarts and deploys lives in one folder per project, outsid
   2. `/var/bmfk` — the default of 1.0 and 1.1 — while it holds a project folder this user can write to (said
      once at startup);
   3. `~/.bmfk`; `/var/bmfk` for a user without a home folder.
-- **Moving from `/var/bmfk`.** `npx {{cli}} data move` moves the folders to `~/.bmfk` and leaves a link in place
+- **Moving from `/var/bmfk`.** `npx bmfk data move` moves the folders to `~/.bmfk` and leaves a link in place
   of each, so paths already written into deployed code keep working. Deploy each project once afterwards.
 
 - **The project name is the deployer's.** On every deploy the deployer writes its project name into

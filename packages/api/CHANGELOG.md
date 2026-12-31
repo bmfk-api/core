@@ -8,6 +8,9 @@ published: its changes are here.
 
 ### Security
 
+Advisory: [GHSA-gj5x-3jg7-86r4](https://github.com/bmfk-api/core/security/advisories/GHSA-gj5x-3jg7-86r4), every version before
+1.7.1.
+
 - **An object from a request could change an SQL query** in two places: in the `fields` nested in a
   `dbField("…", { system: true, fields })` fragment, and in `DBService.escape()`. mysql2 writes an object as
   `column = value` pairs, so `{ "password": 1 }` in place of a password made a condition that is true for every row. An

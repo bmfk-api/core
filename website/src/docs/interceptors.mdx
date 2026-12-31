@@ -2,7 +2,7 @@ An interceptor runs before every endpoint that doesn’t set `ignoreInterceptor`
 identity, or an error.
 
 ```ts
-import { IInterceptor, IRequest, DefaultErrors, getDefaultOptions } from "{{pkg}}";
+import { IInterceptor, IRequest, DefaultErrors, getDefaultOptions } from "@bmfk/api";
 
 class SessionInterceptor implements IInterceptor<{ userId: number }> {
   async intercept(req: IRequest) {
@@ -18,7 +18,7 @@ getDefaultOptions({ interceptor: new SessionInterceptor(), /* … */ });
 The type of `interceptorResult` follows from the interceptor passed to `getDefaultOptions`.
 
 <Callout kind="warn" title="Without an interceptor the API is open">
-Anyone may then call every endpoint. The log says so at the start and names them, and `npx {{cli}} check` reports it as
+Anyone may then call every endpoint. The log says so at the start and names them, and `npx bmfk check` reports it as
 `no-interceptor`. Put `ignoreInterceptor: true` on the endpoints that are meant to be public. For a service that is open on
 purpose, say why where it is made: `// bmfk-check-ignore no-interceptor — behind the gateway only`.
 </Callout>
@@ -60,7 +60,7 @@ kept in the memory of the process that got the request: several copies of a serv
 ### InterceptorSignedAuth
 
 ```ts
-import { InterceptorSignedAuth } from "{{pkg}}";
+import { InterceptorSignedAuth } from "@bmfk/api";
 
 // server: public keys by key id
 const interceptor = new InterceptorSignedAuth(kid => partners[kid]?.publicKey);
@@ -101,7 +101,7 @@ For partners that sign with a shared HMAC key. A key is hex, at least 16 bytes
 (`crypto.randomBytes(32).toString("hex")`); anything else fails at startup.
 
 ```ts
-import { InterceptorPayAuth } from "{{pkg}}";
+import { InterceptorPayAuth } from "@bmfk/api";
 
 // server: keys by key id
 const interceptor = new InterceptorPayAuth([{ kid: "partner-1", key: process.env.PARTNER_1_KEY! }]);

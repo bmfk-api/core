@@ -27,14 +27,13 @@ function nav() {
 const unescapeAttr = s => s.replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 const LABEL = { note: "Note", warn: "Warning", security: "Security", tip: "Tip" };
 
-/** One page: tokens replaced, the site's components as Markdown, links through `link(slug, hash)`. */
+/** One page: the site's components as Markdown, links through `link(slug, hash)`. */
 export function toMarkdown(mdx, site, link) {
-  const tokens = s => s.replace(/\{\{(pkg|cli|name)\}\}/g, (_, k) => site[k]);
   const links = s => s.replace(/\]\(\/docs\/([a-z0-9-]+)(#[^)]*)?\)/g, (_, slug, hash) => `](${link(slug, hash ?? "")})`)
     .replace(/\]\(\/configure\)/g, `](${site.url}/configure)`);
   const out = [];
   let code = false, callout = false;
-  for (const line of tokens(mdx).split("\n")) {
+  for (const line of mdx.split("\n")) {
     if (/^\s*```/.test(line)) { code = !code; out.push(callout ? "> " + line : line); continue; }
     if (code) { out.push(callout ? "> " + line : line); continue; }
     const open = line.match(/^<Callout kind="(\w+)"(?: title="([^"]*)")?>\s*$/);

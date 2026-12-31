@@ -17,7 +17,7 @@ This page is about the built-in consoles.
 Monitor and deployer configs store a salted scrypt hash, never the password itself.
 
 ```text
-$ npx {{cli}} hash-password
+$ npx bmfk hash-password
 
 Hash a password  (access.json monitor users, setup.json users)
 Login: ops
@@ -141,7 +141,7 @@ login, so that a secret copied to another login is refused.
 
 <Callout kind="note" title="Enrolled before 1.7.1">
 Such a store stays plain, with a warning at every start, because an older version in the other blue-green slot can't read
-encrypted secrets. Once every app and the deployer run 1.7.1 or later, run `npx {{cli}} encrypt-2fa` as the user they run
+encrypted secrets. Once every app and the deployer run 1.7.1 or later, run `npx bmfk encrypt-2fa` as the user they run
 as. It shows the files first; nobody enrolls again and nobody is signed out. `--decrypt` is the way back.
 </Callout>
 
@@ -158,11 +158,11 @@ remove that entry to reset a partner's 2FA.
   the review page and the hub (see [Deployer](/docs/deployer#who-may-do-what-setupjson)). It holds no secret that deploys.
 - **Per project.** Its `deployers` lists who may deploy it; nobody else can.
 - **Addresses.** `allowed_ips` in `setup.json` limits which addresses can reach the deployer at all.
-- **Client.** `deploy.json` holds the login and the private key (`npx {{cli}} deploy-key deploy.json`). The file
+- **Client.** `deploy.json` holds the login and the private key (`npx bmfk deploy-key deploy.json`). The file
   can deploy on its own: never share or commit it.
 - **On the wire.** `Authorization: Signature kid=…, ts=…, nonce=…, digest=…, sig=…`, good for one request and
   five minutes, covering the project, the fields and the archive. Unsigned requests are refused.
 - **Project token.** Deploying, switching and restoring also need the project’s own token, stored on the server
-  only as a hash: `npx {{cli}} project-token`.
+  only as a hash: `npx bmfk project-token`.
 
 See [Deployer and CLI](/docs/deployer).

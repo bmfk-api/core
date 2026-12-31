@@ -6,7 +6,6 @@ import rehypeSlug from "rehype-slug";
 import rehypeShikiFromHighlighter from "@shikijs/rehype/core";
 import { createHighlighter } from "shiki";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
-import { remarkSiteTokens } from "./src/lib/remarkSiteTokens";
 
 // The JavaScript regex engine instead of the WASM one: same output, and it runs on Node 21 too.
 const highlighter = await createHighlighter({
@@ -16,7 +15,7 @@ const highlighter = await createHighlighter({
 });
 
 const mdxPlugin = mdx({
-  remarkPlugins: [remarkGfm, remarkSiteTokens],
+  remarkPlugins: [remarkGfm],
   rehypePlugins: [
     rehypeSlug,
     // Highlighted at build time: no highlighter ships to the browser.

@@ -2,7 +2,7 @@
 request; nothing imports the database code.
 
 ```ts
-import { DBService, Initializer } from "{{pkg}}";
+import { DBService, Initializer } from "@bmfk/api";
 
 const db = new DBService({
   id: "main",
@@ -82,7 +82,7 @@ database that has data, look in which zone its dates were written.
 ## Queries
 
 ```ts
-import { REQ_DB, dbField } from "{{pkg}}";
+import { REQ_DB, dbField } from "@bmfk/api";
 
 const r = await REQ_DB.request({
   query: "SELECT id, email FROM users WHERE id = @id AND status = @status",
@@ -142,7 +142,7 @@ Column names are always quoted, even when they come from request data.
 ## Transactions
 
 ```ts
-import { REQ_DB, REQ_DB_TBEGIN, REQ_DB_TCOMMIT, REQ_DB_TROLLBACK } from "{{pkg}}";
+import { REQ_DB, REQ_DB_TBEGIN, REQ_DB_TCOMMIT, REQ_DB_TROLLBACK } from "@bmfk/api";
 
 const begin = await REQ_DB_TBEGIN.request({ dbid: "main", throwable: true });
 const trxid = begin.data.transactionId;

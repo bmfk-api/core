@@ -2,7 +2,7 @@ Services talk to each other through signals and requests instead of importing ea
 services work the same way: `REQ_DB`, `REQ_MICROSERVICE_CALL`, `REQ_HTTP_SERVER` are requests you can call.
 
 ```ts
-import { Signal, Req } from "{{pkg}}";
+import { Signal, Req } from "@bmfk/api";
 
 export const S_ORDER_PAID = new Signal<Order>("S_ORDER_PAID");          // one-to-many notification
 export const REQ_RATE = new Req<string, number>(undefined, "REQ_RATE");  // one worker answers

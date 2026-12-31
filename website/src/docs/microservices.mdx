@@ -5,7 +5,7 @@ signs each answer, and each side holds only the other’s public key.
 ## Keys
 
 ```bash
-npx {{cli}} ms-key
+npx bmfk ms-key
 ```
 
 prints a new pair. Make one for the host and one for every caller.
@@ -22,7 +22,7 @@ Keep private keys in a [secrets file](/docs/deployer#keeping-secrets-out-of-the-
 ## Host
 
 ```ts
-import { MicroserviceHost } from "{{pkg}}";
+import { MicroserviceHost } from "@bmfk/api";
 
 new MicroserviceHost({
   id: "crm",
@@ -38,7 +38,7 @@ new MicroserviceHost({
 ## Caller
 
 ```ts
-import { MicroserviceClient, REQ_MICROSERVICE_CALL } from "{{pkg}}";
+import { MicroserviceClient, REQ_MICROSERVICE_CALL } from "@bmfk/api";
 
 new MicroserviceClient({
   id: "crm",
@@ -113,7 +113,7 @@ The default store is the memory of one process. Blue-green slots, pm2 instances 
 each other's operations, so a repeat that reaches another of them runs again. Give them one store, in a database they share:
 
 ```ts
-import { IMicroserviceJob, IMicroserviceJobStore, REQ_DB } from "{{pkg}}";
+import { IMicroserviceJob, IMicroserviceJobStore, REQ_DB } from "@bmfk/api";
 
 class DbJobStore implements IMicroserviceJobStore {
   // Processes writing one row at once may meet in a deadlock. MySQL has written nothing then: the same query again.

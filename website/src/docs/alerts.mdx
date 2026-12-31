@@ -22,7 +22,7 @@ Telegram and the project's emails.
 ## In the app
 
 ```ts
-import { S_ALERT, Alerts } from "{{pkg}}";
+import { S_ALERT, Alerts } from "@bmfk/api";
 
 S_ALERT.subscribe(a => {
   if (a.kind === "db-down") a.state === "open" ? queue.pause() : queue.resume();
@@ -62,7 +62,7 @@ quietest hour you still care about.
 
 The deployer reads the alerts of each project it runs (under systemd or pm2) over the
 [control channel](/docs/processes#control-channel) every 15 seconds, so the app needs no address, token or
-outgoing connection for them. It needs `"watchdog": true` in `setup.json`, which `{{cli}} deployer-init` writes.
+outgoing connection for them. It needs `"watchdog": true` in `setup.json`, which `bmfk deployer-init` writes.
 
 - **Where:** the Telegram chat of `setup.json` and the project's `email` list (through `notifier`).
 - **What:** `⚠️ shop — alert: CPU 97% of a core for 5 min (threshold 90%)`, and later

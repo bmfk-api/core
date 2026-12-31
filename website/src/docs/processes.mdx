@@ -36,7 +36,7 @@ change of the `systemd` block applies with the next deploy.
 - **Values are never escaped into the unit.** Anything that would need it — spaces, quotes, `%`, `$`, control
   characters — is refused before anything is written, with the reason in the deploy's answer.
 - **The sandbox:** system and home folders read-only, a private `/tmp`, writable only the deploy folder and the
-  project's data folder, `NoNewPrivileges`. It needs user namespaces; `npx {{cli}} ps startup` checks them and warns
+  project's data folder, `NoNewPrivileges`. It needs user namespaces; `npx bmfk ps startup` checks them and warns
   when AppArmor restricts them. Turn it off (`"sandbox": false`) only where the kernel forbids them.
 - **Same user.** The unit runs as the deployer's user, so it reads the [secrets file](/docs/deployer#keeping-secrets-out-of-the-deployed-code)
   the deployer wrote. No sudo is involved.
@@ -62,7 +62,7 @@ empty.
 - **What it doesn't cover:** the processes still belong to one user, so they can send signals to each other, read each
   other's journal and reach each other's ports on localhost. Where that matters, use another user or another server.
 - **It needs the sandbox** (and so user namespaces), and the systemd runner: a project under pm2 can't be isolated.
-- `npx {{cli}} ps show <name>` says whether a process is isolated.
+- `npx bmfk ps show <name>` says whether a process is isolated.
 
 ### Start at boot
 
@@ -72,9 +72,9 @@ User units start at boot only when the user has *linger*. Once per server, as an
 sudo loginctl enable-linger <deployer user>
 ```
 
-`npx {{cli}} ps startup` checks everything a start at boot needs — linger, a journal kept on disk (and its limits), the user's
+`npx bmfk ps startup` checks everything a start at boot needs — linger, a journal kept on disk (and its limits), the user's
 systemd reachable, user namespaces — and prints the commands that fix what is missing. It never runs sudo itself.
-`npx {{cli}} ps boot-check` lists what starts after a reboot.
+`npx bmfk ps boot-check` lists what starts after a reboot.
 
 <Callout kind="note" title="Log in as the user">
 `systemctl --user` and `bmfk ps` need the user's systemd manager: with linger it runs from boot. Connect as that
@@ -88,14 +88,14 @@ the deployer is down, and touches only `bmfk-*` units.
 
 | Command | What it does |
 |---|---|
-| `{{cli}} ps [list]` | the machine on top (load, memory, disk); then a table: id, project, slot, state, pid, uptime, restarts, cpu and memory with bars, threads, port, start at boot; requests and 5xx per minute, event loop delay, heap; then pm2's processes, if any, and "not managed here": bmfk units of other users (an old deployer) or without a unit file, with the command that stops each |
-| `{{cli}} ps watch [-i 2]` | the list, redrawn until Ctrl+C |
-| `{{cli}} ps monit` | the server's console in the manner of Midnight Commander, with keyboard and mouse — see below |
-| `{{cli}} ps log <id\|name\|all> [-n 100] [--no-follow] [--errors] [--since 1h]` | the journal of a process, like `tail -f`: the last 100 lines, then new ones (`--no-follow` to just print them) |
-| `{{cli}} ps show <id\|name>` | unit, paths, state, last exit, peak memory, disk I/O, version, live or standby, log level, readiness checks with reasons, recent log |
-| `{{cli}} ps start\|stop\|restart <id\|name\|all>` | `stop` also keeps it from starting at boot; `start` undoes that |
-| `{{cli}} ps loglevel <id\|name\|all> [level]` | show or change the log level, until the next restart |
-| `{{cli}} ps startup` / `boot-check` | what a start at boot needs / what starts after a reboot |
+| `bmfk ps [list]` | the machine on top (load, memory, disk); then a table: id, project, slot, state, pid, uptime, restarts, cpu and memory with bars, threads, port, start at boot; requests and 5xx per minute, event loop delay, heap; then pm2's processes, if any, and "not managed here": bmfk units of other users (an old deployer) or without a unit file, with the command that stops each |
+| `bmfk ps watch [-i 2]` | the list, redrawn until Ctrl+C |
+| `bmfk ps monit` | the server's console in the manner of Midnight Commander, with keyboard and mouse — see below |
+| `bmfk ps log <id\|name\|all> [-n 100] [--no-follow] [--errors] [--since 1h]` | the journal of a process, like `tail -f`: the last 100 lines, then new ones (`--no-follow` to just print them) |
+| `bmfk ps show <id\|name>` | unit, paths, state, last exit, peak memory, disk I/O, version, live or standby, log level, readiness checks with reasons, recent log |
+| `bmfk ps start\|stop\|restart <id\|name\|all>` | `stop` also keeps it from starting at boot; `start` undoes that |
+| `bmfk ps loglevel <id\|name\|all> [level]` | show or change the log level, until the next restart |
+| `bmfk ps startup` / `boot-check` | what a start at boot needs / what starts after a reboot |
 
 Ids are kept in the units and don't change between deploys. A project name means both of its slots
 (`shop`), a process name one slot (`shop-blue`).
@@ -165,7 +165,7 @@ under pm2.
 checks for what the app can't serve without:
 
 ```ts
-import { APIService } from "{{pkg}}";
+import { APIService } from "@bmfk/api";
 
 const remove = APIService.addReadinessCheck("db", async () => { await db.query("SELECT 1"); return true; });
 ```
@@ -192,7 +192,7 @@ and the `journal` source in the [monitor](/docs/monitor). For the journal to kno
 with `logLine`:
 
 ```ts
-import { LogService, getDefaultLogOptions, logLine } from "{{pkg}}";
+import { LogService, getDefaultLogOptions, logLine } from "@bmfk/api";
 
 const logOpt = getDefaultLogOptions();
 logOpt.output = item => console.log(logLine(item));   // "<4>2026-11-27 10:00:00 WARN …" under systemd
