@@ -132,7 +132,7 @@ const HandlerRow = ({ h }: { h: IInventoryHandler }) => (
 			<FlagChip label="stream" active={h.asStream} color="#80FFDB" />
 			<FlagChip label="no-doc" active={h.ignoreInDocumentation} />
 			<FlagChip label="no-log" active={h.ignoreHttpLogging} />
-			<FlagChip label="no-intercept" active={h.ignoreInterceptor} />
+			<FlagChip label={["no-intercept", ...h.openMethods].join(" ")} active={h.ignoreInterceptor || h.openMethods.length > 0} />
 			<FlagChip label="independent" active={h.independed} />
 		</HBox>
 	</HBox>

@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Req } from "../src/signal/Signal";
-import { MicroserviceHost } from "../src/apiServer/external/MicroserviceHost";
+import { IMicroserviceJob, IMicroserviceJobStore, MemoryJobStore, MicroserviceHost } from "../src/apiServer/external/MicroserviceHost";
 import { MicroserviceClient, REQ_MICROSERVICE_CALL } from "../src/apiServer/external/MicroserviceClient";
+import DefaultErrors from "../src/apiServer/structures/DefaultErrors";
 import { InterceptorSignedAuth } from "../src/apiServer/interceptors/InterceptorSignedAuth";
 import { Http } from "../src/apiServer/http/Http";
 import { Trace } from "../src/apiServer/helper/Trace";
@@ -72,6 +73,108 @@ test("two concurrent calls with one op run the handler once", async () => {
     assert.deepEqual(a, { paid: 7 });
     assert.deepEqual(b, { paid: 7 });
     assert.equal(runs, before + 1);
+});
+
+// A host called directly, as its controller does: two hosts with one store stand for two processes that share it.
+const slowStore = (own: Partial<IMicroserviceJobStore> = {}) => {
+    const jobs = new Map<string, IMicroserviceJob>(), wait = () => new Promise<void>(r => setTimeout(r, 5));
+    return {
+        jobs,
+        get: async (k: string) => { await wait(); return jobs.get(k) ?? null; },
+        set: async (k: string, j: IMicroserviceJob) => { await wait(); jobs.set(k, j); },
+        purge: () => { },
+        ...own,
+    };
+};
+const withClaim = () => {
+    const store = slowStore();
+    return Object.assign(store, { claim: async (k: string, j: IMicroserviceJob) => {      // one step, as a unique key makes it
+        await new Promise(r => setTimeout(r, 5));
+        const found = store.jobs.get(k);
+        if (found && found.expires >= Date.now()) return found;
+        store.jobs.set(k, j);
+        return null;
+    } });
+};
+const ledger = (requests: Req<any, any>[], jobStore?: IMicroserviceJobStore) => new MicroserviceHost({
+    id: "ledger", requests, privateKey: hostKeys.privateKey, clients: { shop: { publicKey: shopKeys.publicKey } }, ...(jobStore ? { jobStore } : {}),
+});
+const direct = async (host: MicroserviceHost, op: string, requestName = "REQ_ENTRY", requestData: any = { amount: 1 }) => {
+    const data = { v: 1, to: "ledger", op, requestName, requestData };
+    const authorization = InterceptorSignedAuth.sign({ privateKey: shopKeys.privateKey, kid: "shop", method: "POST", url: RECEIVER, data });
+    const path = new URL(RECEIVER).pathname;
+    const a = await host.handleIncomingRequest({ method: "POST", endpoint: path, headers: { authorization }, data, raw: { url: path, originalUrl: path, body: data }, params: {}, files: null } as any);
+    return a.pending ? "pending" : a.error ? `error ${a.error.code}` : a.sig ? a.result : a;
+};
+const REQ_ENTRY = new Req<any, any>(undefined, "REQ_ENTRY");
+
+test("two calls of one op at once: one run, whether the host's own store, an async one or one that two processes share", async () => {
+    const shared = withClaim(), async = slowStore();
+    const own = ledger([REQ_ENTRY]), one = ledger([REQ_ENTRY], async);
+    for (const [name, a, b] of [["own", own, own], ["async", one, one], ["shared", ledger([REQ_ENTRY], shared), ledger([REQ_ENTRY], shared)]] as const) {
+        let ran = 0;
+        REQ_ENTRY.listener = async () => { ran++; await new Promise(r => setTimeout(r, 50)); return "posted"; };
+        assert.deepEqual((await Promise.all([direct(a, `${name}-000001`), direct(b, `${name}-000001`), direct(a, `${name}-000001`)])).sort(), ["pending", "pending", "posted"], name);
+        assert.deepEqual([await direct(b, `${name}-000001`), ran], ["posted", 1], name);
+        assert.equal(await direct(b, `${name}-000001`, "REQ_ENTRY", { amount: 2 }), "error 22", name);
+    }
+});
+
+test("a store that several processes could share, without claim(): said at the start", async () => {
+    const { logs } = await ready;
+    const warned = () => logs.filter(l => l.text.includes("has no claim()")).length;
+    for (const store of [undefined, new MemoryJobStore(), withClaim()]) await ledger([], store).init();
+    assert.equal(warned(), 0);
+    await ledger([], slowStore()).init();
+    assert.equal(warned(), 1);
+});
+
+test("an operation that runs longer than its place in the store lasts isn't run again meanwhile", async t => {
+    let ran = 0, finish = (_: string) => { };
+    REQ_ENTRY.listener = () => { ran++; return new Promise(r => { finish = r; }); };
+    t.mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+    const settled = () => new Promise(r => setImmediate(r));
+    const host = ledger([REQ_ENTRY]);
+    const first = direct(host, "report-0001");
+    await settled();
+    for (let i = 0; i < 30; i++) {      // 10 times as long
+        t.mock.timers.tick(MicroserviceHost.OP_TTL_MS / 3);
+        await settled();
+    }
+    assert.equal(await direct(host, "report-0001"), "pending");
+    finish("done");
+    assert.equal(await first, "done");
+    assert.deepEqual([await direct(host, "report-0001"), ran], ["done", 1]);
+    // Remembered for that long once it is finished, and not renewed any more.
+    for (let i = 0; i < 4; i++) { t.mock.timers.tick(MicroserviceHost.OP_TTL_MS / 3); await settled(); }
+    void direct(host, "report-0001");
+    await settled();
+    assert.equal(ran, 2);
+});
+
+test("a job store that fails: nothing runs without a place in it, and what is done is answered as done", async () => {
+    const { logs } = await ready;
+    let ran = 0, down = true;
+    REQ_ENTRY.listener = async () => { ran++; down = true; return "posted"; };
+    const store = slowStore();
+    const failing = { ...store, set: async (k: string, j: IMicroserviceJob) => { if (down) throw new Error("the store is down"); await store.set(k, j); } };
+    const host = ledger([REQ_ENTRY], failing);
+    await assert.rejects(direct(host, "broken-0001"), /the store is down/);
+    assert.equal(ran, 0);
+    down = false;       // down again once the handler has run
+    assert.equal(await direct(host, "broken-0001"), "posted");
+    assert.ok(logs.some(l => l.text.includes("broken-0001") && l.text.includes("is done")));
+    assert.deepEqual([await direct(host, "broken-0001"), ran], ["pending", 1]);
+});
+
+test("a request that is no longer registered: its old answers stand, a new op takes nothing in the store", async () => {
+    REQ_ENTRY.listener = async () => "posted";
+    const store = slowStore();
+    assert.equal(await direct(ledger([REQ_ENTRY], store), "gone-000001"), "posted");
+    const next = ledger([], store);
+    assert.equal(await direct(next, "gone-000001"), "posted");
+    assert.equal(await direct(next, "gone-000002"), `error ${DefaultErrors.NOT_FOUND.code}`);
+    assert.deepEqual([...store.jobs.keys()], ["shop|gone-000001"]);
 });
 
 test("an op reused for another request is a CONFLICT", async () => {

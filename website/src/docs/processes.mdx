@@ -171,7 +171,11 @@ const remove = APIService.addReadinessCheck("db", async () => { await db.query("
 ```
 
 The answer never says why — the endpoint is public. The reasons go to the log, once per change, and to
-`bmfk ps show`. The deployer reports readiness lost and back to Telegram. Without checks nothing changes.
+`bmfk ps show`. The deployer reports readiness lost and back to Telegram, and a [blue-green](/docs/blue-green#what-activate-checks)
+switch refuses a slot that fails a check the live one passes. Without checks nothing changes.
+
+`GET <baseEndPoint>liveness` answers `200` at once for as long as the process works, ready or not: it is for whoever restarts a
+process that hangs.
 
 ## Control channel
 

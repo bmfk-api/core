@@ -12,13 +12,14 @@ type IActivateParams = IDeployerConfig;
  * @param scheme  Optional explicit slot to activate:
  *                  - "blue" / "green": activate that specific slot (allows rollback);
  *                  - omitted: server activates `lastDeployed` (normal forward switch after Deploy).
+ * @param options `force`: also when the slot's readiness checks fail while the live slot's pass (error 76).
  *
  * Response shape from server (`/pckg/switch`):
- *   { data: { active, previousActive, action: "switch"|"rollback", hookError: string|null } }
+ *   { data: { active, previousActive, action: "switch"|"rollback", hookError: string|null, notReady: string|null } }
  *
  * Returns the newly-active slot name ("blue"|"green"). Calls process.exit(1) on any failure.
  */
-export async function Activate(opt?: IActivateParams | string | null, scheme?: "blue" | "green"): Promise<string> {
+export async function Activate(opt?: IActivateParams | string | null, scheme?: "blue" | "green", options: { force?: boolean } = {}): Promise<string> {
 
     // Resolve config the same way Deploy does: deploy/ folder → deploy.json → explicit path/object.
     opt = await resolveConfig(opt);
@@ -45,14 +46,15 @@ export async function Activate(opt?: IActivateParams | string | null, scheme?: "
     // JSON body. `scheme` is only included if the caller explicitly passed one — server-side
     // validator treats it as optional and defaults to `state.lastDeployed`. Passing an empty
     // string would fail validation (not in enum ["blue","green"]).
-    const requestBody: Record<string, string> = { name: opt.name, token: opt.token };
+    const requestBody: Record<string, string | boolean> = { name: opt.name, token: opt.token };
     if (scheme) requestBody.scheme = scheme;
+    if (options.force) requestBody.force = true;
 
-    console.log(`Activating${scheme ? ` slot=${scheme}` : " (auto: lastDeployed)"} for ${opt.name} at ${switchUrl}`);
+    console.log(`Activating${scheme ? ` slot=${scheme}` : " (auto: lastDeployed)"}${options.force ? ", ready or not," : ""} for ${opt.name} at ${switchUrl}`);
     const startedAt = Date.now();
     const response = await Http.post(switchUrl, requestBody, {
         headers: deployerHeaders(opt, switchUrl, requestBody),
-        timeoutMs: 120 * 1000,              // fast as a rule; the deployer waits up to 20 s for the slot to listen, nginx may take its time
+        timeoutMs: 120 * 1000,              // fast as a rule; the deployer waits up to 20 s for the slot to get ready, nginx may take its time
         retry: { enabled: false },          // never retry a switch — state has been flipped by then
     });
     const elapsedMs = Date.now() - startedAt;
@@ -116,7 +118,7 @@ export async function Activate(opt?: IActivateParams | string | null, scheme?: "
         if (appError.httpStatus) console.error(`  ${dim("httpCode: ")} ${appError.httpStatus}`);
         if (appError.details !== undefined) {
             const d = typeof appError.details === "string" ? appError.details : JSON.stringify(appError.details);
-            const clipped = d.length > 400 ? d.slice(0, 400) + `... (${d.length} total)` : d;
+            const clipped = d.length > 1000 ? d.slice(0, 1000) + `... (${d.length} total)` : d;
             console.error(`  ${dim("details:  ")} ${clipped}`);
         }
         console.error(`  ${dim("elapsed:  ")} ${elapsedMs}ms`);
@@ -124,17 +126,21 @@ export async function Activate(opt?: IActivateParams | string | null, scheme?: "
         process.exit(1);
     }
 
-    // Stage 3 — success. Server payload: { active, previousActive, action, hookError }.
+    // Stage 3 — success. Server payload: { active, previousActive, action, hookError, notReady }.
     // Note: hookError !== null means the slot DID switch, but bluegreen.on_switch failed or nobody
-    // reloaded nginx — the text says which. Yellow ⚠, not red ✗.
+    // reloaded nginx — the text says which. notReady: it went live though its readiness checks fail.
+    // Yellow ⚠, not red ✗.
     const info: any = body?.data ?? {};
     const action = info.action ?? "switch";
     const active = info.active ?? "?";
     const previous = info.previousActive ?? "?";
     const hookError: string | null = info.hookError ?? null;
+    const notReady: string | null = info.notReady ?? null;
 
     if (hookError) {
         console.log(yellow(bold("⚠ SLOT SWITCHED — CHECK nginx")));
+    } else if (notReady) {
+        console.log(yellow(bold("⚠ SLOT SWITCHED — IT IS NOT READY")));
     } else if (action === "rollback") {
         console.log(green(bold("✓ ROLLBACK SUCCESSFUL")));
     } else {
@@ -148,6 +154,7 @@ export async function Activate(opt?: IActivateParams | string | null, scheme?: "
     console.log(`  ${dim("status:   ")} HTTP ${response.status}`);
     console.log(`  ${dim("elapsed:  ")} ${elapsedMs}ms`);
     console.log(`  ${dim("time:     ")} ${stamp}`);
+    if (notReady) console.log(`  ${dim("ready:    ")} ${yellow(notReady)}`);
     if (hookError) {
         console.log(`  ${dim("hookErr:  ")} ${yellow(hookError)}`);
         console.log(dim(`  (the switch itself is done; if the traffic still goes to ${previous}, reload nginx on the server: sudo systemctl reload nginx)`));

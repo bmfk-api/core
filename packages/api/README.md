@@ -157,6 +157,18 @@ Per-endpoint flags:
 | `independed` | register the path as is, without `baseEndPoint` |
 | `allowedIps` | only these client addresses may call it (on the endpoint, or on one method): IPs and CIDR subnets, IPv4 and IPv6 |
 | `uploads` | it receives files (on the endpoint, or on one method), within limits; see below |
+| `internalCallParams` | what the interceptor gets as its second argument here: a role, a scope |
+
+**For one HTTP method** all of them except `independed` can be set next to its `controller`. What the method sets wins over
+the endpoint, `false` and `null` too; what it leaves out is the endpoint's. (`allowedIps` adds up instead: both lists.)
+
+```ts
+{ endpoint: "orders", validationModel: { amount: 0 }, handler: {
+    GET:  { controller: this.list, ignoreInterceptor: true, validationModel: null },   // public, checks nothing
+    POST: this.create,                                                                  // sign-in, { amount }
+    PUT:  { controller: this.update, validationModel: { id: 0, amount: 0 } },           // sign-in, its own model
+} }
+```
 
 `allowedIps: ["203.0.113.7", "10.8.0.0/24", "2001:db8::/48"]` checks `req.ip` — `X-Real-IP` from a proxy in
 `trustedProxies`, the connection's address otherwise, so a client can't fake it. Others get `403` before the
@@ -239,10 +251,10 @@ An interceptor runs before every endpoint that doesn't set `ignoreInterceptor`. 
 identity, or an error:
 
 ```ts
-import { IInterceptor, DefaultErrors } from "@bmfk/api";
+import { IInterceptor, IRequest, DefaultErrors } from "@bmfk/api";
 
 class SessionInterceptor implements IInterceptor<{ userId: number }> {
-  async intercept(req) {
+  async intercept(req: IRequest) {
     const user = await sessions.find(req.headers.authorization);
     return user ?? { ...DefaultErrors.UNAUTHORIZED };
   }
@@ -251,6 +263,9 @@ class SessionInterceptor implements IInterceptor<{ userId: number }> {
 getDefaultOptions({ interceptor: new SessionInterceptor(), … });
 // handlers then read req.interceptorResult.userId
 ```
+
+`intercept` gets `internalCallParams` of the endpoint, or of the method called, as its second argument:
+`internalCallParams: { role: "accountant" }`.
 
 Two ready-made interceptors handle signed server-to-server requests. Both use a timestamp window and
 nonce replay protection: a used nonce is remembered until its request is too old to pass. Up to a million of them for
@@ -265,6 +280,8 @@ one key and two million in all; a key that sends more within the window gets `42
   signatures are remembered across all endpoints for the whole window, so an accepted request can't
   be sent again, to any endpoint. If a proxy rewrites the path, sign the path the server sees. The
   result is the key entry without `key`: give each entry the attributes your handlers need.
+  `internalCallParams: [{ kid, key }]` on an endpoint or a method replaces the constructor's keys there; an empty
+  list takes nobody.
 - **`InterceptorSignedAuth`** uses Ed25519 key pairs. The caller keeps the private key, and the
   server stores only public keys, so nothing on the server can be stolen and reused. The signature
   covers the method, path, timestamp, nonce, every field and the sha256 of every uploaded file (one
@@ -369,7 +386,10 @@ runs in UTC (`TZ=UTC`); there is a warning at the start when it doesn't.
   commit too: then a lost commit throws, and reaching the next line means the changes are written (without it
   `REQ_DB_TCOMMIT` returns the failure in `error`). A query with `throwable` throws whenever it didn't run — the
   database refused it, no connection, or its transaction is gone — and a failing one with `throwable` or
-  `rollbackOnFail` rolls the transaction back. A transaction open longer than `maxTransactionWaitTime` is rolled
+  `rollbackOnFail` rolls the transaction back; a commit after it fails with `NO_TRX`. A commit or a rollback waits for the
+  queries already called, awaited or not. The queries of one transaction go to the database one by one, in the order they
+  were called (`Promise.all` too): one that ends the transaction ends it for all behind it, they get `NO_TRX` and aren't
+  sent. A transaction open longer than `maxTransactionWaitTime` is rolled
   back by a timer: its later queries and commit fail with `NO_TRX`; one already committing is left to finish.
   After a deadlock MySQL has rolled everything back: the transaction is over, and its other queries get `NO_TRX` too.
   `SELECT … FOR UPDATE` gets the default `LIMIT 100` before `FOR UPDATE`.
@@ -463,11 +483,15 @@ const fees = await REQ_MICROSERVICE_CALL.request({ id: "crm", requestName: "REQ_
   otherwise the TCP peer. List both `127.0.0.1` and `::1` for a caller on the same server — `localhost` can
   resolve to either. Without `allowedIps` any address is accepted; a malformed or empty list stops the host.
 - **Operations run once.** Each call carries an operation id (`op`) that stays the same across retries: the
-  host runs it once and answers repeats from its job store. Pass your own `op` (a payment or transfer id) to
-  make it stable beyond this process. The default store is memory, so a restart forgets it: a handler that
-  moves money must also record `op` in its own database, in the same transaction as the effect —
+  host runs it once and answers repeats from its job store, until five minutes after it finished. Pass your own `op`
+  (a payment or transfer id) to make it stable beyond this process. The default store is memory, so a restart forgets
+  it: a handler that moves money must also record `op` in its own database, in the same transaction as the effect —
   `MicroserviceHost.currentCall()` gives the handler the caller and the `op`. An `op` reused for a different
   request is refused (`CONFLICT`).
+- **Several processes** (blue-green slots, pm2 instances, servers) need one `jobStore` in a database they share. It must
+  have `claim(key, job)`: store the job and return `null`, or return the one that is there, in one step. With `get` and
+  `set` alone two processes may run the same operation, and the host warns about it. A store on MySQL to copy:
+  https://bmfk.net/docs/microservices#one-store-for-several-processes
 - **Errors.** A handler's `IError` goes back without its `stack`; an unexpected exception is logged on the host
   and the caller gets a bare `INTERNAL_ERROR`.
 - **Confidentiality is TLS.** Signatures prove who sent what; they don't hide it.
@@ -1361,7 +1385,7 @@ entry file is still `bin/`. `./bin` itself is not changed.
 | `bmfk data move [--yes]` | move the data folders from `/var/bmfk` (1.0/1.1) to `~/.bmfk`, see [Data folder](#data-folder) |
 | `bmfk encrypt-2fa [file…] [--decrypt] [--yes]` | encrypt the 2FA secrets enrolled before 1.7.1, see [2FA secrets on the disk](#4-2fa-secrets-on-the-disk) |
 | `bmfk deploy [config]` | build and upload the project |
-| `bmfk activate [config] [blue\|green]` | switch traffic to a slot (blue-green) |
+| `bmfk activate [config] [blue\|green] [--force]` | switch traffic to a slot (blue-green); `--force`: even if it isn't ready |
 | `bmfk status [config]` | active and last deployed slot, recent history |
 | `bmfk history [config] [--all] [-n N]` | the deploy journal: who deployed, switched, restored what and when |
 | `bmfk backups [config]` | list backups |
@@ -1526,7 +1550,10 @@ const remove = APIService.addReadinessCheck("db", async () => { await db.query("
 ```
 
 The answer never says why — the endpoint is public. The reasons go to the log, once per change, and to
-`bmfk ps show`. The deployer reports readiness lost and back to Telegram. Without checks nothing changes.
+`bmfk ps show`. The deployer reports readiness lost and back to Telegram, and a blue-green switch refuses a slot that fails a
+check the live one passes. Without checks nothing changes.
+
+`GET <baseEndPoint>liveness` answers `200` at once for as long as the process works, ready or not.
 
 ### Control channel
 
@@ -1571,9 +1598,15 @@ systemd unit or a pm2 process) on its own port. nginx sends traffic to **one** s
 The very first deploy creates `blue` and makes it active right away.
 
 **What `activate` checks.** A slot that was never deployed, or whose last deploy failed half-way, can't be made live
-(error 74): deploy it again or restore a backup of it. Neither can a slot nobody listens for on its port (75); one that
-is still starting gets up to 20 seconds. nginx is switched first and the state is written after it, so when nginx refuses,
-nothing is switched. The port is checked only when the deployer writes the nginx config (`nginx.config_dir`).
+(error 74): deploy it again or restore a backup of it. Neither can a slot nobody listens for on its port (75), nor one that
+fails a [readiness check](#readiness) which the live slot passes (76, with the reason); one that is still starting gets up to
+20 seconds. What fails in both, or a live slot that is down, doesn't hold the switch: a rollback has to work in an outage, and
+the answer and the journal say that the slot isn't ready. `bmfk activate green --force` skips the readiness check, and only
+that. A check of something that runs only in the live slot has to pass in standby:
+`() => !APIService.isLive || consumer.running`.
+
+nginx is switched first and the state is written after it, so when nginx refuses, nothing is switched. The port is
+checked only when the deployer writes the nginx config (`nginx.config_dir`), readiness when the deployer started the app.
 
 ### Configuring a project
 

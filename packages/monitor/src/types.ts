@@ -160,7 +160,8 @@ export interface IOutgoingNetLogItem {
 export interface IInventoryHandler {
 	path: string;
 	methods: string[];
-	ignoreInterceptor: boolean;
+	ignoreInterceptor: boolean; // every method
+	openMethods: string[]; // the methods without the interceptor, when only some are
 	ignoreInDocumentation: boolean;
 	ignoreHttpLogging: boolean;
 	independed: boolean;

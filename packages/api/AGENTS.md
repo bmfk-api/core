@@ -53,12 +53,16 @@ Initializer([new LogService(logs), new APIService(getDefaultOptions({
   build SQL with string concatenation or template literals from request data, and never put quotes around `@id`: the
   value brings its own (`LIKE CONCAT('%', @q, '%')`). Raw SQL only from your own code:
   `dbField("NOW()", { system: true })`. A `SELECT` without `LIMIT` gets `LIMIT 100`. One statement per query: don't turn
-  `multipleStatements` on, use a transaction.
+  `multipleStatements` on, use a transaction. In a transaction `await` every query and give each, the commit too,
+  `throwable: true`.
 - **Services talk through signals and requests** (`Signal`, `Req`, `REQ_DB`, `REQ_MICROSERVICE_CALL`), not by
   importing each other. A service extends `BaseService` and goes into `Initializer([...])`.
 - **Authentication** is an interceptor (`getDefaultOptions({ interceptor })`); handlers read `req.interceptorResult`.
   Without one anyone may call everything (`check` reports it: `no-interceptor`). An endpoint that must be public sets
   `ignoreInterceptor: true` — say why in a comment.
+- **Options of one HTTP method** go next to its `controller`: `GET: { controller: this.list, validationModel: null }`. What
+  it sets wins over the endpoint's (`false` and `null` too), what it leaves out is the endpoint's: with a
+  `validationModel` on the endpoint every method is checked against it.
 - **Logging:** `logInfo`, `logWarn`, `logError` from `@bmfk/api`, not `console.log`. Card data and secrets are masked
   at write time; still, don't log whole requests or tokens.
 - **Secrets stay out of the code.** Write `"_{{DB_PASS}}_"` where a secret goes; the deployer fills it from the

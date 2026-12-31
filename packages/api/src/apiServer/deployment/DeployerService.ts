@@ -23,6 +23,7 @@ import crypto from "crypto"
 import { Watchdog } from "./Watchdog";
 import { NginxHelper } from "./NginxHelper";
 import { BLUEGREEN_FILE } from "./BlueGreenState";
+import { SlotReadiness } from "./SlotReadiness";
 import { SlotState } from "./SlotState";
 import { BackupManager, MAX_BACKUPS } from "./BackupManager";
 import { PasswordHash } from "../helper/PasswordHash";
@@ -141,7 +142,7 @@ export interface IDeployerServiceOptions{
 }
 
 export const REQ_DEPLOYMENT_PROCEED=new Req<{auth:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name:string,token:string,files:{file:UploadedFile}},any>(undefined,"REQ_DEPLOYER_SERVICE")
-export const REQ_DEPLOYMENT_SWITCH=new Req<{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name:string,token:string,scheme?:"blue"|"green"},any>(undefined,"REQ_DEPLOYER_SWITCH")
+export const REQ_DEPLOYMENT_SWITCH=new Req<{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name:string,token:string,scheme?:"blue"|"green",force?:boolean},any>(undefined,"REQ_DEPLOYER_SWITCH")
 export const REQ_DEPLOYMENT_STATUS=new Req<{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name?:string},any>(undefined,"REQ_DEPLOYER_STATUS")
 // Read-only slot query for deployed apps: auth is the per-project statusToken, not a deployer user.
 export const REQ_DEPLOYMENT_SLOT=new Req<{name:string,token:string,slot?:"blue"|"green"},any>(undefined,"REQ_DEPLOYER_SLOT")
@@ -1153,7 +1154,8 @@ export class DeployerService extends BaseService{
     // `data.scheme` is optional:
     //   - omitted → switch to `lastDeployed` (normal forward move after a fresh deploy);
     //   - "blue"/"green" explicit → allows rollback to a specific slot.
-    async switchSlot(data:{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name:string,token:string,scheme?:"blue"|"green"}){
+    // `data.force`: also when the slot is not ready (SlotReadiness); nothing else is skipped.
+    async switchSlot(data:{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name:string,token:string,scheme?:"blue"|"green",force?:boolean}){
         const auth = await this._checkUserAuth(data.ip, data.sig);
         const user = auth.user;
         if (!user) {
@@ -1197,11 +1199,17 @@ export class DeployerService extends BaseService{
             if(target === projectState.active){
                 return {error:{code:47,message:`Slot '${target}' is already active.`,httpStatus:400}}
             }
-            const notReady = await this._slotProblem(found, projectState, target);
-            if(notReady){
-                logError(`Switch of "${found.name}" to ${target} by ${user.login} refused: ${notReady.message}`);
-                return {error:notReady}
+            const until = Date.now() + DeployerService.SWITCH_WAIT_MS;
+            const problem = await this._slotProblem(found, projectState, target, until);
+            const livePort = found.nginx?.config_dir ? DeployerService._listenPort(found, projectState.active) : null;
+            const readiness:{error?:IError,note?:string} = problem ? {error:problem}
+                : await SlotReadiness.compare(found.name, target, projectState.active, { livePort, until, force: data.force === true });
+            if(readiness.error){
+                logError(`Switch of "${found.name}" to ${target} by ${user.login} refused: ${readiness.error.message} ${readiness.error.details ?? ""}`);
+                return {error:readiness.error}
             }
+            const notReady = readiness.note ?? null;
+            if(notReady) logWarn(`Switch of "${found.name}" to ${target} by ${user.login}: ${notReady}`);
 
             const previousActive = projectState.active;
             // "switch" = moving forward to just-deployed slot; "rollback" = returning to older code
@@ -1258,7 +1266,7 @@ export class DeployerService extends BaseService{
             const status = hookError ? "switch-hook-failed" : action === "rollback" ? `rolled-back-to-${target}` : `switched-to-${target}`;
             this.telegram(found.name, status, user.login);
             this.deployLog?.add({ project: found.name, action, result: "ok", user: user.login, ip: data.ip ?? null, slot: target, live: true,
-                detail: hookError ? `live switched, but ${LogService.sanitize(hookError).slice(0, 300)}` : `from ${previousActive}` });
+                detail: (hookError ? `live switched, but ${LogService.sanitize(hookError).slice(0, 300)}` : `from ${previousActive}`) + (notReady ? `; ${notReady.slice(0, 300)}` : "") });
             if(found.email && found.email.length > 0){
                 for(const email of found.email){
                     this.notifier?.notifyEmailStatus(email, status, found.name, user.login);
@@ -1270,7 +1278,7 @@ export class DeployerService extends BaseService{
                 }
             }
 
-            return {data:{active: projectState.active, previousActive, action, hookError}}
+            return {data:{active: projectState.active, previousActive, action, hookError, notReady}}
         }finally{
             this.busy.set(realName, false);
         }
@@ -1284,11 +1292,11 @@ export class DeployerService extends BaseService{
         catch(e:any){ logError(`"${project}": ${e?.message ?? e} ${e?.details ?? ""}`); throw e; }
     }
 
-    // How long a switch waits for the new slot to accept connections: it may be starting. Below the client's timeout.
+    // How long a switch waits for the new slot to accept connections and get ready: it may be starting. Below the client's timeout.
     static SWITCH_WAIT_MS = 20_000;
 
-    // Why a slot can't take the traffic, or null.
-    private async _slotProblem(found:IConfig, state:IProjectState, slot:"blue"|"green"): Promise<IError|null> {
+    // Why a slot can't take the traffic, or null. Whether the app in it is ready: SlotReadiness.
+    private async _slotProblem(found:IConfig, state:IProjectState, slot:"blue"|"green", until:number): Promise<IError|null> {
         if(state.unfinished === slot)
             return {code:74,message:`The last deploy of slot '${slot}' did not finish — deploy it again, or restore a backup of it.`,httpStatus:409};
         let files:string[] = [];
@@ -1297,10 +1305,10 @@ export class DeployerService extends BaseService{
             return {code:74,message:`Slot '${slot}' has never been deployed.`,httpStatus:409};
         // The upstream the deployer writes sends the traffic to 127.0.0.1:<port>. Without it, where it goes isn't known here.
         if(!found.nginx?.config_dir) return null;
-        const port = Number(DeployerService._slotPort(found, slot));
-        if(!Number.isInteger(port) || port < 1 || port > 65535)
+        const port = DeployerService._listenPort(found, slot);
+        if(port === null)
             return {code:52,message:`Slot '${slot}' has no port in the project config — nothing was switched.`,httpStatus:500};
-        if(await SlotState.listening(port, DeployerService.SWITCH_WAIT_MS)) return null;
+        if(await SlotState.listening(port, until - Date.now())) return null;
         return {code:75,message:`Slot '${slot}' is not running: nothing listens on 127.0.0.1:${port} — nothing was switched.`,
             details:`start "${found.name}-${slot}" and look at its log`,httpStatus:409};
     }
@@ -1694,6 +1702,12 @@ export class DeployerService extends BaseService{
     // The port of a slot: its own settings over the shared ones, as a deploy merges them.
     private static _slotPort(found: IConfig, slot: "blue" | "green"): string {
         return DeployerService._extractPort({ ...(found.config ?? {}), ...((slot === "blue" ? found.bluegreen?.blue_config : found.bluegreen?.green_config) ?? {}) });
+    }
+
+    // The same as a number, or null when it isn't a port.
+    private static _listenPort(found: IConfig, slot: "blue" | "green"): number | null {
+        const port = Number(DeployerService._slotPort(found, slot));
+        return Number.isInteger(port) && port > 0 && port < 65536 ? port : null;
     }
 
     // Two-file nginx integration:

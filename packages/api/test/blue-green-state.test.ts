@@ -6,11 +6,13 @@ import os from "os";
 import path from "path";
 import { execFileSync } from "child_process";
 import { exitWhenDone } from "./helpers";
+import { controlSocketPath } from "../src/apiServer/control/Control";
 import { REQ_DEPLOYMENT_CONFIG } from "../src/apiServer/deployment/ConfigService";
 import { DeployerService } from "../src/apiServer/deployment/DeployerService";
 import { DeployLog } from "../src/apiServer/deployment/DeployLog";
 import { NginxHelper } from "../src/apiServer/deployment/NginxHelper";
 import { ReviewStore } from "../src/apiServer/deployment/ReviewStore";
+import { SlotReadiness } from "../src/apiServer/deployment/SlotReadiness";
 import { PasswordHash } from "../src/apiServer/helper/PasswordHash";
 
 exitWhenDone();
@@ -65,7 +67,7 @@ async function deployer(project: Record<string, unknown> = {}) {
     return {
         svc, config, ports, stateFile, upload,
         deploy: (content: string) => upload(archive(content)),
-        activate: (scheme?: "blue" | "green") => svc.switchSlot({ name: "shop", token, scheme }),
+        activate: (scheme?: "blue" | "green", force?: boolean) => svc.switchSlot({ name: "shop", token, scheme, force }),
         restore: (backup: string) => svc.restoreBackup({ name: "shop", token, backup }),
         backups: async (): Promise<any[]> => (await svc.listBackups({ name: "shop" })).data.backups,
         status: async () => (await svc.status({})).data.shop,
@@ -161,6 +163,118 @@ test("blue-green: a slot goes live only when it runs", async () => {
     d.svc.setup.nginx_dirs = [path.dirname(d.destination)];
     assert.equal((await d.activate("green")).error?.code, 52, "no port to send the traffic to");
     assert.equal(d.state().active, "blue");
+});
+
+// An app as the deployer sees it: its port, and its control socket. `checks` are its readiness checks, true or why not;
+// null: it accepts the connection and doesn't answer. No `checks` at all: an app without the control channel.
+async function slotApp(port: number, slot: "blue" | "green", checks?: () => Record<string, true | string> | null) {
+    const servers = [await listen(port)], open = new Set<net.Socket>();
+    if (checks) {
+        const file = controlSocketPath("shop", slot)!;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const control = net.createServer(c => {
+            open.add(c);
+            c.on("error", () => { }).on("data", line => {
+                const { id, op } = JSON.parse(line.toString()), now = checks();
+                if (op !== "ready") c.write(JSON.stringify({ v: 1, id, ok: false, error: "not here" }) + "\n");
+                else if (now) c.write(JSON.stringify({ v: 1, id, ok: true, data: {
+                    ready: Object.values(now).every(r => r === true),
+                    checks: Object.entries(now).map(([name, r]) => r === true ? { name, ok: true, ms: 1 } : { name, ok: false, detail: r, ms: 1 }),
+                } }) + "\n");
+            });
+        });
+        await new Promise<void>(r => control.listen(file, r));
+        servers.push(control);
+    }
+    return { stop: async () => { for (const c of open) c.destroy(); await Promise.all(servers.map(s => new Promise(r => s.close(r)))); } };
+}
+
+test("blue-green: a slot that fails a readiness check the live one passes doesn't go live", async () => {
+    const d = await deployer();
+    await d.deploy("// one");
+    await d.deploy("// two");
+    let blueChecks: Record<string, true | string> = { db: true }, greenChecks: Record<string, true | string> | null = { db: "Access denied, password=hunter2", cache: true };
+    let blue = await slotApp(d.ports.blue, "blue", () => blueChecks);
+    const green = await slotApp(d.ports.green, "green", () => greenChecks);
+    const before = d.state(), last = () => d.svc.deployLog.list({ limit: 1 }).events[0];
+    const back = async () => { DeployerService.SWITCH_WAIT_MS = 5000; greenChecks = {}; blueChecks = { db: true }; assert.equal((await d.activate("blue")).data?.active, "blue"); };
+
+    DeployerService.SWITCH_WAIT_MS = 300;
+    const refused = await d.activate();
+    assert.equal(refused.error?.code, 76);
+    assert.equal(refused.error.message, "Slot 'green' is not ready (db) — nothing was switched.");
+    assert.match(refused.error.details, /db "Access denied, .*bmfk activate green --force/);
+    assert.ok(!refused.error.details.includes("hunter2"), refused.error.details);
+    assert.deepEqual([d.state(), d.upstream()], [before, String(d.ports.blue)]);
+
+    // Its pool is still connecting: the switch waits.
+    DeployerService.SWITCH_WAIT_MS = 5000;
+    const waiting = d.activate();
+    await new Promise(r => setTimeout(r, 300));
+    assert.equal(d.upstream(), String(d.ports.blue));
+    greenChecks = { db: true };
+    const switched = await waiting;
+    assert.deepEqual([switched.data?.active, switched.data?.notReady], ["green", null]);
+    await back();
+
+    // A check the live slot doesn't have, or passes, holds the switch even when the live one has troubles of its own.
+    DeployerService.SWITCH_WAIT_MS = 0;
+    blueChecks = { db: "connection refused" };
+    greenChecks = { db: "connection refused", queue: "no such queue" };
+    assert.equal((await d.activate("green")).error?.code, 76);
+
+    // The database is down for both: the traffic may go to either, and the answer says so.
+    greenChecks = { db: "connection refused" };
+    const same = await d.activate("green");
+    assert.equal(same.data?.active, "green");
+    assert.equal(same.data.notReady, 'green is not ready, and neither is blue: db "connection refused"');
+    assert.match(last().detail, /; green is not ready, and neither is blue: db "connection refused"$/);
+    await back();
+
+    // --force: this check only, and the journal has it.
+    greenChecks = { db: "connection refused" };
+    const forced = await d.activate("green", true);
+    assert.equal(forced.data?.notReady, 'green is not ready, switched with --force: db "connection refused"');
+    assert.match(last().detail, /switched with --force/);
+    await back();
+
+    // It takes the connection and never answers.
+    DeployerService.SWITCH_WAIT_MS = 0;
+    greenChecks = null;
+    SlotReadiness.ASK_MS = 1000;
+    assert.match((await d.activate("green")).error?.message, /^Slot 'green' is not ready \(no answer\)/);
+    SlotReadiness.ASK_MS = 5000;
+
+    // The live slot can't be asked but runs (an app without the control channel): it counts as ready.
+    greenChecks = { db: "connection refused" };
+    await blue.stop();
+    blue = await slotApp(d.ports.blue, "blue");
+    assert.equal((await d.activate("green")).error?.code, 76);
+    // It is down: nothing to lose.
+    await blue.stop();
+    assert.equal((await d.activate("green")).data?.active, "green");
+
+    // Not even --force sends the traffic to a port where nothing listens.
+    assert.equal((await d.activate("blue", true)).error?.code, 75);
+    await green.stop();
+});
+
+test("blue-green: readiness is asked for without nginx.config_dir too; an app without the control channel goes live as before", async () => {
+    const d = await deployer({ nginx: undefined });
+    await d.deploy("// one");
+    await d.deploy("// two");
+    DeployerService.SWITCH_WAIT_MS = 0;
+    const blue = await slotApp(d.ports.blue, "blue", () => ({ db: true }));
+    let green = await slotApp(d.ports.green, "green", () => ({ db: "connection refused" }));
+    assert.equal((await d.activate()).error?.code, 76);
+    // Where the traffic goes isn't known here, so a live slot that doesn't answer isn't taken for one that is down.
+    await blue.stop();
+    assert.equal((await d.activate()).error?.code, 76);
+    await green.stop();
+    green = await slotApp(d.ports.green, "green");
+    const r = await d.activate();
+    assert.deepEqual([r.data?.active, r.data?.notReady], ["green", null]);
+    await green.stop();
 });
 
 test("a project with systemd.isolate is started without the other projects, the deployer and foreign secrets", async () => {

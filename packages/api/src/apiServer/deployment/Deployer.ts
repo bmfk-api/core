@@ -38,7 +38,9 @@ export class Deployer extends BaseEndpoint{
                     name:"",
                     scheme:"",
                     $__scheme_values:["blue","green"],
-                    $__scheme_optional:true
+                    $__scheme_optional:true,
+                    force:false,
+                    $__force_optional:true
                 }
             },
             {

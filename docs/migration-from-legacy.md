@@ -184,6 +184,7 @@ those in progress finish (up to `shutdownTimeoutMs`, 10 s) before the services c
 
 `GET /readiness` answered 200 always. It still does, unless the app adds checks
 (`APIService.addReadinessCheck`) — then 503 while one fails — and it answers 503 while the app is stopping.
+`GET /liveness` answers at once (1.7.1); 6.x took 4 seconds, longer than a Kubernetes probe waits.
 
 ## nginx: the configs are root's
 
@@ -210,7 +211,21 @@ as another user every switch would warn that it failed.
 A blue-green project that keeps its slot folders needs its `<project>_state_.json` in the new projects folder: with
 both slots there and no state the deployer refuses to deploy (error 45, since 1.7.1) and says what to write. 6.x took it
 for a first deploy and could overwrite the live slot. `bmfk activate` checks the slot now: its last deploy has to have
-succeeded (74), and something has to listen on its port (75).
+succeeded (74), something has to listen on its port (75), and it has to pass the readiness checks that the live slot passes
+(76; `--force` switches all the same).
+
+## Endpoints: the options of one HTTP method
+
+6.x ignored part of them when the method is written as `{ controller, … }`: the endpoint's `validationModel` didn't check
+such a method, `ignoreInterceptor: false` and `allowInterceptorError: false` on it did nothing, and its
+`internalCallParams` never reached the interceptor. Since 1.7.1 they all count: what the method sets wins over the
+endpoint, what it leaves out is the endpoint's. After the move look at the endpoints with an object in `handler`:
+
+- **With `validationModel` on the endpoint**, a method without a model of its own is checked against it, and a request that
+  doesn't fit gets `400`. `validationModel: null` on the method checks nothing, as 6.x did.
+- **`ignoreInterceptor: false` on a method** of a public endpoint: it needs the sign-in now.
+- **`internalCallParams` on a method**: the interceptor gets these instead of the endpoint's. For `InterceptorPayAuth` they
+  are the keys accepted there, and an empty list accepts none.
 
 ## Validation: every element of an array, strict numbers
 
@@ -271,6 +286,13 @@ and the rest of it was SQL. Take the quotes away; for `LIKE` write `CONCAT('%', 
 
 A `Date` in `fields` is written in UTC and read back in the time zone of the process, as in 6.x. The new `timezone` option
 of `DBService` makes both one zone; a warning at the start says when they differ.
+
+## Transactions: over when a query ends them
+
+6.x went on after a deadlock: MySQL had rolled everything back, and the transaction's next queries were written one by
+one, outside it. Now the transaction is over (1.7.1): its other queries and its commit get `NO_TRX`, those called together
+in a `Promise.all` too. Code that ignores the error of a query and goes on finds it at the commit: check that one, best
+with `throwable: true` at every step, and begin the transaction again from its first query.
 
 ## Logs: print entries with logLine()
 

@@ -10,7 +10,8 @@ import { BaseEndpoint } from "../src/apiServer/BaseEndpoint";
 import { IRequest, IResponse } from "../src/apiServer/structures/Interfaces";
 import { InterceptorSignedAuth, ISignedAuthVerdict } from "../src/apiServer/interceptors/InterceptorSignedAuth";
 import { Deployer } from "../src/apiServer/deployment/Deployer";
-import { REQ_DEPLOYER_PUBLIC_KEY, REQ_DEPLOYMENT_PRECHECK, REQ_DEPLOYMENT_PROCEED } from "../src/apiServer/deployment/DeployerService";
+import { REQ_DEPLOYER_PUBLIC_KEY, REQ_DEPLOYMENT_PRECHECK, REQ_DEPLOYMENT_PROCEED, REQ_DEPLOYMENT_SWITCH } from "../src/apiServer/deployment/DeployerService";
+import { Activate } from "../src/apiServer/deployment/Activate";
 import { deployerHeaders } from "../src/apiServer/deployment/cliCommon";
 
 // Signed multipart over real HTTP: the signature must cover the fields and the file as received.
@@ -113,6 +114,27 @@ test("signed upload: a known key with a wrong signature is refused before the bo
     // A client without the digest in its header (before 1.5.4) can't send files.
     const old = good.replace(/, digest="[0-9a-f]+"/, "");
     assert.equal((await fetch(url("docs/add"), { method: "POST", body: form({ title: "report" }, file), headers: { authorization: old } })).status, 401);
+});
+
+test("bmfk activate: the slot and --force are signed and reach the deployer; without --force nothing is said about it", async () => {
+    await api;
+    const switches: any[] = [];
+    REQ_DEPLOYMENT_SWITCH.listener = async ({ name, scheme, force, sig }) => {
+        switches.push({ name, scheme, force, kid: sig?.kid, error: sig?.error });
+        return { data: { active: "green", previousActive: "blue", action: "switch", hookError: null, notReady: force ? "green is not ready" : null } };
+    };
+    const opt: any = { name: "shop", token: "t0ken", username: "ci", privateKey: ci.privateKey, host: url("pckg/add") };
+    const said: string[] = [], log = console.log;
+    console.log = (...a: unknown[]) => { said.push(a.join(" ")); };
+    try {
+        assert.equal(await Activate(opt), "green");
+        assert.equal(await Activate(opt, "green", { force: true }), "green");
+    } finally { console.log = log; }
+    assert.deepEqual(switches, [
+        { name: "shop", scheme: undefined, force: undefined, kid: "ci", error: undefined },
+        { name: "shop", scheme: "green", force: true, kid: "ci", error: undefined },
+    ]);
+    assert.match(said.join("\n"), /ACTIVATE SUCCESSFUL[^]*SLOT SWITCHED — IT IS NOT READY[^]*green is not ready/);
 });
 
 test("pckg/add: what bmfk deploy signs is accepted; a changed project or archive, or an empty-body signature, is not", async () => {

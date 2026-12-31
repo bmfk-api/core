@@ -18,19 +18,27 @@ type HTTPMethod = typeof httpMethods[number];
 
 /**
  * Per-method routing: one entry per HTTP method of the same path. A method is a handler, or an object with its own
- * flags (they override the endpoint's).
+ * options: what it sets wins over the endpoint's (`false` and `null` too), what it leaves out is the endpoint's.
+ * Only `allowedIps` adds up: both lists must allow.
  * @example
  * handler: { GET: this.list, POST: { controller: this.create, validationModel: { name: "" }, allowedIps: ["10.8.0.0/24"] } }
  */
 export type IHandler = Record<HTTPMethod, ((req: IRequest) => Promise<IResponse<any>>) | {
         /** The handler of this method. */
         controller: (req: IRequest) => Promise<IResponse<any>>,
-        /** Skip the interceptor (authentication) for this method. Say why in a comment: it makes the method public. */
+        /**
+         * Skip the interceptor (authentication) for this method. Say why in a comment: it makes the method public.
+         * `false`: this method needs it although the endpoint skips it.
+         */
         ignoreInterceptor?: boolean,
+        /** What the interceptor gets as its second argument for this method, instead of the endpoint's. */
         internalCallParams?:any,
         /** Run the handler even when the interceptor refused; it sees the refusal in `req.interceptorResult`. */
         allowInterceptorError?: boolean
-        /** The request's validation model: a sample object, limits in `$__<field>` (see `ValidationModel`). */
+        /**
+         * The request's validation model: a sample object, limits in `$__<field>` (see `ValidationModel`). Left out: the
+         * endpoint's. `null`: this method checks nothing although the endpoint has a model.
+         */
         validationModel?: any,
         /** true: a request that fails validation gets the validator's report in `details` (forms). */
         validationDetails?: boolean,
@@ -40,8 +48,11 @@ export type IHandler = Record<HTTPMethod, ((req: IRequest) => Promise<IResponse<
         asStream?: boolean
         /** Only these addresses may call this method: IPs and CIDR subnets, IPv4 and IPv6. With `allowedIps` on the endpoint too, both must allow it. */
         allowedIps?: string[]
-        /** This method receives files (`multipart/form-data`), within these limits; instead of the endpoint's `uploads`. */
-        uploads?: IUploadsOptions
+        /**
+         * This method receives files (`multipart/form-data`), within these limits; instead of the endpoint's `uploads`.
+         * `null`: it takes none although the endpoint does.
+         */
+        uploads?: IUploadsOptions | null
         /** Hide from the API documentation. */
         ignoreInDocumentation?: boolean
         /** Keep out of the request log (polling, secrets). */
@@ -52,6 +63,19 @@ export type IHandler = Record<HTTPMethod, ((req: IRequest) => Promise<IResponse<
         title?: string,
 }>;
 
+type TMethodOptions = Exclude<IHandler[string], (...args: any[]) => any>;
+type TRouteOption = Exclude<keyof TMethodOptions & keyof IEndpointHandler, "allowedIps">;
+
+/**
+ * An option of a route as it applies to one HTTP method: what the method's own object sets, else the route's.
+ * Whoever reads these options asks here — the request, the documentation, the monitor, the warning at the start — so
+ * they can't disagree on whether a method is public or validated.
+ */
+export function routeOption<K extends TRouteOption>(route: Partial<Pick<IEndpointHandler, K>> & { handler?: unknown }, method: string, option: K): IEndpointHandler[K] | null {
+	const own = route.handler && typeof route.handler === "object" ? (route.handler as Record<string, any>)[method.toUpperCase()] : null;
+	return own && typeof own === "object" && own[option] !== undefined ? own[option] : route[option];
+}
+
 /**
  * One route of a `BaseEndpoint`, given to `registerEndpoints`. The path is `<baseEndPoint><endpoint class path>/<endpoint>`.
  * @example
@@ -60,10 +84,14 @@ export type IHandler = Record<HTTPMethod, ((req: IRequest) => Promise<IResponse<
 export interface IEndpointHandler {
         /** The path below the endpoint class's own: `"get"`, `"session/:ssid"` (`req.params.ssid`), `""` for the class's path itself. */
         endpoint: string,
-        /** The handler, or one per HTTP method (`IHandler`). Without it, the method of the class named like the endpoint. */
+        /** The handler, or one per HTTP method (`IHandler`). A method without a handler answers 405. */
         handler?: ((req: IRequest) => Promise<IResponse<any>>) | IHandler
         /** Skip the interceptor (authentication): the endpoint becomes public. Say why in a comment. */
         ignoreInterceptor?: boolean
+        /**
+         * What the interceptor gets as its second argument here: a role, a scope. `InterceptorPayAuth` takes the keys
+         * accepted on this endpoint.
+         */
         internalCallParams?:any
         /** Hide from the API documentation. */
         ignoreInDocumentation?: boolean
@@ -216,7 +244,10 @@ export class BaseEndpoint implements IBaseEndpoint {
 		const handlers: Array<{
 			path: string,
 			methods: string[],
+			/** Every method skips the interceptor. */
 			ignoreInterceptor: boolean,
+			/** The methods that skip it, when only some do. */
+			openMethods: string[],
 			ignoreInDocumentation: boolean,
 			ignoreHttpLogging: boolean,
 			independed: boolean,
@@ -230,10 +261,7 @@ export class BaseEndpoint implements IBaseEndpoint {
 
 		for (const i of this.endpoints ?? []) {
 			let methods: string[] = [];
-			let asStream = i.asStream === true;
 			let ipRestricted = (i.allowedIps ?? []).length > 0;
-			let hasVm = i.validationModel !== undefined;
-			let hasRm = i.resultModel !== undefined;
 
 			if (typeof i.handler === "function") {
 				methods = ["ANY"];
@@ -244,25 +272,28 @@ export class BaseEndpoint implements IBaseEndpoint {
 						methods.push(key);
 					} else if (h && typeof h === "object" && typeof h.controller === "function") {
 						methods.push(key);
-						if (h.asStream) asStream = true;
 						if ((h.allowedIps ?? []).length) ipRestricted = true;
-						if (h.validationModel !== undefined) hasVm = true;
-						if (h.resultModel !== undefined) hasRm = true;
 					}
 				}
 			}
 
+			// "ANY" is no key of a handler object: the route's own options.
+			const asked = methods.length ? methods : ["ANY"];
+			const withOption = (option: TRouteOption) => asked.filter(m => !!routeOption(i, m, option));
+			const open = withOption("ignoreInterceptor");
+
 			handlers.push({
 				path: (BaseEndpoint.entrypoint + i.endpoint).replaceAll("//", "/"),
 				methods,
-				ignoreInterceptor: i.ignoreInterceptor === true,
-				ignoreInDocumentation: i.ignoreInDocumentation === true,
-				ignoreHttpLogging: i.ignoreHttpLogging === true,
+				ignoreInterceptor: open.length === asked.length,
+				openMethods: open.length === asked.length ? [] : open,
+				ignoreInDocumentation: withOption("ignoreInDocumentation").length === asked.length,
+				ignoreHttpLogging: withOption("ignoreHttpLogging").length === asked.length,
 				independed: i.independed === true,
-				asStream,
+				asStream: withOption("asStream").length > 0,
 				ipRestricted,
-				hasValidationModel: hasVm,
-				hasResultModel: hasRm,
+				hasValidationModel: withOption("validationModel").length > 0,
+				hasResultModel: withOption("resultModel").length > 0,
 				description: i.description,
 				title: i.title,
 			});
@@ -294,86 +325,25 @@ export class BaseEndpoint implements IBaseEndpoint {
 
 				const httpMethod = req.method.toUpperCase() as HTTPMethod;
 
-				// helper: определить asStream для текущего хэндлера
-				const resolveAsStream = (): boolean => {
-					if (i.asStream) return true;
-
-					if (i.handler && typeof i.handler === "object") {
-					const h = i.handler[httpMethod];
-					if (h && typeof h === "object" && "asStream" in h && (h as any).asStream) return true;
+				// One handler for every method, one per method, or an object with the method's own options.
+				const own: any = i.handler && typeof i.handler === "object" ? i.handler[httpMethod] : i.handler;
+				const controller = typeof own === "function" ? own : own?.controller;
+				if (typeof controller !== "function")
+					return {
+						error: { ...DefaultErrors.METHOD_NOT_ALLOWED, details: "No handler for " + httpMethod },
+						data: null
 					}
-					return false;
-				};
 
-				const asStream = resolveAsStream();
+				await this.validateStructure(routeOption(i, httpMethod, "validationModel"), req, !!routeOption(i, httpMethod, "validationDetails")) // throwable
 
-				
-					
-				if (i.handler && typeof i.handler === "function") {
+				const asStream = !!routeOption(i, httpMethod, "asStream");
+				if (asStream)
+					req = this.createStream(req,this.streamOptions[i.endpoint] ?? {});
 
-					if (i.validationModel)
-						await this.validateStructure(i.validationModel, req, i.validationDetails) // throwable
-
-					if (asStream)
-						req = this.createStream(req,this.streamOptions[i.endpoint] ?? {});
-
-					const result =await i.handler.call(this, req)
-					if(asStream)
-						return {blockResponse:true,data:null}
-					return result;
-				}
-
-
-				// check method and call controller
-				if (i.handler && i.handler[httpMethod] && typeof i.handler[httpMethod] === "function") {
-
-					if (i.validationModel)
-						await this.validateStructure(i.validationModel, req, i.validationDetails) // throwable
-
-					if (asStream)
-						req = this.createStream(req,this.streamOptions[i.endpoint] ?? {});
-
-					 const result = await (i.handler[httpMethod] as any).call(this, req);
-
-					if(asStream)
-						return {blockResponse:true,data:null}
-
-					return result;
-				}
-
-				// check method and call controller in handler object
-				if (i.handler
-					&& i.handler[httpMethod]
-					&& typeof i.handler[httpMethod] === "object"
-					&& "controller" in i.handler[httpMethod]
-					&& typeof (i.handler[httpMethod] as any).controller === "function") {
-						
-					const h = i.handler[httpMethod] as any;
-
-					if (h.validationModel)
-						await this.validateStructure(h.validationModel, req, h.validationDetails ?? i.validationDetails) // throwable
-
-					if (asStream)
-						req = this.createStream(req,this.streamOptions[i.endpoint] ?? {});
-
-					const result = await (i.handler[httpMethod] as any).controller.call(this, req);
-
-					if (asStream)
-						return {blockResponse:true,data:null}
-					return result;
-				}
-
-
-			
-			
-
-				// No handler for http method
-				return {
-					error: { ...DefaultErrors.METHOD_NOT_ALLOWED, details: "No handler for " + httpMethod },
-					data: null
-				}
-				
-
+				const result = await controller.call(this, req);
+				if (asStream)
+					return {blockResponse:true,data:null}
+				return result;
 			}
 		}
 

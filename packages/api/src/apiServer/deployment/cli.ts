@@ -45,7 +45,7 @@ function usage(): never {
     console.error("Usage:");
     console.error("  bmfk wizards                              — list every interactive wizard and run one");
     console.error("  bmfk deploy [config.json]                 — build + upload the current project");
-    console.error("  bmfk activate [config.json] [blue|green]  — switch blue-green slot (omit slot for lastDeployed)");
+    console.error("  bmfk activate [config.json] [blue|green] [--force] — switch blue-green slot (omit slot for lastDeployed); --force: even if it is not ready");
     console.error("  bmfk status [config.json]                 — show active / last deployed slot");
     console.error("  bmfk history [config.json] [--all] [-n N] — who deployed, switched, restored what and when");
     console.error("  bmfk backups [config.json]                — list deploy backups");
@@ -126,8 +126,8 @@ async function main() {
         }
 
         case "activate": {
-            const { scheme, config } = parseArgs(rest);
-            await Activate(config, scheme);   // both optional
+            const { scheme, config } = parseArgs(rest.filter(a => a !== "--force"));
+            await Activate(config, scheme, { force: rest.includes("--force") });   // all optional
             break;
         }
 

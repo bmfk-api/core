@@ -2,7 +2,7 @@ import express, { Application, Response } from 'express'
 import { BaseService, IBaseService } from './BaseService'
 import cors from 'cors'
 import { IncomingMessage } from 'http'
-import { BaseEndpoint, IBaseEndpoint } from './BaseEndpoint'
+import { BaseEndpoint, IBaseEndpoint, routeOption } from './BaseEndpoint'
 import DefaultErrors, { ErrorUtils } from './structures/DefaultErrors'
 import { InterceptorSignedAuth } from './interceptors/InterceptorSignedAuth'
 import { IRequest, IError, IResponse } from './structures/Interfaces'
@@ -90,10 +90,11 @@ export interface APIServiceNetworkLogItem{
 
 /**
  * Authentication for your endpoints: return the caller's identity (it becomes `req.interceptorResult`), or an
- * `IError` to refuse. Pass it as `getDefaultOptions({ interceptor })`.
+ * `IError` to refuse. Pass it as `getDefaultOptions({ interceptor })`. The second argument is `internalCallParams` of
+ * the endpoint, or of the method called: what it asks for beyond a known caller (a role, a scope).
  * @example
  * class Sessions implements IInterceptor<{ userId: number }> {
- *   async intercept(req) { return (await find(req.headers.authorization)) ?? { ...DefaultErrors.UNAUTHORIZED }; }
+ *   async intercept(req: IRequest) { return (await find(req.headers.authorization)) ?? { ...DefaultErrors.UNAUTHORIZED }; }
  * }
  */
 export interface IInterceptor<T>{
@@ -762,9 +763,9 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 				const methods = j.handler && typeof j.handler === "object" ? Object.entries(j.handler as Record<string,any>) : [];
 				if(j.uploads || methods.some(([,h])=>h?.uploads))
 					takesFiles = true;
-				if(!this.options.interceptor && !j.ignoreInterceptor){
-					const unguarded = methods.filter(([,h])=>!h?.ignoreInterceptor).map(([m])=>m);
-					if(!methods.length || unguarded.length)
+				if(!this.options.interceptor){
+					const unguarded = methods.map(([m])=>m).filter(m=>!routeOption(j, m, "ignoreInterceptor"));
+					if(methods.length ? unguarded.length : !j.ignoreInterceptor)
 						open.push(unguarded.length < methods.length ? `${ep} (${unguarded.join(", ")})` : ep);
 				}
 
@@ -797,16 +798,9 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 							traceId:Trace.current() ?? undefined,
 						}
 
-						// Resolve ignoreHttpLogging once per request so all sendResponse paths
-						// (including error branches) honor it. Order: endpoint → per-method handler → controller.
-						let ignoreHttpLogging = j.ignoreHttpLogging ?? false;
-						if(!ignoreHttpLogging && typeof j.handler === "object"){
-							const handler = j.handler[httpRequest.method.toUpperCase()];
-							if(typeof handler === "object")
-								ignoreHttpLogging = handler.ignoreHttpLogging ?? false;
-						}
-						if(!ignoreHttpLogging)
-							ignoreHttpLogging = i.ignoreHttpLogging ?? false;
+						// Resolve ignoreHttpLogging once per request so all sendResponse paths (including error
+						// branches) honor it. A class that keeps out of the log keeps all of its routes out.
+						const ignoreHttpLogging = i.ignoreHttpLogging || !!routeOption(j, httpRequest.method, "ignoreHttpLogging");
 
 						const respond = (data: IResponse<any>) => {
 							if(!data || typeof data !== "object" || (data instanceof Error && !ErrorUtils.isError(data))){
@@ -851,34 +845,16 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 						let result
 						try{
 
-							let ignoreInterceptor = false;
-							let allowInterceptorError = false;
-							if(j.ignoreInterceptor)
-								ignoreInterceptor=true;
-							if(j.allowInterceptorError)
-								allowInterceptorError=true;
-
-							if(typeof j.handler === "object" ){
-								// try to get handler relaying on http method
-								const handler = j.handler[httpRequest.method.toUpperCase()];
-								if(typeof handler === "object"){
-									if(handler.ignoreInterceptor)
-										ignoreInterceptor=true;
-									if(handler.allowInterceptorError)
-										allowInterceptorError=true;
-								} 
-							}
-
 							// Execute interceptor if exists
-							if(!ignoreInterceptor){
+							if(!routeOption(j, httpRequest.method, "ignoreInterceptor")){
 								let interceptorResult;
 								if(this.options.interceptor){
 
 									//const httpRequestBound = bindRequestToOptions(this.options, httpRequest);
 
-									interceptorResult=await this.options.interceptor.intercept(httpRequest,j.internalCallParams);
+									interceptorResult=await this.options.interceptor.intercept(httpRequest,routeOption(j, httpRequest.method, "internalCallParams"));
 
-									if(ErrorUtils.isError(interceptorResult) && !allowInterceptorError){
+									if(ErrorUtils.isError(interceptorResult) && !routeOption(j, httpRequest.method, "allowInterceptorError")){
 										respond(interceptorResult);
 										return;
 									}
