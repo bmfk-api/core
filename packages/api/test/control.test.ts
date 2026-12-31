@@ -55,6 +55,19 @@ test("control: the socket is 0600 and answers ping, metrics, ready, loglevel", a
     await assert.rejects(controlCall(sock, "loglevel", { level: "verbose" }), (e: ControlError) => e.code === "refused");
 });
 
+test("liveness answers at once, whether the app is ready or not", async () => {
+    const api = await started;
+    dbUp = false;
+    try {
+        const t = Date.now();
+        const r = await fetch(`${api.url}/liveness`);
+        const { data } = await r.json() as any;
+        assert.deepEqual([r.status, data.liveness, typeof data.wakeTime], [200, true, "number"]);
+        // Kubernetes gives a probe one second. It is milliseconds here; it used to be 4 seconds.
+        assert.ok(Date.now() - t < 3000, `${Date.now() - t} ms`);
+    } finally { dbUp = true; }
+});
+
 test("control: unknown operations and other protocols are refused", async () => {
     await started;
     const a = await controlCall<any>(sock, "alerts", { since: 0 });

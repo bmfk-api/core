@@ -159,9 +159,14 @@ try {
 - **Every step `throwable`, the commit too.** Only then does reaching the line after the commit mean the changes
   are written. Without `throwable`, `REQ_DB_TCOMMIT` returns a failed commit in `error`: check it.
 - **A query with `throwable` throws whenever it didn't run:** the database refused it, there was no connection,
-  or its transaction is gone. A query with `throwable` (or `rollbackOnFail`) that fails rolls the transaction back.
-- **A transaction left open longer than `maxTransactionWaitTime`** is rolled back by a timer. Its later queries
-  and its commit fail with `NO_TRX`; one already committing is left to finish.
+  or its transaction is gone. A query with `throwable` (or `rollbackOnFail`) that fails rolls the transaction back, and
+  a commit after it fails with `NO_TRX`.
+- **A query called without `await`** belongs to the transaction as well: a commit or a rollback waits for the queries
+  already called. Await them all the same: only then does your code see what they returned.
+- **One by one, in the order they were called.** So go the queries of one transaction to the database, `Promise.all` or
+  not: it saves no time there. When one of them ends the transaction, those behind it get `NO_TRX` and aren't sent.
+- **A transaction left open longer than `maxTransactionWaitTime`** is rolled back by a timer, a query without an answer
+  in it included. Its later queries and its commit fail with `NO_TRX`; one already committing is left to finish.
 - **After a deadlock** MySQL has rolled back everything the transaction did. It is over: its other queries and its commit
   fail with `NO_TRX`, so half of it can't be written. Begin it again from the first query.
 - **`SELECT … FOR UPDATE`** gets the default `LIMIT 100` before `FOR UPDATE`, where MySQL expects it.

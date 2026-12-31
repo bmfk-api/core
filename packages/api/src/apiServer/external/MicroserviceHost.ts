@@ -20,9 +20,9 @@ import { IpAllowList } from "../helper/IpAllowList";
 // Answer (data): { v: 1, op, result? | error? | pending?, sig }
 //
 // `op` is chosen by the caller once per operation and kept across retries: the host runs an op once
-// and answers retries from its job store. The store is the host's memory unless one is passed, so a
-// restart (a deploy) forgets it — a handler that moves money must also check `op` in its own
-// database, in the same transaction as the effect (MicroserviceHost.currentCall()).
+// and answers retries from its job store, until OP_TTL_MS after it finished. The store is the host's
+// memory unless one is passed, so a restart (a deploy) forgets it — a handler that moves money must also
+// check `op` in its own database, in the same transaction as the effect (MicroserviceHost.currentCall()).
 
 export interface IMicroserviceCaller {
     /** the caller's Ed25519 public key, base64 SPKI (`bmfk ms-key`) */
@@ -46,7 +46,10 @@ export interface IMicroserviceHostOptions {
     privateKey: string;
     /** allowed callers by key id */
     clients: Record<string, IMicroserviceCaller>;
-    /** where finished ops are kept; memory when omitted */
+    /**
+     * where operations are kept, running and finished; the memory of this process when omitted. One shared by several
+     * processes needs `claim()`, see `IMicroserviceJobStore`.
+     */
     jobStore?: IMicroserviceJobStore;
 }
 
@@ -59,8 +62,17 @@ export interface IMicroserviceJob {
 
 export interface IMicroserviceJobStore {
     get(key: string): Promise<IMicroserviceJob | null> | IMicroserviceJob | null;
+    /** Stores the job, over whatever is there. */
     set(key: string, job: IMicroserviceJob): Promise<void> | void;
+    /** Removes the jobs that expired before `now`. */
     purge(now: number): Promise<void> | void;
+    /**
+     * Takes an operation in one step: with no job under `key`, or an expired one, stores `job` and returns null;
+     * otherwise changes nothing and returns the job that is there. Of several processes calling it at once only one may
+     * get null: a unique key in the database does that, `get` followed by `set` does not. Every store shared by
+     * processes (blue-green slots, pm2 instances, servers) needs it, or two of them may run one operation.
+     */
+    claim?(key: string, job: IMicroserviceJob): Promise<IMicroserviceJob | null> | IMicroserviceJob | null;
 }
 
 export class MemoryJobStore implements IMicroserviceJobStore {
@@ -74,15 +86,18 @@ export interface IMicroserviceCall { caller: string, op: string, requestName: st
 
 export const MICROSERVICE_PROTOCOL = 1;
 const ANSWER = "bmfk-ms-answer-v1";
-const JOB_TTL = 1000 * 60 * 5;
 
 export class MicroserviceHost extends BaseService {
+
+    // How long a finished operation is remembered, and one whose process died is taken for running.
+    static OP_TTL_MS = 1000 * 60 * 5;
 
     static #instances:Map<string,MicroserviceHost> = new Map();
     static #context = new AsyncLocalStorage<IMicroserviceCall>();
 
     options:IMicroserviceHostOptions;
     #store: IMicroserviceJobStore;
+    #claiming = new Map<string, Promise<IMicroserviceJob | null>>();   // by job key, see #claim
     #auth: InterceptorSignedAuth;
     #allowedIps = new Map<string, net.BlockList>();   // by key id; no entry → any address
 
@@ -109,6 +124,9 @@ export class MicroserviceHost extends BaseService {
 
     async init():Promise<void>{
         super.init();
+        const own = this.options.jobStore;
+        if (own && !own.claim && own.constructor !== MemoryJobStore)
+            logWarn(`MicroserviceHost ${this.options.id}: its jobStore has no claim(). Calls to this process run an operation once, but of several processes sharing the store (blue-green slots, pm2 instances) two may run the same one: add claim(), see docs: microservices`);
         setInterval(()=>{
             Promise.resolve(this.#store.purge(Date.now())).catch(e => logError("MicroserviceHost job store purge failed", e));
         },1000 * 60 * 5) // clear expired jobs every 5 minutes
@@ -174,18 +192,25 @@ export class MicroserviceHost extends BaseService {
         const hash = crypto.createHash("sha256")
             .update(JSONStableStringify(JSON.parse(JSON.stringify({ requestName, requestData: body.requestData ?? null }))))
             .digest("hex");
-        const job = await this.#store.get(jobKey);
-        if (job && job.expires >= Date.now()) {
+        const running = (): IMicroserviceJob => ({ status: "processing", hash, expires: Date.now() + MicroserviceHost.OP_TTL_MS });
+        const reqCall = this.options.requests.find(r => r.name === requestName);
+        // A request that isn't registered (any more) takes nothing, but what it answered before still stands.
+        const job = reqCall ? await this.#claim(jobKey, running()) : await this.#store.get(jobKey);
+        if (job && (reqCall || job.expires >= Date.now())) {
             if (job.hash && job.hash !== hash)
                 return answer({ error: { ...DefaultErrors.CONFLICT, details: "op was already used for another request" } });
             if (job.status === "processing") return answer({ pending: true });
             return ErrorUtils.isError(job.result) ? answer({ error: job.result }) : answer({ result: job.result });
         }
-
-        const reqCall = this.options.requests.find(r => r.name === requestName);
         if (!reqCall) return answer({ error: { ...DefaultErrors.NOT_FOUND, details: "request not registered: " + requestName } });
 
-        await this.#store.set(jobKey, { status: "processing", hash, expires: Date.now() + JOB_TTL });
+        // Renewed for as long as the handler runs: a repeat would find it expired and run the operation a second time.
+        let renewed: Promise<unknown> = Promise.resolve();
+        const renewal = setInterval(() => {
+            renewed = renewed.then(() => this.#store.set(jobKey, running()))
+                .catch(e => logError(`MicroserviceHost ${this.options.id}: can't renew operation ${op} of ${caller} in the job store`, e));
+        }, MicroserviceHost.OP_TTL_MS / 3);
+        renewal.unref();
         let result: any;
         try {
             result = await MicroserviceHost.#context.run({ caller, op, requestName }, () => reqCall.request(body.requestData));
@@ -198,8 +223,33 @@ export class MicroserviceHost extends BaseService {
                 result = { ...DefaultErrors.INTERNAL_ERROR };
             }
         }
-        await this.#store.set(jobKey, { status: "completed", hash, result, expires: Date.now() + JOB_TTL });
+        clearInterval(renewal);
+        await renewed;      // written after the result, it would say the operation still runs
+        try {
+            await this.#store.set(jobKey, { status: "completed", hash, result, expires: Date.now() + MicroserviceHost.OP_TTL_MS });
+        } catch (e) {
+            // It is done, and the caller must hear so: told that it failed, it would do it again.
+            logError(`MicroserviceHost ${this.options.id}: operation ${op} of ${caller} is done, but the job store didn't take its result`, e);
+        }
         return ErrorUtils.isError(result) ? answer({ error: result }) : answer({ result });
+    }
+
+    // null: the operation is this call's to run. Otherwise the job an earlier call has made of it.
+    async #claim(key: string, job: IMicroserviceJob): Promise<IMicroserviceJob | null> {
+        if (this.#store.claim) return await this.#store.claim(key, job) ?? null;
+        // Without claim() it takes two steps, and two calls at once would both find nothing: they take turns. That holds
+        // within this process, which is all that a store in its memory needs.
+        const before = this.#claiming.get(key);
+        const turn = (async () => {
+            await before?.catch(() => { });
+            const found = await this.#store.get(key);
+            if (found && found.expires >= Date.now()) return found;
+            await this.#store.set(key, job);
+            return null;
+        })();
+        this.#claiming.set(key, turn);
+        try { return await turn; }
+        finally { if (this.#claiming.get(key) === turn) this.#claiming.delete(key); }
     }
 
     #signAnswer(op: string, nonce: string, a: { result?: any, error?: any, pending?: boolean }) {

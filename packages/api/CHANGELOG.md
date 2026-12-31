@@ -20,6 +20,14 @@ published: its changes are here.
   around it: `WHERE id = '@id'` worked with numbers, and found every row with `" OR 1=1 -- "`. The same with `*/` in the
   value of a condition that is commented out. Such a query is refused now with an error that says what to write; a number
   between quotes still works. `bmfk check` finds them in the sources (`quoted-placeholder`): run it on your projects.
+- **The options of one HTTP method were partly ignored** when the method is written as `{ controller, … }`. The endpoint's
+  `validationModel` didn't apply to it, so any body reached the handler. `ignoreInterceptor: false` and
+  `allowInterceptorError: false` didn't close a method of a public endpoint. Its `internalCallParams` never reached the
+  interceptor. The API documentation showed the checks and the sign-in all the same. What a method sets wins over the
+  endpoint now (`false` and `null` too), what it leaves out is the endpoint's, and the request, the documentation, the
+  monitor and the warning at the start read it in one place.
+- **`InterceptorPayAuth` took every key where an endpoint's own list was empty.** `internalCallParams: []`, from a filter
+  that found no partner, meant the keys of the constructor. It takes nobody now.
 - **One statement per query.** `multipleStatements` was always on, so an injection could add statements of its own.
 - **Only the first element of an array was validated.** With the model `{ items: [{ id: 0, qty: 0 }] }` a handler could
   get anything in `items[1]`. Every element is checked and converted now, against the model's sample (with several
@@ -88,13 +96,20 @@ published: its changes are here.
   nothing else: `"12abc"`, `"0x10"` and `"1e999"` are refused, and so is a whole number too long to be kept exactly. An
   optional field given as `[]` or `{}` where the model has another type counts as missing. A default of `0`, `false` or
   `""` works. An email may have a `+`. At most 100 problems are listed.
+- **An endpoint's `validationModel` checks every method of it**, a `{ controller }` method without a model of its own too
+  (see above): requests that went through unchecked may get `400` now, and the log says which field. `validationModel: null`
+  on the method checks nothing, as before; `uploads: null` takes no files.
 - **`allowedIps: []` and an empty entry stop the start.** Leave `allowedIps` out where every address may call.
 - **An exception thrown for the client needs an `httpStatus`** beside its `code`. Errors that aren't exceptions
   (`throw { ...DefaultErrors.BAD_REQUEST, details }`) go out as before.
 - **`DBService.escape()` of an object is its JSON**, and with `type: "postgres"` a value is quoted as Postgres reads it.
 - **`bmfk activate` checks the slot first**: one that was never deployed or whose last deploy failed is refused (74), and
-  so is one nobody listens for on its port (75; it waits up to 20 s for a slot that is starting; only when the
-  deployer writes the nginx config). nginx is switched before the state: when it refuses, nothing is switched.
+  so is one nobody listens for on its port (75; only when the deployer writes the nginx config), and one that fails a
+  readiness check (`APIService.addReadinessCheck`) which the live slot passes (76, with the reason). A slot that is starting
+  has up to 20 s. What fails in both slots doesn't hold the switch, so a rollback works in an outage; `--force` switches to
+  a slot that isn't ready, and the journal says so. A check of something that runs only in the live slot has to pass in
+  standby now: `() => !APIService.isLive || consumer.running`. nginx is switched before the state: when it refuses, nothing
+  is switched.
 - **A blue-green state file that is damaged or gone stops deploys, switches and restores (45)** and says how to write it
   again. Before, it counted as a first deploy, which could go over the live slot.
 - **A service without an `interceptor` says at the start what anyone may call**: in the log, and on stderr when the log
@@ -120,6 +135,9 @@ published: its changes are here.
   code and its own data; the deploy roots, the secrets, the deployer's configs and the home folder are empty for it.
   Off by default: try it with each project. What it doesn't cover: signals to the other processes of that user, their
   journal, and ports on localhost. In `project-config`, the hub and the generator on the site.
+- **`claim()` for a `jobStore` that several processes share** (`MicroserviceHost`; blue-green slots, pm2 instances, servers):
+  it takes an operation in one step, so only one of them runs it. A store without it gets a warning at the start. The docs
+  have [a store on MySQL](https://bmfk.net/docs/microservices#one-store-for-several-processes) to copy.
 - **The `timezone` option of `DBService`**: `"Z"`, `"+03:00"` or `"local"` — a `Date` in `fields` is written in it, dates are
   read in it, and `NOW()` agrees. Without it a `Date` is written in UTC but read back in the process's zone; there is a
   warning at the start when the two differ.
@@ -171,6 +189,22 @@ published: its changes are here.
 
 ### Fixed
 
+- **A query called without `await` could run after the `COMMIT` or `ROLLBACK` of its transaction**, on its own: after a
+  rollback the row stayed for good, and every call reported success. A commit and a rollback wait for the queries called
+  before them now. When one of those fails with `throwable` or `rollbackOnFail`, the queries behind it and the commit get
+  `NO_TRX`, and nothing of the transaction is written.
+- **A `throwable` query that can't even be written** (a text in `'@name'`, a value that can't be JSON) rolls its transaction
+  back like any other that failed. And a query without an answer, in a transaction that has timed out, ends with `NO_TRX`:
+  its caller waited forever.
+- **A microservice operation could run twice.** Two calls with one `op` at the same moment both found nothing in a
+  `jobStore` that answers asynchronously, or that two processes share: within one process they take turns now, between
+  processes `claim()` does it (see *Added*). And an operation that ran longer than five minutes was forgotten while it ran,
+  so a repeat started it again: its place in the store is renewed until the handler is done.
+- **`/liveness` answered after 4 seconds.** A Kubernetes probe waits for one, so the pod was restarted over and over. It
+  answers at once now; its `request` field, which was always `{}`, is gone (`/readiness` has the count).
+- **A new install couldn't sign in to MySQL 8 without TLS** (`PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`), 1.6.0 included since `mysql2`
+  3.27 came out: the driver asks the server for its key only when allowed. The library allows it where there is no `ssl`;
+  with `ssl` it isn't needed.
 - **`throwable: true` now throws whenever a query didn't run.** With no connection (`NO_CONN`, `NO_POOL`,
   `POOL_CLOSED`) or a transaction that is gone, the query came back with `error` instead of throwing, so code
   relying on `throwable` went on as if it had been written. A query in a transaction that no longer exists (rolled
@@ -190,8 +224,13 @@ published: its changes are here.
   and a final `;`. Which queries get the default limit is unchanged.
 - **After a deadlock a transaction went on without being one.** MySQL rolls the whole transaction back, but the next
   queries ran on the same connection, each written at once, and the commit succeeded. The transaction ends there now:
-  its other queries and the commit get `NO_TRX`. The same after a lock wait timeout that rolls back
-  (`innodb_rollback_on_timeout`).
+  its other queries and the commit get `NO_TRX`. That goes for the queries called together with it as well
+  (`Promise.all`): they were already on their way, and a row written by one of them stayed although the transaction had
+  failed, so repeating the transaction wrote it twice. The queries of a transaction are now sent one by one, each after the
+  answer to the one before. The same after a lock wait timeout that rolls back (`innodb_rollback_on_timeout`), and when
+  `maxQueryTimeout` gave up on a query that the server then ended with a deadlock.
+- **A transaction given up on because a query got no answer kept its locks** until the server had finished that query. The
+  query is ended with `KILL QUERY` now.
 - **Words in a value were read as SQL**: "limit" in a text took away the default `LIMIT 100`, "order by" cut the query
   that counts the rows, "ECONNREFUSED" in an error's text made a new pool.
 - **`calculateCount`**: the count query had no time limit, whatever `maxQueryTimeout` said, and it is the slower of the

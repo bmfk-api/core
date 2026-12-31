@@ -26,8 +26,20 @@ The first deploy creates `blue` and makes it active right away.
 | Answer | Why | What to do |
 |---|---|---|
 | 74 | the slot was never deployed, or its last deploy failed half-way | deploy it again, or restore a backup of it |
-| 75 | nothing listens on the slot's port; one that is still starting gets up to 20 seconds | look at its log: `npx {{cli}} ps log my-service-green` |
+| 75 | nothing listens on the slot's port | look at its log: `npx {{cli}} ps log my-service-green` |
+| 76 | one of the slot's [readiness checks](/docs/processes#readiness) fails, and it passes in the live slot | the answer has the reason: fix it, or switch all the same, see below |
 | 45 | it isn't known which slot is live, see [below](#which-slot-is-live) | write the state file again |
+
+- **A slot that is still starting** gets up to 20 seconds to listen and to become ready.
+- **What fails in both slots** — the database is down — doesn't hold the switch, nor does a live slot that is down: a
+  rollback has to work in an outage. The answer and the deploy journal then say that the slot went live not ready.
+- **`npx {{cli}} activate green --force`** switches to a slot that isn't ready. It skips this check only, and the journal
+  says so.
+- **Without checks** a slot counts as ready once it listens. Add them with `APIService.addReadinessCheck` before the service
+  starts. The deployer asks over the [control channel](/docs/processes#control-channel), so an app it didn't start goes
+  live as if it were ready.
+- **A check of something that runs [only in the live slot](#is-my-process-live)**, such as a queue consumer, has to pass in
+  standby, or the slot can't go live: `() => !APIService.isLive || consumer.running`.
 
 nginx is switched first and the state is written after it: when nginx refuses the config, nothing is switched. The port is
 checked when the deployer writes the nginx config (`nginx.config_dir`).

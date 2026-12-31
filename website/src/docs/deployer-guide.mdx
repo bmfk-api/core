@@ -151,7 +151,7 @@ warning at the start.
 | `deployer-init` refuses: Node is inside a home folder | Node from nvm: install it for the whole system |
 | `EACCES` on a deployer file | the file is another user's: run as its owner |
 | `Can't write nginx configs to …` (48), or a `SECURITY` warning about that folder at the start | root's script isn't installed: `sudo npx {{pkg}} nginx-init` |
-| `activate`: the slot was never deployed or its deploy failed (74), nothing listens on its port (75) | deploy the slot again; look at its log: `{{cli}} ps log shop-green` |
+| `activate`: the slot was never deployed or its deploy failed (74), nothing listens on its port (75), it isn't ready (76) | deploy the slot again; look at its log: `{{cli}} ps log shop-green`; [what activate checks](/docs/blue-green#what-activate-checks) |
 | `It isn't known which slot is live` (45) | the project's `_state_.json` is damaged or gone: [write it again](/docs/blue-green#which-slot-is-live) |
 | `the 2FA secret … can't be decrypted` in the log | `2fa.key` is missing or another one: restore it from the backup, or [reset 2FA](/docs/authentication#3-reset-a-users-2fa-lost-phone) |
 | a change of a project config does nothing | the log says why: the file can't be read, or two files have the same `name` |

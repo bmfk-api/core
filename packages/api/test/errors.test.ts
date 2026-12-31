@@ -147,7 +147,12 @@ test("the same warning is seen where the log has no output yet, and only once wh
     const lib = JSON.stringify(path.resolve(__dirname, "../src/index.js"));
     const start = async (port: number, logs: string) => (await promisify(execFile)(process.execPath, ["-e", `
         const { APIService, Initializer, BaseEndpoint, LogService, getDefaultOptions, getDefaultLogOptions, logLine } = require(${lib});
-        class Orders extends BaseEndpoint { constructor() { super("orders"); this.registerEndpoints([{ endpoint: "list", handler: async () => ({ data: [] }) }]); } }
+        const handler = async () => ({ data: [] });
+        class Orders extends BaseEndpoint { constructor() { super("orders"); this.registerEndpoints([
+            { endpoint: "list", handler },
+            { endpoint: "mixed", ignoreInterceptor: true, handler: { GET: handler, POST: { controller: handler, ignoreInterceptor: false } } },
+            { endpoint: "public", ignoreInterceptor: true, handler: { GET: handler } },
+        ]); } }
         Initializer([${logs} new APIService(getDefaultOptions({ port: ${port}, host: "127.0.0.1", endpoints: [new Orders()] }))]).then(() => process.exit(0));
     `], { env: { ...process.env, NODE_OPTIONS: "" } }));
     const [none, memory, printed] = await Promise.all([
@@ -155,7 +160,8 @@ test("the same warning is seen where the log has no output yet, and only once wh
         start(18822, "new LogService(getDefaultLogOptions()),"),
         start(18823, "new LogService({ ...getDefaultLogOptions(), output: item => console.log(logLine(item)) }),"),
     ]);
-    for (const r of [none, memory]) assert.match(r.stderr, /No interceptor: anyone may call \S*\/orders\/list/);
+    // Only what nobody meant to be public, down to the method.
+    for (const r of [none, memory]) assert.match(r.stderr, /No interceptor: anyone may call \S*\/orders\/list, \S*\/orders\/mixed \(POST\)\. Set/);
     assert.ok(!printed.stderr.includes("No interceptor"), printed.stderr);
     assert.equal(printed.stdout.split("No interceptor").length, 2, printed.stdout);
 });

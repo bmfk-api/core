@@ -23,6 +23,9 @@ validationModel: {
 }
 ```
 
+An endpoint's model checks every HTTP method of it. A method can have its own model instead, or `null` for none: see
+[For one HTTP method](/docs/endpoints#for-one-http-method).
+
 ## Field options
 
 For a field `X`, options live either in `$__X` — an object, or a string used as the description — or in

@@ -2,10 +2,10 @@ An interceptor runs before every endpoint that doesn’t set `ignoreInterceptor`
 identity, or an error.
 
 ```ts
-import { IInterceptor, DefaultErrors, getDefaultOptions } from "{{pkg}}";
+import { IInterceptor, IRequest, DefaultErrors, getDefaultOptions } from "{{pkg}}";
 
 class SessionInterceptor implements IInterceptor<{ userId: number }> {
-  async intercept(req) {
+  async intercept(req: IRequest) {
     const user = await sessions.find(req.headers.authorization);
     return user ?? { ...DefaultErrors.UNAUTHORIZED };
   }
@@ -22,6 +22,22 @@ Anyone may then call every endpoint. The log says so at the start and names them
 `no-interceptor`. Put `ignoreInterceptor: true` on the endpoints that are meant to be public. For a service that is open on
 purpose, say why where it is made: `// bmfk-check-ignore no-interceptor — behind the gateway only`.
 </Callout>
+
+## What one endpoint asks for
+
+`internalCallParams` of an endpoint, or of [one method](/docs/endpoints#for-one-http-method) of it, reaches `intercept` as the
+second argument — a role, a scope:
+
+```ts
+{ endpoint: "refund", handler: this.refund, internalCallParams: { role: "accountant" } }
+
+async intercept(req: IRequest, params?: { role: string }) {
+  const user = await sessions.find(req.headers.authorization);
+  if (!user) return { ...DefaultErrors.UNAUTHORIZED };
+  if (params?.role && user.role !== params.role) return { ...DefaultErrors.FORBIDDEN };
+  return user;
+}
+```
 
 ## Signed server-to-server requests
 
@@ -106,3 +122,5 @@ await fetch(url, { method: "POST", headers: { authorization, "content-type": "ap
 - **Replay.** Nonces and signatures are remembered for the whole window across every endpoint, so an accepted
   request can’t be sent again anywhere.
 - **The key never reaches the handler or the log.** The result is the key entry without `key`.
+- **Keys of one endpoint.** `internalCallParams: [{ kid, key }]` on an endpoint or a method replaces the constructor's keys
+  there. An empty list takes nobody.

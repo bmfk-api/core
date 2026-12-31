@@ -76,6 +76,7 @@ const fees = await REQ_MICROSERVICE_CALL.request({
 
 Each call carries an operation id, `op`, that stays the same across retries. The host runs an operation
 once and answers repeats from its job store, including a repeat that arrives while the first is still running.
+It remembers an operation for five minutes after it finished, however long it ran.
 
 Pass your own `op` — a payment or transfer id — to make it stable beyond the caller’s process:
 
@@ -106,7 +107,63 @@ REQ_POST_ENTRY.listener = async ({ paymentId, amount }) => {
 };
 ```
 
-A custom store can be passed as `jobStore`; it implements `get`, `set` and `purge`.
+### One store for several processes
+
+The default store is the memory of one process. Blue-green slots, pm2 instances and servers behind a balancer don't know
+each other's operations, so a repeat that reaches another of them runs again. Give them one store, in a database they share:
+
+```ts
+import { IMicroserviceJob, IMicroserviceJobStore, REQ_DB } from "{{pkg}}";
+
+class DbJobStore implements IMicroserviceJobStore {
+  // Processes writing one row at once may meet in a deadlock. MySQL has written nothing then: the same query again.
+  private async sql(query: string, fields: Record<string, any>) {
+    for (let left = 20; ; left--) {
+      const r = await REQ_DB.request({ query, fields });
+      if (!r.error || r.error.isDuplicateError) return r;
+      if (r.error.code !== "ER_LOCK_DEADLOCK" || !left) throw new Error(`ms_jobs: ${r.error.code}`);
+    }
+  }
+  async claim(k: string, job: IMicroserviceJob): Promise<IMicroserviceJob | null> {
+    const fields = { k, job: JSON.stringify(job), expires: job.expires };
+    // Ours if it is new: the primary key lets in one process only.
+    if (!(await this.sql("INSERT INTO ms_jobs @insert", fields)).error) return null;
+    // Or if the one there has expired: only one process still finds it so.
+    const taken = await this.sql("UPDATE ms_jobs SET job = @job, expires = @expires WHERE k = @k AND expires < @now", { ...fields, now: Date.now() });
+    if (taken.data.affectedRows) return null;
+    // Somebody else's. If it is gone again, one more try.
+    return await this.get(k) ?? this.claim(k, job);
+  }
+  async get(k: string): Promise<IMicroserviceJob | null> {
+    return (await this.sql("SELECT job FROM ms_jobs WHERE k = @k", { k })).data[0]?.job ?? null;
+  }
+  async set(k: string, job: IMicroserviceJob) {
+    await this.sql("INSERT INTO ms_jobs @insert ON DUPLICATE KEY UPDATE @onupdate", { k, job: JSON.stringify(job), expires: job.expires });
+  }
+  async purge(now: number) {
+    await this.sql("DELETE FROM ms_jobs WHERE expires < @now", { now });
+  }
+}
+
+new MicroserviceHost({ /* … */ jobStore: new DbJobStore() });
+```
+
+```sql
+CREATE TABLE ms_jobs (
+  k VARCHAR(255) COLLATE utf8mb4_bin PRIMARY KEY,
+  job JSON NOT NULL,
+  expires BIGINT NOT NULL,
+  KEY (expires)
+)
+```
+
+- **`claim`** takes an operation in one step: it stores the job and returns `null`, or changes nothing and returns the job
+  that is there. Of several processes calling it at once only one may get `null`. `get` followed by `set` can't promise
+  that, so a store without `claim` keeps “once” within one process only, and the host says so in the log at its start.
+- **What the store holds** is what the handlers returned, until it expires. Card or personal data in an answer is in that
+  table too.
+- **A store that fails** before an operation starts refuses the call, and nothing runs. When it fails after, the caller
+  still gets the result.
 
 ## Transport
 

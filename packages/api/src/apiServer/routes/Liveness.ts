@@ -1,7 +1,7 @@
-import { REQ_HTTP_REQUESTS_COUNT } from "../APIService";
 import { BaseEndpoint } from "../BaseEndpoint";
-import { IRequest, IResponse } from "../structures/Interfaces";
 
+// GET /liveness: 200 for as long as the process answers at all; whether it can serve is /readiness. At once: Kubernetes
+// gives a probe one second by default and restarts what doesn't answer in time.
 export class Liveness extends BaseEndpoint{
     started:Date;
     constructor(stated:Date){
@@ -12,16 +12,7 @@ export class Liveness extends BaseEndpoint{
         this.registerEndpoints([{endpoint:"",handler:this.checkLiveness,ignoreInterceptor:true}])
     }
 
-    async checkLiveness (req:IRequest){
-        // liveness probe - check if server is alive (wait for 10 sec and send response)
-        const request = REQ_HTTP_REQUESTS_COUNT.request()
-        const data = {data:{liveness:true,wakeTime:(+new Date()) - (+this.started),request:request}}
-        let cb:((data:IResponse<any>)=>void) | null = null;
-        const p = new Promise<IResponse<any>>((resolve,reject)=>{cb = resolve})
-        setTimeout(()=>{
-            if(cb)
-                cb(data);
-        },1000*4)
-        return p;
+    async checkLiveness (){
+        return {data:{liveness:true,wakeTime:(+new Date()) - (+this.started)}}
     }
 }

@@ -1,5 +1,5 @@
 import { Req } from "../signal/Signal";
-import { BaseEndpoint, IBaseEndpoint, IHandler } from "./BaseEndpoint";
+import { BaseEndpoint, IHandler, routeOption } from "./BaseEndpoint";
 import { Validator } from "./helper/Validator";
 
 
@@ -38,10 +38,10 @@ export class DocumentGenerator {
 
 			// add endpoints
 			for(let j of i.endpoints || []) {
-				if(j.ignoreInDocumentation)
+				// With a handler per method, each method answers for itself below.
+				if(j.ignoreInDocumentation && typeof j.handler !== "object")
 					continue;
 
-				
 				const endpoint:Record<string, any> = {}
 				endpoint.name = j.endpoint;
 				endpoint.methods={} as Record<string, any>;
@@ -60,25 +60,24 @@ export class DocumentGenerator {
 						if(!methodHandler)
 							continue;
 
-						// Per-method handler may be either a plain controller function or an object
-						// with metadata ({controller, validationModel, resultModel, ...}). For the
-						// function form there is no per-method metadata, so fall back to endpoint level.
-						const meta = typeof methodHandler === "object" ? methodHandler : null;
-
-						if(meta && meta.ignoreInDocumentation)
+						// routeOption: the same answer the request gets, so the page can't promise a check
+						// or a sign-in the method doesn't have.
+						if(routeOption(j, method, "ignoreInDocumentation"))
 							continue;
 
-						const validationModel = meta?.validationModel ?? j.validationModel;
-						const resultModel = meta?.resultModel ?? j.resultModel;
+						const resultModel = routeOption(j, method, "resultModel");
 
 						endpoint.methods[method.toUpperCase()] = {
-							title: meta?.title || j.title || "",
-							description: meta?.description || j.description,
-							parameters: Validator.documentStructure(validationModel),
-							authorized: !(meta?.ignoreInterceptor ?? j.ignoreInterceptor),
+							title: routeOption(j, method, "title") || j.title || "",
+							description: routeOption(j, method, "description") || j.description,
+							parameters: Validator.documentStructure(routeOption(j, method, "validationModel")),
+							authorized: !routeOption(j, method, "ignoreInterceptor"),
 							returns: resultModel ? Validator.documentStructure(resultModel) : undefined
 						};
 					}
+					// Every method is hidden: so is the path.
+					if(!Object.keys(endpoint.methods).length)
+						continue;
 				}
 				branch.endpoints.push(endpoint);
 			}

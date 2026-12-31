@@ -67,6 +67,33 @@ Register the class in `endpoints` of the service options.
 | `independed` | register the path as is, without `baseEndPoint` |
 | `allowedIps` | only these client addresses may call it: IPs and CIDR subnets, IPv4 and IPv6; see below |
 | `uploads` | it receives files; see [Receiving files](#receiving-files) |
+| `internalCallParams` | what the interceptor gets as its second argument here: a role, a scope; see [interceptors](/docs/interceptors#what-one-endpoint-asks-for) |
+
+### For one HTTP method
+
+All of them except `independed` can be set for one method, next to its `controller`. What the method sets wins over the
+endpoint, `false` and `null` too. What it leaves out is the endpoint's:
+
+```ts
+{
+  endpoint: "orders",
+  validationModel: { amount: 0 },
+  handler: {
+    // public, checks nothing
+    GET:  { controller: this.list, ignoreInterceptor: true, validationModel: null },
+    // everything as the endpoint says: sign-in, { amount }
+    POST: this.create,
+    // sign-in, a model of its own
+    PUT:  { controller: this.update, validationModel: { id: 0, amount: 0 } },
+  },
+}
+```
+
+- **On a public endpoint** (`ignoreInterceptor: true`) `ignoreInterceptor: false` closes one method.
+- **`null`** takes something away from one method: `validationModel: null` checks nothing, `uploads: null` takes no files.
+- **`allowedIps`** adds up instead: an address must be in both lists.
+
+The API documentation, the monitor and the warning about [open endpoints](/docs/interceptors) follow the same rule.
 
 ## Only from certain addresses
 

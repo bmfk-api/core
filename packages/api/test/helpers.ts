@@ -26,7 +26,6 @@ export async function startApi(port: number, services: BaseService[] = [], optio
         new APIService(getDefaultOptions({ port, baseEndPoint: "/api/", blockedIps: false, threatMonitoring: false, metricsDir: false, ...options })),
         ...services,
     ]);
-    // Readiness answers at once, liveness after 4 seconds.
     await waitFor(async () => {
         try { await fetch(`http://localhost:${port}/api/readiness`); return true; } catch { return false; }
     });

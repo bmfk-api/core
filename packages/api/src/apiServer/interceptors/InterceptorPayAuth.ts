@@ -139,12 +139,11 @@ export class InterceptorPayAuth implements IInterceptor<any> {
 		if (nonces.full(params.kid, nowMs))
 			throw { ...DefaultErrors.TOO_MANY_REQUESTS }
 
-		if(!authorizations || authorizations.length === 0) {
-			if(this.authorizationsPreset && this.authorizationsPreset.length > 0)
-				authorizations = this.authorizationsPreset;
-			else
-				throw { ...DefaultErrors.UNAUTHORIZED, details: "No authorizations provided" }
-		}
+		// The endpoint's own keys, else the constructor's. An empty list of its own means nobody: a filter that found no
+		// key must not let every key in.
+		authorizations ??= this.authorizationsPreset ?? [];
+		if(authorizations.length === 0)
+			throw { ...DefaultErrors.UNAUTHORIZED, details: "No authorizations provided" }
 
 		for (let i of authorizations) {
 			if (i.kid === params.kid) {

@@ -17,11 +17,24 @@ interface ITransaction {
     timestamp: number,
     conn: mysql.PoolConnection,
     queries: { sql: string, status: string }[]
-    // Set when a commit or a rollback starts: nothing else may use or end it from then on (the timeout timer and a
-    // commit could otherwise both end it and release its connection twice).
+    // The queries called and not answered yet, each by the function that fails it. COMMIT and ROLLBACK wait for them:
+    // sent before them, it would leave them to run outside any transaction, each written at once.
+    running: Set<(reason: unknown) => void>
+    // Resolves once the query called last is answered and what it did to the transaction is known: the next one is sent
+    // only then. Left to the driver's own queue, it would go out right behind a deadlock, with no transaction any more.
+    turn?: Promise<void>
+    // Who waits for `running` to get empty, or for the end (see until()).
+    waiting: (() => void)[]
+    // A commit or a rollback was called: no query joins any more.
     closing?: boolean
+    // And one of them is ending it now: nobody else may (the timeout timer and a commit could otherwise both end it
+    // and release its connection twice).
+    ending?: boolean
     // Its connection is back in the pool (or destroyed).
     done?: boolean
+    // The failed query that takes the transaction with it: the queries behind it must not be sent, and a commit already
+    // waiting must not write the rest.
+    failed?: IDBError
 }
 
 
@@ -323,13 +336,25 @@ export class MysqlAdapter implements IDBAdapter {
         return true;
     }
 
-    /** Rolls back the transactions open longer than maxTransactionWaitTime; one being committed is left to the commit. */
+    /**
+     * Rolls back the transactions open longer than maxTransactionWaitTime. One whose COMMIT is on its way is left to it;
+     * one whose commit still waits for a query without an answer is not: it would wait forever.
+     */
     async rollbackExpired(now = Date.now()) {
         for (const trx of [...this.transactions]) {
-            if (trx.closing || now - trx.timestamp <= this.maxTransactionWaitTime) continue;
+            if (trx.ending || now - trx.timestamp <= this.maxTransactionWaitTime) continue;
             logError(`Transaction ${trx.id} open longer than ${this.maxTransactionWaitTime} ms: rolled back, its connection released`);
-            await this.rollbackTransaction(trx);
+            await this.rollbackTransaction(trx, false, true);
         }
+    }
+
+    // Resolves once `ready` holds: asked again each time a query of the transaction is answered, and at its end.
+    private async until(trx: ITransaction, ready: () => boolean): Promise<void> {
+        while (!ready()) await new Promise<void>(resolve => trx.waiting.push(resolve));
+    }
+
+    private changed(trx: ITransaction) {
+        for (const resolve of trx.waiting.splice(0)) resolve();
     }
 
     isCleanupRunning = false;
@@ -563,7 +588,9 @@ export class MysqlAdapter implements IDBAdapter {
             id: trxid,
             timestamp: Date.now(),
             conn: conn,
-            queries: []
+            queries: [],
+            running: new Set(),
+            waiting: []
         }
 
         if (result.error) {
@@ -897,8 +924,16 @@ export class MysqlAdapter implements IDBAdapter {
     async query(request: IDBQuery, conn?: mysql.PoolConnection): Promise<IDBResult> {
 
         let executionStartTime = Date.now()
+        const trx = request.transactionID ? this.transactions.find(i => i.id === request.transactionID) : undefined;
 
-        const { query, shape } = this.buildQuery(request);
+        let built: { query: string, shape: string };
+        try { built = this.buildQuery(request); }
+        catch (e) {
+            // A query that can't be written has failed like any other: the rest of its transaction must not be committed.
+            if (trx && (request.throwable || request.rollbackOnFail)) await this.rollbackTransaction(trx);
+            throw e;
+        }
+        const { query, shape } = built;
         const isPing = query.trim().toLowerCase() === "select 1";
         // For the statistics: the query without the values of its fields.
         const statQuery = shape.replace(/\?+/g, "?");
@@ -924,34 +959,54 @@ export class MysqlAdapter implements IDBAdapter {
 
         // A query in a transaction that is gone (rolled back on timeout, or after a failed query) or being ended
         // must not run, and must not look like it did.
-        if (request.transactionID) {
-            const open = this.transactions.find(i => i.id === request.transactionID);
-            if (!open || open.closing)
-                return this.notRun(request, open ? MysqlAdapter.trxClosed(open, query) : {
-                    code: "NO_TRX", errno: 100004, fatal: true, sql: query, name: "NO_TRX", isDuplicateError: false,
-                    message: `Transaction ${request.transactionID} not found: it was rolled back (timeout or a failed query) or ended`,
-                }, executionStartTime);
-        }
+        if (request.transactionID && (!trx || trx.closing))
+            return this.notRun(request, trx ? MysqlAdapter.trxClosed(trx, query) : {
+                code: "NO_TRX", errno: 100004, fatal: true, sql: query, name: "NO_TRX", isDuplicateError: false,
+                message: `Transaction ${request.transactionID} not found: it was rolled back (timeout or a failed query) or ended`,
+            }, executionStartTime);
 
+        // Joins its transaction within this very call, before anything is awaited: a COMMIT or ROLLBACK called next,
+        // without an await in between, finds it running and waits, instead of overtaking it.
+        let answered = () => { }, cut: Promise<never> | undefined;
         let doCloseConnection = false;
-        if (!conn) {
+        if (trx) {
+            const before = trx.running.size ? trx.turn : undefined;
+            let pass = () => { };
+            trx.turn = new Promise<void>(resolve => { pass = resolve; });
+            cut = new Promise<never>((_, fail) => {
+                trx.running.add(fail);
+                answered = () => { trx.running.delete(fail); pass(); this.changed(trx); };
+            });
+            cut.catch(() => { });
+            conn = trx.conn;
+            if (before) {
+                await Promise.race([before, cut]).catch(() => { });
+                if (trx.failed || trx.done) {
+                    answered();
+                    return this.notRun(request, { ...MysqlAdapter.trxClosed(trx, query), message: `Transaction ${trx.id} was rolled back before this query was sent`
+                        + (trx.failed ? `: one of its queries failed (${trx.failed.code})` : "") }, executionStartTime);
+                }
+            }
+        } else if (!conn) {
             doCloseConnection = true;
-            const got = await this.getConnection(request.transactionID ?? -1);
+            const got = await this.getConnection();
             if (isError(got))
                 return this.notRun(request, got, executionStartTime);
             conn = got;
         }
 
-
-        let trx = null;
-        if(request.transactionID)
-            trx = this.transactions.find(i => i.id === request.transactionID);
-
+        // What was sent last: after our timeout the server's own answer still comes.
+        let sent: Promise<unknown> = Promise.resolve();
         try {
 
             // The count too: it has no LIMIT, so it is the slower one of the two.
             const limit = this.options.maxQueryTimeout ?? 0, on = conn;
-            const run = (sql: string) => limit > 0 ? this.withTimeout(on.query(sql), limit, sql) : on.query(sql);
+            const run = (sql: string) => {
+                const answer = on.query(sql);
+                sent = answer;
+                const inTime = limit > 0 ? this.withTimeout(answer, limit, sql) : answer;
+                return cut ? Promise.race([inTime, cut]) : inTime;
+            };
             const result = await run(query);
 
             let total = null;;
@@ -977,6 +1032,7 @@ export class MysqlAdapter implements IDBAdapter {
 
             if(trx)
                 trx.queries.push({sql:LogService.sanitizeSql(query),status:"ok"})
+            answered();
 
             const finishedAt = Date.now();
             if (!isPing) {
@@ -1002,8 +1058,7 @@ export class MysqlAdapter implements IDBAdapter {
             }
 
             const timedOut = (e as any)?.code === "TIME_OUT";
-            if (timedOut)
-                this.killQuery(conn);
+            const killed = timedOut ? this.killQuery(conn) : undefined;
 
             if (!request.transactionID && doCloseConnection) {
                 // A timed-out query may still be running on this connection: back in the pool it
@@ -1012,29 +1067,32 @@ export class MysqlAdapter implements IDBAdapter {
                 else this.finalizeConnection(conn);
             }
 
-            else if (request.transactionID && request.throwable) {
-                // force rollback, if query was failed & request was throwable
-                await this.rollbackTransaction(this.transactions.find(i => i.id === request.transactionID) as ITransaction);
-                //this.finalizeConnection(conn); // unnecessary, but just in case
-            }
-
-            if (request.transactionID && request.rollbackOnFail && !request.throwable) {
-                // force rollback, if query was failed & request has rollbackOnFail
-                await this.rollbackTransaction(this.transactions.find(i => i.id === request.transactionID) as ITransaction);
-               //this.finalizeConnection(conn); // unnecessary, but just in case
-            }
-
             const error = this.createMysqlQueryError(e);
             if (!this.closing) this.markConnectionFailure(e);
 
-             if(trx)
+            if (trx) {
                 trx.queries.push({sql:LogService.sanitizeSql(query),status:error.code})
 
-            // MySQL may have rolled back the whole transaction, not only this statement. Left open here, the next
-            // queries would run outside any transaction, each committed at once, and the commit would "succeed".
-            if (trx && !trx.closing && !trx.done && await this.serverEndedTransaction(trx, e)) {
-                logError("MysqlAdapter", `Transaction ${trx.id} was rolled back by the server (${error.code}): its other queries and the commit get NO_TRX`);
-                await this.rollbackTransaction(trx);
+                // With `throwable` or `rollbackOnFail` the failure ends the transaction. Without them MySQL may still have
+                // rolled back all of it, not only this statement: left open here, the next queries would run outside any
+                // transaction, each committed at once, and the commit would "succeed". Also while a rollback is waiting:
+                // the queries called before it are still to be sent.
+                let ends = !!(request.throwable || request.rollbackOnFail), cause = e;
+                if (timedOut) {
+                    // Given up on by us, not by the server: what became of it is known only from its own answer. And once
+                    // the KILL is answered too, it can't hit the next query on this connection.
+                    const late = await this.withTimeout(Promise.race([Promise.all([sent.then(() => null, err => err), killed]), cut!]), MysqlAdapter.ROLLBACK_MS, "KILL QUERY")
+                        .catch(() => undefined);
+                    if (late) cause = late[0];
+                    else { ends = true; this.destroyConnection(trx.conn); }
+                }
+                if (!ends && await this.serverEndedTransaction(trx, cause)) {
+                    logError("MysqlAdapter", `Transaction ${trx.id} was rolled back by the server (${error.code}): its other queries and the commit get NO_TRX`);
+                    ends = true;
+                }
+                if (ends) trx.failed ??= error;     // before the next query's turn, and for a commit that already waits
+                answered();                         // before the rollback, which waits for whatever still runs
+                if (ends) await this.rollbackTransaction(trx);
             }
 
             // recreate pool, connection error
@@ -1073,11 +1131,12 @@ export class MysqlAdapter implements IDBAdapter {
 
 
     // After a failed query: whether the server has ended the transaction. A deadlock always does; a lock wait timeout
-    // only with innodb_rollback_on_timeout, so the server is asked (any answer carries the session's status).
+    // only with innodb_rollback_on_timeout. That one, a full lock table (1206) and an interrupted query (1317) are
+    // asked about: any answer of the server carries the session's status.
     private async serverEndedTransaction(trx: ITransaction, e: any): Promise<boolean> {
         const errno = Number(e?.errno);
         if (errno === 1213) return true;
-        if (errno !== 1205) return false;
+        if (![1205, 1206, 1317].includes(errno)) return false;
         try {
             await this.withTimeout(trx.conn.query("DO 0"), 10_000, "DO 0");
             const status = (trx.conn as any).connection?.serverStatus;
@@ -1086,11 +1145,12 @@ export class MysqlAdapter implements IDBAdapter {
     }
 
     // Our timeout only stops waiting; the server keeps executing. KILL QUERY (from another
-    // connection) ends the statement but keeps the connection — allowed for one's own threads.
-    killQuery(conn: mysql.PoolConnection) {
+    // connection) ends the statement but keeps the connection — allowed for one's own threads. Resolves when it is
+    // answered; never fails.
+    async killQuery(conn: mysql.PoolConnection): Promise<void> {
         const threadId = conn?.threadId;
         if (!this.pool || !threadId) return;
-        this.pool.query("KILL QUERY " + Number(threadId)).catch(e =>
+        await this.pool.query("KILL QUERY " + Number(threadId)).catch(e =>
             logError("MysqlAdapter", `Can't kill timed-out query on thread ${threadId}: ${e?.message ?? e}`));
     }
 
@@ -1356,9 +1416,19 @@ export class MysqlAdapter implements IDBAdapter {
             message: `Transaction ${trx.id} is already being ended (rolled back on timeout, or committed)` };
     }
 
+    // Waits for the queries called before it. Queries called after it get NO_TRX.
     async commit(trx: ITransaction): Promise<IDBError | null> {
         if (trx.closing) return MysqlAdapter.trxClosed(trx, "COMMIT");
         trx.closing = true;
+        // Only when there is something to wait for: otherwise COMMIT goes out within this call, before anyone can step in.
+        if (trx.running.size) await this.until(trx, () => !trx.running.size || !!trx.ending);
+        if (trx.ending) return MysqlAdapter.trxClosed(trx, "COMMIT");   // the timeout timer took it over
+        if (trx.failed) {
+            const { code } = trx.failed;
+            await this.rollbackTransaction(trx, false, true);
+            return { ...MysqlAdapter.trxClosed(trx, "COMMIT"), message: `Transaction ${trx.id} was rolled back, not committed: one of its queries failed (${code})` };
+        }
+        trx.ending = true;
         try {
             await trx.conn.commit();
         } catch (e) {
@@ -1372,11 +1442,16 @@ export class MysqlAdapter implements IDBAdapter {
         trx.conn.removeAllListeners();
         trx.conn.release();
         this.transactions = this.transactions.filter(i => i.id !== trx.id);
+        this.changed(trx);
         return null;
     }
 
+    // How long a rollback may take, the queries it waits for included; then the connection is destroyed, which ends the
+    // transaction on the server too.
+    static ROLLBACK_MS = 10_000;
 
-    // `internal`: called by commit() for a commit that failed — the transaction is already marked as closing.
+    // `internal`: called by whoever ends the transaction instead of its commit — a commit that failed or can't be made,
+    // the timeout timer — although it is marked as closing.
     async rollbackTransaction(trx: ITransaction, donNotRemove?: boolean, internal = false): Promise<IDBError | null> {
         let err = null;
         if(!trx){
@@ -1389,11 +1464,14 @@ export class MysqlAdapter implements IDBAdapter {
             return null;
         }
         if (trx.closing && !internal) return MysqlAdapter.trxClosed(trx, "ROLLBACK");
-        trx.closing = true;
+        trx.closing = trx.ending = true;
+        this.changed(trx);
         try {
             logDB("Rollback started", trx.conn.threadId)
             // A connection that hangs would hold the cleanup timer, and everything after it, forever.
-            await this.withTimeout(trx.conn.rollback(), 10_000, "ROLLBACK");
+            const deadline = Date.now() + MysqlAdapter.ROLLBACK_MS;
+            if (trx.running.size) await this.withTimeout(this.until(trx, () => !trx.running.size), MysqlAdapter.ROLLBACK_MS, "ROLLBACK");
+            await this.withTimeout(trx.conn.rollback(), Math.max(deadline - Date.now(), MysqlAdapter.ROLLBACK_MS / 10), "ROLLBACK");
             trx.done = true;
             trx.conn.removeAllListeners();
             trx.conn.release();
@@ -1408,14 +1486,22 @@ export class MysqlAdapter implements IDBAdapter {
             err = this.createMysqlQueryError(e);
             trx.queries.push({sql:"ROLLBACK",status:"fail"})
 
+            // Closing the connection doesn't end the query it hangs on: the server would finish it first, and hold the
+            // transaction's locks until then.
+            if (err.code === "TIME_OUT") void this.killQuery(trx.conn);
+
             //remove transaction from list, because connection is broken
             trx.done = true;
             try{
              trx.conn.destroy();
             }catch(e){logCrit("MysqlAdapter", "Can't destroy broken connection", e);}
             this.transactions = this.transactions.filter(i => i.id !== trx.id);
+            // The driver never answers what still waits on a destroyed connection.
+            for (const fail of [...trx.running])
+                fail({ ...MysqlAdapter.trxClosed(trx, ""), message: `Transaction ${trx.id} was rolled back while this query waited for the database` });
         }
-        
+
+        this.changed(trx);
         return err;
     }
 
@@ -1447,8 +1533,10 @@ export class MysqlAdapter implements IDBAdapter {
         // A pool being created now would be left open: wait for it, then close it with the rest.
         await this.recreating?.catch(() => false);
 
-        for (const trx of [...this.transactions])
-            await this.rollbackTransaction(trx);
+        // All at once, each on its own connection. A commit called before the stop is carried out, if the database answers.
+        await Promise.all(this.transactions.map(trx => trx.closing
+            ? this.withTimeout(this.until(trx, () => !!trx.done), MysqlAdapter.POOL_END_MS, "COMMIT").catch(() => { })
+            : this.rollbackTransaction(trx)));
 
         const pool = this.pool;
         this.pool = null;

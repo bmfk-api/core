@@ -150,6 +150,168 @@ test("a deadlock ends the transaction: what follows gets NO_TRX instead of runni
     assert.equal((await a.tCommit(id)).error?.code, "NO_TRX");
 });
 
+// A connection that keeps what it was sent, in order. A query is answered when `answer` is done, or fails with it.
+function wire(answer: (sql: string) => unknown = () => null) {
+    const conn = fakeConn(), sent: string[] = [];
+    conn.query = async (sql: string) => { sent.push(sql); await answer(sql); return [[{ sql, count: 1 }]] as any; };
+    conn.commit = async () => { sent.push("COMMIT"); };
+    conn.rollback = async function (this: any) { sent.push("ROLLBACK"); this.rolledBack++; };
+    return Object.assign(conn, { sent });
+}
+const soon = (ms = 20) => new Promise(r => setTimeout(r, ms));
+const duplicate = (sql: string) => Object.assign(new Error("Duplicate entry '1' for key 'PRIMARY'"), { code: "ER_DUP_ENTRY", errno: 1062, sql });
+const codeOf = (r: { error?: { code: string } | null }) => r.error?.code ?? "ok";
+
+test("COMMIT and ROLLBACK are sent after the queries called before them, awaited or not", async () => {
+    for (const end of ["tCommit", "tRollback"] as const) {
+        const conn = wire(() => soon());
+        const a = adapter(conn), id = await begin(a);
+        conn.sent.length = 0;
+        const insert = a.query({ query: "INSERT INTO t VALUES (1)", transactionID: id });
+        const list = a.query({ query: "SELECT id FROM t", transactionID: id, calculateCount: true });     // two statements
+        const ending = a[end](id);
+        const late = a.query({ query: "INSERT INTO t VALUES (2)", transactionID: id });
+        assert.deepEqual((await Promise.all([insert, list, ending, late])).map(codeOf), ["ok", "ok", "ok", "NO_TRX"]);
+        assert.deepEqual(conn.sent.map(s => s.split(" ").slice(0, 2).join(" ")), ["INSERT INTO", "SELECT id", "SELECT COUNT(1)", end === "tCommit" ? "COMMIT" : "ROLLBACK"]);
+        assert.equal(conn.released, 1);
+        assert.equal(a.transactions.length, 0);
+    }
+});
+
+test("a query that fails while the commit waits for it: what it says about the transaction still holds", async () => {
+    for (const how of [{ throwable: true }, { rollbackOnFail: true }, {}]) {
+        const conn = wire(async sql => { await soon(); if (sql.startsWith("INSERT")) throw duplicate(sql); });
+        const a = adapter(conn), id = await begin(a);
+        const [failed, other, commit] = await Promise.allSettled([
+            a.query({ query: "INSERT INTO t VALUES (1)", transactionID: id, ...how }),
+            a.query({ query: "UPDATE t SET a = 1", transactionID: id }),
+            a.tCommit(id),
+        ]);
+        const ends = Object.keys(how).length > 0;
+        assert.equal(failed.status === "rejected" ? failed.reason.stack.code : codeOf(failed.value), "ER_DUP_ENTRY");
+        assert.equal(failed.status, how.throwable ? "rejected" : "fulfilled");
+        assert.equal(codeOf((other as PromiseFulfilledResult<any>).value), ends ? "NO_TRX" : "ok");
+        assert.equal(conn.sent.includes("UPDATE t SET a = 1"), !ends);
+        const committed = (commit as PromiseFulfilledResult<any>).value;
+        assert.equal(codeOf(committed), ends ? "NO_TRX" : "ok", JSON.stringify(how));
+        if (ends) assert.match(committed.error.message, /rolled back, not committed.*ER_DUP_ENTRY/);
+        assert.deepEqual(conn.sent.slice(-1), [ends ? "ROLLBACK" : "COMMIT"]);
+        assert.equal(conn.sent.filter(s => s === "ROLLBACK" || s === "COMMIT").length, 1);
+        assert.equal(conn.released, 1);
+    }
+});
+
+test("a deadlock while the commit waits: the commit of nothing isn't a success", async () => {
+    const conn = wire(async sql => { await soon(); if (sql.startsWith("UPDATE")) throw Object.assign(new Error("Deadlock found"), { code: "ER_LOCK_DEADLOCK", errno: 1213, sql }); });
+    const a = adapter(conn), id = await begin(a);
+    const [update, commit] = await Promise.all([a.query({ query: "UPDATE t SET a = 1", transactionID: id }), a.tCommit(id)]);
+    assert.deepEqual([codeOf(update), codeOf(commit)], ["ER_LOCK_DEADLOCK", "NO_TRX"]);
+    assert.ok(!conn.sent.includes("COMMIT"));
+    assert.equal(conn.released, 1);
+});
+
+test("several queries at once, one of them failing: those behind it aren't sent, one rollback, every caller is answered", async () => {
+    const conn = wire(async sql => { await soon(10); if (sql.startsWith("INSERT")) throw duplicate(sql); });
+    const a = adapter(conn), id = await begin(a);
+    conn.sent.length = 0;
+    const all = await Promise.allSettled(["UPDATE a", "INSERT b", "INSERT c", "UPDATE d"].map(query => a.query({ query, transactionID: id, throwable: true })));
+    assert.deepEqual(all.map(r => r.status === "rejected" ? r.reason.stack.code : codeOf(r.value)), ["ok", "ER_DUP_ENTRY", "NO_TRX", "NO_TRX"]);
+    assert.match((all[3] as PromiseRejectedResult).reason.stack.message, /rolled back before this query was sent.*ER_DUP_ENTRY/);
+    assert.deepEqual(conn.sent, ["UPDATE a", "INSERT b", "ROLLBACK"]);
+    assert.deepEqual([conn.rolledBack, conn.released, a.transactions.length], [1, 1, 0]);
+    assert.equal(codeOf(await a.tCommit(id)), "NO_TRX");
+});
+
+// The server ends the transaction by itself: whatever reached it after that would be written at once, for good.
+test("a deadlock: the queries called with it, without an await in between, are never sent", async () => {
+    for (const end of [null, "tCommit", "tRollback"] as const) for (const how of [{}, { throwable: true }, { rollbackOnFail: true }]) {
+        const conn = wire(async sql => { await soon(5); if (sql.startsWith("UPDATE")) throw Object.assign(new Error("Deadlock found"), { code: "ER_LOCK_DEADLOCK", errno: 1213, sql }); });
+        const a = adapter(conn), id = await begin(a);
+        conn.sent.length = 0;
+        const queries = ["SELECT 0 LIMIT 1", "UPDATE t SET a = 1", "INSERT INTO t VALUES (1)", "INSERT INTO t VALUES (2)"].map(query => a.query({ query, transactionID: id, ...how }));
+        const ending = end ? a[end](id) : null;
+        const codes = (await Promise.allSettled(queries)).map(r => r.status === "rejected" ? r.reason.stack.code : codeOf(r.value));
+        assert.deepEqual(codes, ["ok", "ER_LOCK_DEADLOCK", "NO_TRX", "NO_TRX"], `${end} ${JSON.stringify(how)}`);
+        if (ending) assert.equal(codeOf(await ending), end === "tCommit" ? "NO_TRX" : "ok");
+        assert.deepEqual(conn.sent, ["SELECT 0 LIMIT 1", "UPDATE t SET a = 1", "ROLLBACK"]);
+        assert.deepEqual([conn.released, a.transactions.length], [1, 0]);
+    }
+});
+
+test("a query given up on after maxQueryTimeout: the next one waits for what the server made of it", async () => {
+    const limit = MysqlAdapter.ROLLBACK_MS;
+    MysqlAdapter.ROLLBACK_MS = 80;
+    try {
+        // The server's own answer, after our timeout (20 ms): none at all, a deadlock, or "interrupted" by our KILL.
+        for (const [late, next, sent] of [
+            [null, "NO_TRX", []],
+            [{ code: "ER_LOCK_DEADLOCK", errno: 1213 }, "NO_TRX", ["ROLLBACK"]],
+            [{ code: "ER_QUERY_INTERRUPTED", errno: 1317 }, "ok", ["DO 0", "INSERT INTO t VALUES (1)", "COMMIT"]],
+        ] as const) {
+            const conn = wire(sql => sql.startsWith("UPDATE") ? new Promise((_, fail) => { if (late) setTimeout(() => fail(Object.assign(new Error("late"), late, { sql })), 50); }) : null);
+            if (!late) conn.rollback = async () => { throw new Error("Can't add new command when connection is in closed state"); };
+            const a = adapter(conn), id = await begin(a);
+            a.options.maxQueryTimeout = 20;
+            conn.sent.length = 0;
+            const all = await Promise.all([a.query({ query: "UPDATE t SET a = 1", transactionID: id }), a.query({ query: "INSERT INTO t VALUES (1)", transactionID: id }), a.tCommit(id)]);
+            assert.deepEqual(all.map(codeOf), ["TIME_OUT", next, next], late?.code ?? "no answer");
+            assert.deepEqual(conn.sent, ["UPDATE t SET a = 1", ...sent]);
+            assert.deepEqual([conn.destroyed, conn.released, a.transactions.length], late ? [false, 1, 0] : [true, 0, 0]);
+        }
+    } finally { MysqlAdapter.ROLLBACK_MS = limit; }
+});
+
+test("maxQueryTimeout counts from when a query is sent, not while it waits for those before it", async () => {
+    const conn = wire(() => soon(30)), a = adapter(conn), id = await begin(a);
+    a.options.maxQueryTimeout = 1000;
+    const real = a.withTimeout, armed: number[] = [];
+    a.withTimeout = function (this: MysqlAdapter, ...args: any[]) { armed.push(conn.sent.length); return (real as any).apply(this, args); } as any;
+    conn.sent.length = 0;
+    await Promise.all(["UPDATE a", "UPDATE b", "UPDATE c"].map(query => a.query({ query, transactionID: id })));
+    assert.deepEqual(armed, [1, 2, 3], "one at a time, each when it is sent");
+    a.withTimeout = real;
+    await a.tRollback(id);
+});
+
+test("a query that can't even be written ends its transaction with `throwable`, like one the database refused", async () => {
+    const conn = wire(), a = adapter(conn);
+    let id = await begin(a);
+    const bad = { query: "UPDATE t SET at = @at", fields: { at: new Date("no date") }, transactionID: id };
+    const [failed, commit] = await Promise.allSettled([a.query({ ...bad, throwable: true }), a.tCommit(id)]);      // no await in between
+    assert.equal(failed.status, "rejected");
+    assert.equal(codeOf((commit as PromiseFulfilledResult<any>).value), "NO_TRX");
+    assert.deepEqual([conn.sent.at(-1), conn.released], ["ROLLBACK", 1]);
+    // Without it the transaction is the caller's to end, as after any failed query.
+    id = await begin(a);
+    await assert.rejects(a.query({ ...bad, transactionID: id }), /invalid Date/);
+    assert.equal(codeOf(await a.tCommit(id)), "ok");
+});
+
+test("a query the database never answers: after the timeout it, the commit behind it and the connection are given up", async () => {
+    const limit = MysqlAdapter.ROLLBACK_MS;
+    MysqlAdapter.ROLLBACK_MS = 50;
+    try {
+        const conn = wire(sql => sql.startsWith("UPDATE") ? new Promise(() => { }) : null);
+        const a = adapter(conn), id = await begin(a);
+        const update = a.query({ query: "UPDATE t SET a = 1", transactionID: id }), commit = a.tCommit(id);
+        await a.rollbackExpired(Date.now() + 5000);
+        assert.deepEqual((await Promise.all([update, commit])).map(codeOf), ["NO_TRX", "NO_TRX"]);
+        assert.ok(!conn.sent.includes("COMMIT"));
+        assert.deepEqual([conn.destroyed, conn.released, a.transactions.length], [true, 0, 0]);
+    } finally { MysqlAdapter.ROLLBACK_MS = limit; }
+});
+
+test("stopping the service carries out a commit already called, and rolls back what is only open", async () => {
+    const conn = wire(() => soon()), idle = wire();
+    const a = adapter(conn), id = await begin(a);
+    a.pool = pool(idle) as any;
+    await begin(a);
+    const work = [a.query({ query: "UPDATE t SET a = 1", transactionID: id }), a.tCommit(id)];
+    await a.finish();
+    assert.deepEqual((await Promise.all(work)).map(codeOf), ["ok", "ok"]);
+    assert.deepEqual([conn.sent.at(-1), idle.sent.at(-1)], ["COMMIT", "ROLLBACK"]);
+});
+
 test("LIMIT 100 goes before FOR UPDATE / FOR SHARE / LOCK IN SHARE MODE and a final ;", () => {
     const q = (query: string) => new MysqlAdapter({} as any).prepareQuery({ query });
     assert.equal(q("SELECT * FROM t WHERE id = 1 FOR UPDATE"), "SELECT * FROM t WHERE id = 1 LIMIT 100 FOR UPDATE");

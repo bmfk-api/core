@@ -3,6 +3,7 @@ import path from "path";
 import crypto from "crypto";
 import busboy from "busboy";
 import type { IncomingMessage } from "http";
+import { routeOption } from "../BaseEndpoint";
 import DefaultErrors from "../structures/DefaultErrors";
 import { IError, IRequest } from "../structures/Interfaces";
 import { logError, logInfo, logWarn } from "../LogService";
@@ -66,8 +67,7 @@ export const isMultipart = (headers: Record<string, unknown>) => /^multipart\/fo
 
 /** The uploads of a request: the method's, else the endpoint's, else null (refused). */
 export function uploadsFor(j: { uploads?: IUploadsOptions, handler?: unknown }, method: string): IUploadsOptions | null {
-    const h = j.handler && typeof j.handler === "object" ? (j.handler as any)[method.toUpperCase()] : null;
-    return (h && typeof h === "object" && h.uploads) || j.uploads || null;
+    return routeOption(j, method, "uploads") || null;
 }
 
 async function moveFile(from: string, to: string) {

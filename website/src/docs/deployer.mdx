@@ -369,7 +369,7 @@ names of the settings and config keys that changed (never their values).
 | `{{cli}} data move [--yes]` | move data folders from `/var/bmfk` (1.0/1.1) to `~/.bmfk`, see [Data folder](/docs/options#data-folder) |
 | `{{cli}} encrypt-2fa [file…] [--decrypt] [--yes]` | encrypt the 2FA secrets enrolled before 1.7.1, see [Authentication](/docs/authentication#2fa-secrets-on-the-disk) |
 | `{{cli}} deploy [config]` | build and upload the project |
-| `{{cli}} activate [config] [blue\|green]` | switch traffic to a slot |
+| `{{cli}} activate [config] [blue\|green] [--force]` | switch traffic to a slot; `--force`: even if it [isn't ready](/docs/blue-green#what-activate-checks) |
 | `{{cli}} status [config]` | active and last deployed slot, recent history |
 | `{{cli}} history [config] [--all] [-n N]` | the deploy journal: who deployed, switched, restored what and when |
 | `{{cli}} backups [config]` | list backups |
