@@ -16,6 +16,7 @@ import { REQ_DEPLOYMENT_CONFIG } from "../src/apiServer/deployment/ConfigService
 import { MonitorAuth } from "../src/apiServer/monitor/MonitorAuth";
 import { FailureCounter } from "../src/apiServer/helper/FailureCounter";
 import crypto from "crypto";
+import { waitFor } from "./helpers";
 
 // Fixes from the 2026-11-25 security review of 1.1.0.
 
@@ -180,39 +181,37 @@ test("reviewers' 2FA store: missing means not enrolled, damaged refuses sign-in 
     assert.equal(fs.readFileSync(store, "utf-8"), "{ not json");
 });
 
-test("deploy review: only the approved archive is installed, and the project stays busy until the deploy takes over", async () => {
+test("deploy review: only the approved archive is installed, and the project stays busy until it is", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "review-race-"));
     const reviews = new ReviewStore(dir);
     fs.mkdirSync(reviews.dir, { recursive: true });
-    const put = (content: string) => {
+    const put = (content: string, state: "pending" | "deploying" = "deploying") => {
         fs.writeFileSync(reviews.archivePath("shop"), content);
         const sha256 = crypto.createHash("sha256").update(content).digest("hex");
-        reviews.save({ project: "shop", state: "deploying", sha256, size: content.length, uploadedBy: "ci", uploadedFrom: null,
-            uploadedAt: Date.now(), expiresAt: Date.now() + 3600_000, mode: "any", reviewers: { lead: { tokenHash: "x", decision: "accept" } as any } });
+        reviews.save({ project: "shop", state, sha256, size: content.length, uploadedBy: "ci", uploadedFrom: null,
+            uploadedAt: Date.now(), expiresAt: Date.now() + 3600_000, mode: "any", reviewers: { lead: { tokenHash: "x", decision: state === "pending" ? null : "accept" } as any } });
         return sha256;
     };
     const svc = Object.create(DeployerService.prototype) as any;
     svc.busy = new Map<string, boolean>();
     svc.reviews = reviews;
     const deployed: { busyAtCall: boolean }[] = [];
-    svc._deploy = async () => { deployed.push({ busyAtCall: !!svc.busy.get("shop") }); svc.busy.set("shop", true); svc.busy.set("shop", false); return { data: {} }; };
+    svc._deploy = async () => { deployed.push({ busyAtCall: !!svc.busy.get("shop") }); return { data: {} }; };
     REQ_DEPLOYMENT_CONFIG.listener = async () => new Map([["shop", { name: "shop", reviewers: ["lead"] } as any]]);
 
     // Approved A, but the pending upload is now B: nothing is installed.
     const approved = put("archive A");
     put("archive B");
-    svc.busy.set("shop", true);
     await svc._deployApproved("shop", ["lead"], approved);
     assert.equal(deployed.length, 0);
-    assert.equal(svc.busy.get("shop"), false);
     assert.ok(fs.readFileSync(path.join(reviews.dir, "shop.history.jsonl"), "utf-8").includes("not the approved one"));
 
-    // The approved one: installed, and the busy flag is handed to _deploy, not dropped earlier.
-    const ok = put("archive C");
-    svc.busy.set("shop", true);
-    const run = svc._deployApproved("shop", ["lead"], ok);
+    // The approved one: installed, and the project is busy from the decision to the end of it.
+    const ok = put("archive C", "pending");
+    const r = await svc.reviewDecide("shop", ok, "lead", "accept", null);
+    assert.equal(r.error, undefined);
     assert.equal(svc.busy.get("shop"), true);   // an upload now gets "Deployment already in progress"
-    await run;
-    assert.deepEqual(deployed, [{ busyAtCall: false }]);
+    await waitFor(() => !svc.busy.get("shop"));
+    assert.deepEqual(deployed, [{ busyAtCall: true }]);
     assert.equal(reviews.get("shop")?.state, "deployed");
 });

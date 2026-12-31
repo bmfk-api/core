@@ -83,7 +83,7 @@ export const Config = {
 import fs from "fs";
 import path from "path";
 import {
-    Initializer, APIService, getDefaultOptions, LogService, getDefaultLogOptions,${db ? " DBService," : ""}
+    Initializer, APIService, getDefaultOptions, LogService, getDefaultLogOptions, logLine,${db ? " DBService," : ""}
 } from "@bmfk/api";
 import { Config } from "./Config";
 import { ApiKeyInterceptor } from "./auth/ApiKeyInterceptor";
@@ -91,9 +91,13 @@ import { Example } from "./endpoints/Example";
 
 const version: string = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf-8")).version;
 
+// The log goes to stdout, where the systemd journal or pm2 keeps it (npx bmfk ps log). Without an output it would stay
+// in memory. Card numbers and secrets are masked before anything is written.
+const logs = getDefaultLogOptions();
+logs.output = item => console.log(logLine(item));
+
 Initializer([
-    // Logs first: card numbers and secrets are masked before anything is written.
-    new LogService(getDefaultLogOptions()),
+    new LogService(logs),   // first: the others log while they start
 ${db ? `
     // The database before the services that use it. Queries: REQ_DB.request({ query: "… WHERE id = @id", fields: { id } }).
     new DBService({
@@ -104,6 +108,8 @@ ${db ? `
             user: Config.DB_USER, password: Config.DB_PASS,
             connectionLimit: 10,
             maxQueryTimeout: 30_000,
+            // A database on another host: TLS, with the server's certificate checked (host = the name in it).
+            // ssl: { ca: "/etc/ssl/db-ca.pem" },
         },
     }),
 ` : ""}

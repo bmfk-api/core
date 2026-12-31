@@ -84,7 +84,9 @@ Register the class in `endpoints` of the service options.
   `proxy_set_header X-Real-IP $remote_addr;`.
 - **Others get `403`** before the interceptor, validation and the handler, with the address in the log.
 - **Both lists**, when the endpoint and the method have one, must allow the address.
-- **An invalid entry** (`10.8.0.0/33`, a host name) stops the start with the endpoint's path.
+- **An invalid entry** (`10.8.0.0/33`, a host name), an empty one and an empty list stop the start with the endpoint's
+  path: `allowedIps: [process.env.OFFICE_IP ?? ""]` with nothing in the variable must not mean “everyone”. Leave
+  `allowedIps` out where every address may call.
 
 ## Receiving files
 
@@ -108,11 +110,14 @@ async add(req: IRequest): Promise<IResponse> {
   refuses the request.
 - **Limits:** `maxFiles` (default 1), `maxSize` per file (default `fileLimit`, 10 MB), `types` as the client declares
   them (`"image/*"` for a family), `fields` the form fields that may carry files. Over a limit: `413`; a type or
-  field that isn't accepted: `415`.
+  field that isn't accepted: `415`. The form around the files may have 200 fields of 1 MB; more is `413`, never cut.
 - **Temporary files** go to `<data folder>/uploads` (mode 700, random names, files 600) and are removed once the
-  response is sent. `mv()` a file to keep it.
+  response is sent, or when the upload breaks off. `mv()` a file to keep it. What a killed process left is removed at a
+  later start, after a day.
 - **A file:** `name` (the client's, never a path), `size`, `mimetype`, `tempFilePath`, `md5`, `sha256`, `mv(to)`.
   The type is what the client declared: check the content when it matters.
+
+## Errors
 
 Throw or return an error object; both produce the standard error envelope.
 
@@ -123,6 +128,12 @@ throw { ...DefaultErrors.NOT_FOUND, details: "no such user" };
 // or
 return { error: { code: 1001, message: "Card expired", httpStatus: 422 } };
 ```
+
+- **An exception** (`Error`: a bug, a failed command, a driver's error) is `500 Internal server error` for the client,
+  whatever its message says; the message and the stack are in the log under the request's trace id. An exception of your
+  own that is meant for the client carries a numeric `code` and an `httpStatus`.
+- **No answer, or one that can't be sent** — a handler that returns nothing, a `BigInt` or a circular object in
+  `data` — is a `500` too, with the reason in the log. The request never hangs.
 
 ## Other responses
 

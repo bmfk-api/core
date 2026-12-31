@@ -18,23 +18,28 @@ import { promisify } from "util";
 
 const execFileAsync = promisify(execFile);
 import fs from "fs";
+import os from "os";
 import crypto from "crypto"
 import { Watchdog } from "./Watchdog";
-import { NginxHelper, DEFAULT_SERVER_TEMPLATE } from "./NginxHelper";
+import { NginxHelper } from "./NginxHelper";
 import { BLUEGREEN_FILE } from "./BlueGreenState";
+import { SlotState } from "./SlotState";
 import { BackupManager, MAX_BACKUPS } from "./BackupManager";
 import { PasswordHash } from "../helper/PasswordHash";
 import { IPendingReview, ReviewStore } from "./ReviewStore";
 import { DeployLog, IDeployEvent } from "./DeployLog";
 import { ISetupUser, oldSetupFormat, userProblems } from "./ConfigRules";
-import { boundsProblems, projectBoundsProblems } from "./DeployBounds";
+import { boundsProblems, isSystemFolder, projectBoundsProblems } from "./DeployBounds";
 import { SecretsInjector } from "./SecretsInjector";
 import { IProcessRunner, Pm2Runner, runnerKind } from "./ProcessRunner";
 import { SystemdRunner } from "./SystemdRunner";
 import { settingsProblems } from "./SystemdUnit";
 import { controlCall, controlSocketPath } from "../control/Control";
 import { IpAllowList } from "../helper/IpAllowList";
+import { AppData } from "../helper/AppDataPath";
+import { DeployerTotp } from "../review/DeployerTotp";
 import { ISignedAuthVerdict } from "../interceptors/InterceptorSignedAuth";
+import { shown } from "../helper/Shown";
 
 const _TSetup={
     
@@ -260,6 +265,12 @@ export class DeployerService extends BaseService{
             return u?.can_deploy && u.public_key ? u.public_key : null;
         };
 
+        const totp = new DeployerTotp(path.join(this.options.projects_path, ".review"));
+        try{
+            const plain = totp.plain();
+            if(plain) logWarn(`Deployer: ${plain} 2FA secret(s) in ${totp.file} are stored unencrypted — encrypt them: npx bmfk encrypt-2fa ${totp.file}`);
+        }catch(e:any){ logError("Deployer: " + (e?.message ?? e)); }
+
         // Review settings span setup.json and the project configs: re-check whenever either changes.
         await this._checkReviewSetup();
         S_CONFIG_UPDATED.subscribe(() => { this._checkReviewSetup(); });
@@ -275,15 +286,15 @@ export class DeployerService extends BaseService{
                 const outside = this.boundsProblems(c, configurations);
                 if(outside.length) logError(`Deployer: "${c.name}" is outside the deployer's bounds — ${outside.join("; ")}. Its deploys, switches and restores are refused.`);
             }
+            this._checkNginxDirs([...configurations.values()]);
             const deployers = new Set((this.setup?.users ?? []).filter(u => u?.can_deploy).map(u => u.login));
             for(const c of configurations.values()){
                 const listed = (c.deployers ?? []).filter(Boolean);
                 if(!listed.length) logWarn(`Deployer: "${c.name}" has no deployers — nobody may deploy it`);
                 const unknown = listed.filter(u => !deployers.has(u));
                 if(unknown.length) logError(`Deployer: "${c.name}" lists deployers who aren't setup.json users with can_deploy: ${unknown.join(", ")} — they can't deploy it`);
-                const ips = ((c as any).allowed_ips ?? []).filter(Boolean);
-                const built = ips.length ? IpAllowList.build(ips) : null;
-                if(built?.error) logError(`Deployer: allowed_ips of "${c.name}" is not valid (${built.error}) — every deploy, switch and restore of it is refused until it is fixed`);
+                const built = IpAllowList.build((c as any).allowed_ips);
+                if(built.error) logError(`Deployer: allowed_ips of "${c.name}" is not valid (${built.error}) — every deploy, switch and restore of it is refused until it is fixed`);
             }
             for(const c of configurations.values()){
                 if(!DeployerService.reviewed(c)) continue;
@@ -293,6 +304,31 @@ export class DeployerService extends BaseService{
         }catch(e:any){
             logWarn("Deployer: can't check the setup: " + (e?.message ?? e));
         }
+    }
+
+    // nginx reads its configs as root, and the projects run as the deployer's user: a folder this user may write is a
+    // way to root for any of them. Said once per folder.
+    private nginxDirsSaid = new Set<string>();
+    private _checkNginxDirs(configurations: IConfig[]){
+        if(process.getuid?.() === 0) return;
+        for(const c of configurations){
+            const dir = c.nginx?.config_dir ? path.resolve(c.nginx.config_dir) : null;
+            if(!dir || this.nginxDirsSaid.has(dir)) continue;
+            this.nginxDirsSaid.add(dir);
+            if(NginxHelper.writable(dir))
+                logWarn(`SECURITY: the deployer's user can write to ${dir}, and nginx reads it as root — whoever gets this user, or any project it runs, can become root. Fix it: sudo npx @bmfk/api nginx-init`);
+            else if(!NginxHelper.rootHelper())
+                logWarn(`Deployer: ${dir} can't be changed by the deployer's user and root's helper script is not installed — nginx can't be switched for "${c.name}": sudo npx @bmfk/api nginx-init`);
+        }
+    }
+
+    // What a project with systemd.isolate must not see: the code, the data and the secrets of the other projects, the
+    // deployer's configs, and the home folder of the user they all run as.
+    private _hiddenFolders(secretsFile: string | null): string[] {
+        const setup: any = this.setup ?? {};
+        return [...(setup.deploy_roots ?? []), ...(setup.secrets_roots ?? []), setup.secrets_dir, secretsFile ? path.dirname(secretsFile) : null,
+            this.options.projects_path, this.options.setup_path, AppData.root(), os.homedir()]
+            .filter((d): d is string => typeof d === "string" && path.isAbsolute(d) && !isSystemFolder(d));
     }
 
     /** Deploys of this project wait for approval: it lists reviewers. */
@@ -447,12 +483,20 @@ export class DeployerService extends BaseService{
         if(DeployerService.reviewed(found))
             return await this._queueForReview(found, user, data.files.file as UploadedFile, data.ip);
 
-        return await this._deploy(found, user, configurations, data.name, { file: data.files.file as UploadedFile }, data.ip);
+        const realName = found.name;
+        this.busy.set(realName, true);
+        try{
+            return await this._deploy(found, user, configurations, data.name, { file: data.files.file as UploadedFile }, data.ip);
+        }finally{
+            this.busy.set(realName, false);
+        }
     }
 
-    // A deploy, written to the journal whatever its outcome.
+    // A deploy, written to the journal whatever its outcome. The caller holds the project busy from before it to
+    // after it: whatever arrives meanwhile is refused, so nothing can take the archive's place.
+    // `approvedSha256`: the archive the reviewers accepted — that one is installed, or none.
     private async _deploy(found:IConfig, user:IDeployerUser, configurations:Map<string,IConfig>, name:string,
-        source:{ file?: UploadedFile, archivePath?: string }, ip?:string|null){
+        source:{ file?: UploadedFile, archivePath?: string, approvedSha256?: string }, ip?:string|null){
         const started = Date.now();
         const archive = await DeployerService._archiveDigest(source);
         const record = (result:"ok"|"failed", extra:Partial<IDeployEvent>) => this.deployLog?.add({
@@ -461,7 +505,7 @@ export class DeployerService extends BaseService{
         });
         const failure = (e:any) => LogService.sanitize(String(e?.message ?? e) + (e?.details ? ` (${typeof e.details === "string" ? e.details : JSON.stringify(e.details)})` : "")).slice(0, 500);
         try{
-            const res:any = await this._deployRun(found, user, configurations, name, source);
+            const res:any = await this._deployRun(found, user, configurations, name, { ...source, sha256: source.approvedSha256 ?? archive?.sha256 });
             if(res?.error) record("failed", { detail: failure(res.error) });
             else{
                 const slot = res?.data?.slot ?? null;
@@ -492,20 +536,18 @@ export class DeployerService extends BaseService{
     }
 
     // Runs a deploy end to end: backup, copy, unpack, config, migrate, pm2, nginx, state. The
-    // archive comes either straight from the upload or from a file (an approved pending review).
-    // Callers have already verified the deployer user and the project token.
+    // archive comes either straight from the upload or from a file (an approved pending review);
+    // `sha256` is what it must be when it is unpacked.
+    // Callers have already verified the deployer user and the project token, and hold the project busy.
     private async _deployRun(found:IConfig, user:IDeployerUser, configurations:Map<string,IConfig>, name:string,
-        source:{ file?: UploadedFile, archivePath?: string }){
+        source:{ file?: UploadedFile, archivePath?: string, sha256?: string }){
 
-        if(this.busy.get(found.name))
-            return {error:{code:13,message:"Deployment already in progress.",httpStatus:400}}
         // Again here: an approved review comes this way without the checks of proceed().
         const outside = this._outOfBounds(found, configurations, "Deploy");
         if(outside) return outside;
 
         const realName = found.name;
         const data = { name };
-        this.busy.set(realName,true);
         let baselineStaged = false;
 
         try{
@@ -533,21 +575,14 @@ export class DeployerService extends BaseService{
 
             // load project state
             let projectState:IProjectState|null=null;
-            let projectStatePath=null;
-            // Tracks whether this is the FIRST deploy of a B/G project. Only then should nginx
+            // As it is on the disk: null for the FIRST deploy of a B/G project. Only then should nginx
             // upstream be initialized from proceed — subsequent deploys of the inactive slot
             // must NOT touch nginx (would point traffic at a not-yet-active slot).
-            let projectStateWasCreated = false;
+            let storedState:IProjectState|null=null;
 
             if(found.bluegreen && found.bluegreen.blue_config && found.bluegreen.green_config){
-                projectStatePath = path.resolve(this.options.projects_path,data.name+"_state_.json");
-                if(fs.existsSync(projectStatePath)){
-                    try{
-                        projectState = JSON.parse(fs.readFileSync(projectStatePath,"utf-8"));
-                    }catch(e:any){
-                        logError("Failed to load project state: " + e.message);
-                    }
-                }
+                storedState = this._state(data.name, path.resolve(found.destination));
+                projectState = storedState && structuredClone(storedState);
 
                 if(!projectState){
                     projectState = {
@@ -555,7 +590,6 @@ export class DeployerService extends BaseService{
                         lastDeployed:"blue",
                         history:[]
                     }
-                    projectStateWasCreated = true;
                 }else{
                     projectState.lastDeployed = projectState.active === "blue" ? "green" : "blue";
                 }
@@ -675,18 +709,30 @@ export class DeployerService extends BaseService{
                 throw result
             }
 
+            // The copy is what gets unpacked: it is the archive that was approved (and is in the journal), or nothing is.
+            if(source.sha256 && (await DeployerService._archiveDigest({ archivePath: uploadPath }))?.sha256 !== source.sha256){
+                fs.rmSync(uploadPath, { force: true });
+                logError(`SECURITY: deploy of "${realName}" stopped — the archive changed on the disk before it was unpacked`);
+                throw {code:73,message:"The archive changed before it was unpacked — nothing was deployed.",httpStatus:409}
+            }
 
             // Projects under review keep the raw archive of their last successful deploy — the
             // "before" side of the next review's diff. Staged now (unpack deletes the archive),
             // committed only if the whole deploy succeeds.
-            if(found.review){
+            if(DeployerService.reviewed(found)){
                 try{ this.reviews.stageBaseline(realName, uploadPath); baselineStaged = true; }
                 catch(e:any){ logWarn(`Review baseline for "${realName}" not kept: ${e?.message ?? e}`); }
             }
 
             // UNPACK! (AND INSTALL IF NEEDED)
             if(found.unpack){
-                const unpackResult = await this.unpack(found.destination,uploadPath,found.install,found.ignoreDirectoryClean,found.omitDev,realName)
+                // From the moment its files are replaced to the end of the deploy the slot can't be made live.
+                // Not on the first deploy: without a state the next one starts from the beginning.
+                const replacing = () => {
+                    if(storedState && projectState)
+                        SlotState.write(this.options.projects_path, data.name, { ...storedState, unfinished: projectState.lastDeployed });
+                };
+                const unpackResult = await this.unpack(found.destination,uploadPath,found.install,found.ignoreDirectoryClean,found.omitDev,realName,replacing)
                 if(ErrorUtils.isError(unpackResult)){
                     this.telegram(found.name, "error-unpack", user.login);
                     if(found.email && found.email.length > 0){
@@ -747,7 +793,7 @@ export class DeployerService extends BaseService{
             // BOTH slot dirs (not just the one being deployed) so a slot deployed before this
             // feature existed gets its file on the next deploy. Before pm2 start, so the fresh
             // process finds it immediately.
-            if(projectState && projectStatePath){
+            if(projectState){
                 this._writeBlueGreenFiles(data.name, projectState, path.dirname(found.destination));
             }
 
@@ -774,6 +820,7 @@ export class DeployerService extends BaseService{
                     name: found.name, project: realName,
                     slot: projectState ? projectState.lastDeployed as "blue"|"green" : null,
                     destination: found.destination, config: found.config as Record<string, unknown>,
+                    hide: this._hiddenFolders(secretsFile), readable: secretsFile ? [secretsFile] : [],
                 }, projectState);
                 if(runResult){
                     this.telegram(found.name, "error-" + runner.kind, user.login);
@@ -794,7 +841,7 @@ export class DeployerService extends BaseService{
             //   - B/G project on subsequent deploy of the INACTIVE slot: skip — active hasn't
             //     changed, and pointing nginx at the not-yet-switched slot would move traffic
             //     to code that isn't validated yet. switchSlot handles the flip separately.
-            if (found.nginx?.config_dir && (!projectState || projectStateWasCreated)) {
+            if (found.nginx?.config_dir && !storedState) {
                 const activeCfg = (found.config ?? {}) as Record<string, string>;
                 const nginxErr = await this._renderNginx(found, data.name, DeployerService._extractPort(activeCfg));
                 if (nginxErr) {
@@ -808,18 +855,17 @@ export class DeployerService extends BaseService{
                 }
                 // Fire the reload hook so nginx picks up the freshly-written upstream/server files.
                 // Non-fatal: if it fails, files are still on disk, operator can retry manually.
-                const hookErr = await NginxHelper.runHook(found.bluegreen?.on_switch);
+                const hookErr = found.bluegreen ? await this._afterNginx(found) : null;
                 if (hookErr) {
-                    logWarn("nginx reload after initial deploy failed: " + hookErr);
+                    logWarn(`After the first deploy of "${found.name}": ${hookErr}`);
                 }
             }
 
 
             // save project state
-            if(projectState && projectStatePath){
-                const tmp = projectStatePath + ".tmp";
-                fs.writeFileSync(tmp, JSON.stringify(projectState, null, 4), "utf-8");
-                fs.renameSync(tmp, projectStatePath);   // atomic on POSIX
+            if(projectState){
+                delete projectState.unfinished;
+                SlotState.write(this.options.projects_path, data.name, projectState);
             }
 
 
@@ -880,7 +926,6 @@ export class DeployerService extends BaseService{
             }}
         }finally{
             if(baselineStaged) this.reviews.dropStagedBaseline(realName);
-            this.busy.set(realName,false);
         }
     }
 
@@ -982,6 +1027,9 @@ export class DeployerService extends BaseService{
     // this accept, "all": every reviewer) the normal deploy runs from the stored archive.
     async reviewDecide(project:string, sha256:string, reviewer:string, decision:"accept"|"decline", ip:string|null)
         : Promise<{ pending?: IPendingReview, error?: string }> {
+        // Read first: from the checks to the saved decision nothing else may run — two decisions at once, or an
+        // upload in between, would overwrite each other.
+        const config = (await REQ_DEPLOYMENT_CONFIG.request()).get(project);
         if(this.busy.get(project))
             return { error: "A deploy of this project is running — try again in a moment." };
         const pending = this.reviews.get(project);
@@ -993,6 +1041,8 @@ export class DeployerService extends BaseService{
             return { error: "The review time is over — upload again." };
         const mine = pending.reviewers[reviewer];
         if(!mine) return { error: "You are not a reviewer of this upload." };
+        if(config && !(config.reviewers ?? []).some(r => String(r).trim() === reviewer))
+            return { error: "You are no longer a reviewer of this project." };
         if(mine.decision) return { error: `You already chose "${mine.decision}".` };
         // Change control: someone else approves. Declining one's own upload is allowed.
         if(decision === "accept" && reviewer === pending.uploadedBy){
@@ -1004,7 +1054,7 @@ export class DeployerService extends BaseService{
         this.reviews.journal(project, decision, { reviewer, ip, sha256 });
         this.deployLog?.add({ project, action: "review", result: decision === "accept" ? "accepted" : "declined", user: reviewer, ip,
             sha256, detail: `upload by ${pending.uploadedBy}` });
-        const emails = (await REQ_DEPLOYMENT_CONFIG.request()).get(project)?.email ?? [];
+        const emails = config?.email ?? [];
 
         if(decision === "decline"){
             pending.state = "declined";
@@ -1028,26 +1078,18 @@ export class DeployerService extends BaseService{
 
         pending.state = "deploying";
         this.reviews.save(pending);
-        // Busy from now on: an upload in the gap before _deploy takes over would replace the approved
-        // archive. npm ci and migrations can take minutes — longer than an HTTP request should wait.
-        // The page polls the state instead.
+        // Busy from now until it is installed: an upload in between would replace the approved archive.
+        // npm ci and migrations can take minutes — longer than an HTTP request should wait. The page
+        // polls the state instead.
         this.busy.set(project, true);
-        this._deployApproved(project, accepted, sha256).catch(e => logError(`Approved deploy of "${project}" crashed: ${e?.message ?? e}`));
+        this._deployApproved(project, accepted, sha256)
+            .catch(e => logError(`Approved deploy of "${project}" crashed: ${e?.message ?? e}`))
+            .finally(() => this.busy.set(project, false));
         return { pending };
     }
 
+    // Runs while the project is held busy (see reviewDecide).
     private async _deployApproved(project:string, approvers:string[], approvedSha256:string){
-        let handedOver = false;
-        try{
-            return await this._deployApprovedHeld(project, approvers, approvedSha256, () => { handedOver = true; this.busy.set(project, false); });
-        }finally{
-            if(!handedOver) this.busy.set(project, false);
-        }
-    }
-
-    // Runs while the project is held busy; `release` is called right before _deploy, which takes the
-    // busy flag in the same tick.
-    private async _deployApprovedHeld(project:string, approvers:string[], approvedSha256:string, release:() => void){
         const finish = (state:"deployed"|"failed", result:{ message:string, slot?:string|null, activeThisDeploy?:boolean }) => {
             const p = this.reviews.get(project);
             if(!p || p.sha256 !== approvedSha256) return;
@@ -1074,8 +1116,7 @@ export class DeployerService extends BaseService{
         }
         const actor: IDeployerUser = { login: `${pending.uploadedBy} (approved by ${approvers.join(", ")})` };
         try{
-            release();
-            const res:any = await this._deploy(found, actor, configurations, project, { archivePath: this.reviews.archivePath(project) }, null);
+            const res:any = await this._deploy(found, actor, configurations, project, { archivePath: this.reviews.archivePath(project), approvedSha256 }, null);
             if(res?.error){
                 finish("failed", { message: res.error.message + (res.error.details ? ` (${res.error.details})` : "") });
                 return;
@@ -1107,7 +1148,7 @@ export class DeployerService extends BaseService{
 
     // Flip the active blue-green slot for a project. Does NOT touch files or PM2 processes —
     // both slots are already running from prior deploys. Only mutates the state file and
-    // (optionally) runs the on_switch hook (typically `nginx -s reload`) to redirect traffic.
+    // sends the traffic there (root's nginx script or the on_switch command).
     //
     // `data.scheme` is optional:
     //   - omitted → switch to `lastDeployed` (normal forward move after a fresh deploy);
@@ -1142,15 +1183,10 @@ export class DeployerService extends BaseService{
         const realName = found.name;
         this.busy.set(realName, true);
         try{
-            const projectStatePath = path.resolve(this.options.projects_path, data.name + "_state_.json");
-            if(!fs.existsSync(projectStatePath)){
+            let projectState:IProjectState|null;
+            try{ projectState = this._state(data.name); }catch(e:any){ return {error:e as IError} }
+            if(!projectState){
                 return {error:{code:44,message:"Project has never been deployed.",httpStatus:400}}
-            }
-            let projectState:IProjectState;
-            try{
-                projectState = JSON.parse(fs.readFileSync(projectStatePath,"utf-8"));
-            }catch(e:any){
-                return {error:{code:45,message:"Corrupt state file: "+e.message,httpStatus:500}}
             }
 
             // Determine target slot.
@@ -1160,6 +1196,11 @@ export class DeployerService extends BaseService{
             }
             if(target === projectState.active){
                 return {error:{code:47,message:`Slot '${target}' is already active.`,httpStatus:400}}
+            }
+            const notReady = await this._slotProblem(found, projectState, target);
+            if(notReady){
+                logError(`Switch of "${found.name}" to ${target} by ${user.login} refused: ${notReady.message}`);
+                return {error:notReady}
             }
 
             const previousActive = projectState.active;
@@ -1174,39 +1215,34 @@ export class DeployerService extends BaseService{
             });
             DeployerService._trimHistory(projectState);
 
+            // nginx first: when it refuses the new port nothing has changed yet, so the switch is refused as a whole.
+            // (The state first would leave crons on one slot and the requests on the other.)
+            const nginxErr = await this._renderNginx(found, data.name, DeployerService._slotPort(found, target));
+            if(nginxErr){
+                this.telegram(found.name, "error-nginx", user.login);
+                this.deployLog?.add({ project: found.name, action, result: "failed", user: user.login, ip: data.ip ?? null, slot: target, live: false,
+                    detail: `nothing was switched: ${LogService.sanitize(nginxErr.message + (nginxErr.details ? " — " + nginxErr.details : "")).slice(0, 300)}` });
+                return {error:{...nginxErr, message:`Nothing was switched, ${previousActive} is live. ${nginxErr.message}`}};
+            }
+
             // Atomic write BEFORE running the on_switch hook.
             // Rationale: if the hook (nginx reload) fails halfway, we want state to be
             // "we tried to switch". If we ran the hook first and it succeeded but the state
             // write then failed, state and nginx would diverge silently. State-first keeps
             // a single source of truth; hook failures get logged and notified separately.
-            const tmp = projectStatePath + ".tmp";
-            fs.writeFileSync(tmp, JSON.stringify(projectState, null, 4), "utf-8");
-            fs.renameSync(tmp, projectStatePath);
-
-            // Rewrite upstream.conf to point at the new active slot's port. Runs BEFORE the
-            // reload hook so nginx reload picks up the fresh port. server.conf is a no-op here
-            // (already seeded, devops owns it now). If _renderNginx errors, state is already
-            // committed — we log and continue (nginx keeps old upstream, oncall can fix manually).
-            let hookError: string | null = null;
-            if (found.nginx?.config_dir) {
-                // Merge base config with the NEW active slot config to extract its PORT.
-                // In switchSlot `found` is the un-mutated original (unlike proceed), so we merge
-                // manually here — no side effects on the shared config Map.
-                const slotCfg = target === "blue" ? found.bluegreen.blue_config : found.bluegreen.green_config;
-                const merged = { ...((found.config ?? {}) as Record<string, string>), ...((slotCfg ?? {}) as Record<string, string>) };
-                const nginxErr = await this._renderNginx(found, data.name, DeployerService._extractPort(merged));
-                if (nginxErr) {
-                    logError("nginx render during switch failed (state already flipped): " + nginxErr.message);
-                    hookError = nginxErr.message;
-                }
+            const noToken = !projectState.statusToken;   // the file was written by hand
+            if(noToken) projectState.statusToken = crypto.randomBytes(32).toString("hex");
+            try{ SlotState.write(this.options.projects_path, data.name, projectState); }
+            catch(e){
+                await this._renderNginx(found, data.name, DeployerService._slotPort(found, previousActive as "blue"|"green"));
+                throw e;
             }
+            // Without a token the apps couldn't ask which slot is live.
+            if(noToken) this._writeBlueGreenFiles(data.name, projectState, path.resolve(found.destination));
 
             // Reload nginx (or run any other post-switch command). Non-fatal — state and upstream
-            // file are already committed; a failed reload can be retried manually. Hardened path
-            // (absolute-only, timeout, minimal env, async) lives inside NginxHelper.runHook.
-            if (!hookError) {
-                hookError = await NginxHelper.runHook(found.bluegreen.on_switch);
-            }
+            // file are already committed; a failed reload can be retried manually.
+            const hookError = await this._afterNginx(found);
 
             // Tell both slots now, over their control sockets, instead of at their next poll: crons and
             // queue consumers move to the new live slot within a second. Each slot asks the deployer
@@ -1222,7 +1258,7 @@ export class DeployerService extends BaseService{
             const status = hookError ? "switch-hook-failed" : action === "rollback" ? `rolled-back-to-${target}` : `switched-to-${target}`;
             this.telegram(found.name, status, user.login);
             this.deployLog?.add({ project: found.name, action, result: "ok", user: user.login, ip: data.ip ?? null, slot: target, live: true,
-                detail: hookError ? `live switched; the on_switch hook failed: ${LogService.sanitize(hookError).slice(0, 300)}` : `from ${previousActive}` });
+                detail: hookError ? `live switched, but ${LogService.sanitize(hookError).slice(0, 300)}` : `from ${previousActive}` });
             if(found.email && found.email.length > 0){
                 for(const email of found.email){
                     this.notifier?.notifyEmailStatus(email, status, found.name, user.login);
@@ -1240,6 +1276,35 @@ export class DeployerService extends BaseService{
         }
     }
 
+    // The blue-green state of a project, or null when it was never deployed. Throws an IError when the file can't be used.
+    // `destination`: before a deploy, to tell a lost state from a first deploy.
+    private _state(project:string, destination?:string): IProjectState | null {
+        const dir = this.options.projects_path;
+        try{ return destination ? SlotState.readForDeploy(dir, project, destination) : SlotState.read(dir, project); }
+        catch(e:any){ logError(`"${project}": ${e?.message ?? e} ${e?.details ?? ""}`); throw e; }
+    }
+
+    // How long a switch waits for the new slot to accept connections: it may be starting. Below the client's timeout.
+    static SWITCH_WAIT_MS = 20_000;
+
+    // Why a slot can't take the traffic, or null.
+    private async _slotProblem(found:IConfig, state:IProjectState, slot:"blue"|"green"): Promise<IError|null> {
+        if(state.unfinished === slot)
+            return {code:74,message:`The last deploy of slot '${slot}' did not finish — deploy it again, or restore a backup of it.`,httpStatus:409};
+        let files:string[] = [];
+        try{ files = fs.readdirSync(path.join(path.resolve(found.destination), slot)); }catch{ /* no such folder */ }
+        if(!files.some(f => f !== "__tmp" && f !== BLUEGREEN_FILE))
+            return {code:74,message:`Slot '${slot}' has never been deployed.`,httpStatus:409};
+        // The upstream the deployer writes sends the traffic to 127.0.0.1:<port>. Without it, where it goes isn't known here.
+        if(!found.nginx?.config_dir) return null;
+        const port = Number(DeployerService._slotPort(found, slot));
+        if(!Number.isInteger(port) || port < 1 || port > 65535)
+            return {code:52,message:`Slot '${slot}' has no port in the project config — nothing was switched.`,httpStatus:500};
+        if(await SlotState.listening(port, DeployerService.SWITCH_WAIT_MS)) return null;
+        return {code:75,message:`Slot '${slot}' is not running: nothing listens on 127.0.0.1:${port} — nothing was switched.`,
+            details:`start "${found.name}-${slot}" and look at its log`,httpStatus:409};
+    }
+
     // Read-only snapshot of state for one or all projects. Used by the UI to show
     // "who's in production" and whether there's an un-switched slot waiting.
     async status(data:{auth?:string,authLogin?:string,ip?:string,sig?:ISignedAuthVerdict,name?:string}){
@@ -1253,6 +1318,7 @@ export class DeployerService extends BaseService{
         const results: Record<string, {
             hasBlueGreen: boolean,
             state: IProjectState | null,
+            stateError?: string,
             readyToSwitch: boolean,
         }> = {};
 
@@ -1261,21 +1327,14 @@ export class DeployerService extends BaseService{
             // Only the projects this user may deploy, from this address.
             if(DeployerService.projectAccessProblem(cfg, user.login, data.ip)) continue;
 
-            const statePath = path.resolve(this.options.projects_path, cfg.name + "_state_.json");
-            let state: IProjectState | null = null;
-            if(fs.existsSync(statePath)){
-                try{
-                    state = JSON.parse(fs.readFileSync(statePath,"utf-8"));
-                }catch{}
-            }
+            const hasBlueGreen = DeployerService._isBlueGreen(cfg);
+            let state: IProjectState | null = null, stateError: string | undefined;
+            try{ state = SlotState.read(this.options.projects_path, cfg.name); }
+            catch(e:any){ if(hasBlueGreen) stateError = `${e?.message ?? e} ${e?.details ?? ""}`.trim(); }
             // The apps' credential for the slot query: never handed out.
             if(state) delete (state as any).statusToken;
 
-            results[cfg.name] = {
-                hasBlueGreen: !!(cfg.bluegreen && cfg.bluegreen.blue_config && cfg.bluegreen.green_config),
-                state,
-                readyToSwitch: !!(state && state.lastDeployed !== state.active),
-            };
+            results[cfg.name] = { hasBlueGreen, state, ...(stateError ? { stateError } : {}), readyToSwitch: DeployerService._readyToSwitch(state) };
         }
 
         return {data: results}
@@ -1297,6 +1356,11 @@ export class DeployerService extends BaseService{
 
     private static _isBlueGreen(found: IConfig): boolean {
         return !!(found.bluegreen && found.bluegreen.blue_config && found.bluegreen.green_config);
+    }
+
+    // A slot is deployed and waits to be made live.
+    private static _readyToSwitch(state: IProjectState | null): boolean {
+        return !!state?.lastDeployed && state.lastDeployed !== state.active && state.unfinished !== state.lastDeployed;
     }
 
     // Backups sit one level above the directory a deploy overwrites: the slot for blue-green
@@ -1327,10 +1391,7 @@ export class DeployerService extends BaseService{
         const isBG = DeployerService._isBlueGreen(found);
         let activeSlot: string | null = null;
         if(isBG){
-            try{
-                const statePath = path.resolve(this.options.projects_path, found.name + "_state_.json");
-                activeSlot = JSON.parse(fs.readFileSync(statePath,"utf-8"))?.active ?? null;
-            }catch{ activeSlot = null; }
+            try{ activeSlot = SlotState.read(this.options.projects_path, found.name)?.active ?? null; }catch{ activeSlot = null; }
         }
 
         return {data:{
@@ -1391,10 +1452,7 @@ export class DeployerService extends BaseService{
                 return {error:{code:19,message:"Unsafe destination.",details:targetProblem,httpStatus:400}}
 
             let state:IProjectState|null = null;
-            const statePath = path.resolve(this.options.projects_path, realName + "_state_.json");
-            if(isBG && fs.existsSync(statePath)){
-                try{ state = JSON.parse(fs.readFileSync(statePath,"utf-8")); }catch{ state = null; }
-            }
+            try{ if(isBG) state = this._state(realName); }catch(e:any){ return {error:e as IError} }
 
             // Safety net: what we are about to replace is backed up first, so a wrong restore can
             // itself be undone.
@@ -1409,9 +1467,12 @@ export class DeployerService extends BaseService{
             if(runner){
                 const runFound = { ...structuredClone(found), name: isBG ? `${realName}-${slot}` : realName, destination: target } as IConfig;
                 const slotConfig = isBG ? (slot === "blue" ? found.bluegreen?.blue_config : found.bluegreen?.green_config) : null;
+                const secretsFile = found.secrets
+                    ? SecretsInjector.resolvePath(realName, isBG ? slot as string : null, found.secrets, this.setup?.secrets_dir, path.resolve(found.destination)).path ?? null : null;
                 pm2Error = await runner.start(runFound, {
                     name: runFound.name, project: realName, slot: (slot ?? null) as "blue"|"green"|null, destination: target,
                     config: { ...(found.config ?? {}), ...(slotConfig ?? {}) } as Record<string, unknown>,
+                    hide: this._hiddenFolders(secretsFile), readable: secretsFile ? [secretsFile] : [],
                 }, state ? { ...state, lastDeployed: slot as any } : null);
                 if(pm2Error) logError(`Restore: ${runner.kind} restart failed for ${runFound.name}: ${pm2Error.details ?? pm2Error.message}`);
             }
@@ -1419,9 +1480,8 @@ export class DeployerService extends BaseService{
             if(isBG && state){
                 state.history.push({ slot: slot as any, action: "restore" as any, user: user.login, at: Date.now() });
                 DeployerService._trimHistory(state);
-                const tmp = statePath + ".tmp";
-                fs.writeFileSync(tmp, JSON.stringify(state, null, 4), "utf-8");
-                fs.renameSync(tmp, statePath);
+                if(state.unfinished === slot) delete state.unfinished;   // the slot holds a whole version again
+                SlotState.write(this.options.projects_path, realName, state);
             }
 
             // Retention runs after the restore; the backup just restored is kept even if oldest.
@@ -1472,11 +1532,7 @@ export class DeployerService extends BaseService{
             return deny;
 
         let state: IProjectState | null = null;
-        try{
-            const statePath = path.resolve(this.options.projects_path, data.name + "_state_.json");
-            if(fs.existsSync(statePath))
-                state = JSON.parse(fs.readFileSync(statePath,"utf-8"));
-        }catch{ state = null; }
+        try{ state = SlotState.read(this.options.projects_path, data.name); }catch{ state = null; }
 
         const tokenOk = this.tokensMatch(data.token, state?.statusToken || crypto.randomBytes(32).toString("hex"));
         if(!state || !state.statusToken || !tokenOk)
@@ -1487,7 +1543,7 @@ export class DeployerService extends BaseService{
             project: data.name,
             active: state.active ?? null,
             lastDeployed: state.lastDeployed ?? null,
-            readyToSwitch: !!(state.lastDeployed && state.lastDeployed !== state.active),
+            readyToSwitch: DeployerService._readyToSwitch(state),
             slot,
             isActive: slot ? slot === state.active : null,
             checkedAt: Date.now(),
@@ -1566,11 +1622,12 @@ export class DeployerService extends BaseService{
     // The hub (hub/*): its own list when hub_allowed_ips is set, else allowed_ips.
     isHubIpAllowed(ip: string | undefined): boolean {
         const own = IpAllowList.build(this.setup?.hub_allowed_ips);
-        return own.list ? IpAllowList.allows(own.list, ip) : this._ipAllowed(ip);
+        return !own.error && (own.list ? IpAllowList.allows(own.list, ip) : this._ipAllowed(ip));
     }
 
     private _ipAllowed(ip: string | undefined): boolean {
-        return IpAllowList.allows(IpAllowList.build(this.setup?.allowed_ips).list, ip);
+        const all = IpAllowList.build(this.setup?.allowed_ips);
+        return !all.error && IpAllowList.allows(all.list, ip);
     }
 
     // The project's own limits on who and from where ("deployers", "allowed_ips" in its config), or why
@@ -1578,13 +1635,9 @@ export class DeployerService extends BaseService{
     static projectAccessProblem(found: IConfig, login: string, ip: string | undefined): string | null {
         const deployers = (found.deployers ?? []).filter((u: unknown) => typeof u === "string" && u);
         if (!deployers.includes(login)) return deployers.length ? `user "${login}" is not in the deployers of "${found.name}"` : `"${found.name}" has no deployers`;
-        const ips = ((found as any).allowed_ips ?? []).filter((x: unknown) => typeof x === "string" && x);
-        if (ips.length) {
-            const built = IpAllowList.build(ips);
-            if (built.error) return `allowed_ips of "${found.name}" is not valid: ${built.error}`;
-            if (!ip || !IpAllowList.allows(built.list, ip)) return `${ip ?? "an unknown address"} is not in the allowed_ips of "${found.name}"`;
-        }
-        return null;
+        const built = IpAllowList.build((found as any).allowed_ips);
+        if (built.error) return `allowed_ips of "${found.name}" is not valid: ${built.error}`;
+        return IpAllowList.allows(built.list, ip) ? null : `${ip ?? "an unknown address"} is not in the allowed_ips of "${found.name}"`;
     }
 
     private _refusedForProject(found: IConfig, login: string, ip: string | undefined, what: string) {
@@ -1613,7 +1666,6 @@ export class DeployerService extends BaseService{
         // Why a request was refused goes to the server log only — the client always gets the same
         // "Unauthorized". The login comes from the client: cut and stripped so it can't forge log lines.
         const from = ip ?? "unknown";
-        const shown = (v: string) => JSON.stringify(v.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 64));
         const refuse = (reason: string) => { logWarn(`Deployer auth failed from ${from}: ${reason}`); return {}; };
 
         if(!this.setup) return refuse("setup.json is not loaded");
@@ -1624,12 +1676,6 @@ export class DeployerService extends BaseService{
         return { user: user as IDeployerUser };
     }
 
-    // Two-file nginx integration:
-    //   <config_dir>/<name>.upstream.conf — deployer-owned, ALWAYS overwritten with active port
-    //   <config_dir>/<name>.server.conf   — seeded once, DEVOPS-owned afterwards (certbot, etc.)
-    // Called from proceed on first deploy (initial active) and from switchSlot on every flip.
-    // For subsequent deploys of the inactive slot, this MUST NOT be called — otherwise nginx would
-    // start pointing at the not-yet-ready inactive port.
     // Extract the port from a merged config, case-insensitively. Users write the key however
     // they template it in their project files (`port`, `PORT`, `Port` all work in applyConfig),
     // so nginx rendering must be just as forgiving — otherwise a `port`/`PORT` mismatch means
@@ -1645,53 +1691,49 @@ export class DeployerService extends BaseService{
         return "";
     }
 
+    // The port of a slot: its own settings over the shared ones, as a deploy merges them.
+    private static _slotPort(found: IConfig, slot: "blue" | "green"): string {
+        return DeployerService._extractPort({ ...(found.config ?? {}), ...((slot === "blue" ? found.bluegreen?.blue_config : found.bluegreen?.green_config) ?? {}) });
+    }
+
+    // Two-file nginx integration:
+    //   <config_dir>/<name>.upstream.conf — the deployer's, ALWAYS overwritten with the active port
+    //   <config_dir>/<name>.server.conf   — made once, the administrator's afterwards (certbot, etc.)
+    // Called from proceed on first deploy (initial active) and from switchSlot on every flip.
+    // For subsequent deploys of the inactive slot, this MUST NOT be called — otherwise nginx would
+    // start pointing at the not-yet-ready inactive port. After an error nginx is as it was.
     private async _renderNginx(found: IConfig, projectName: string, activePort: string): Promise<IError | null> {
         if (!found.nginx?.config_dir) return null;
         if (!activePort) {
             return { code: 52, message: "Cannot render nginx: no port found in config for project " + projectName + " (expected a 'port' key in config or blue_config/green_config)", httpStatus: 500 };
         }
-
-        const dir = found.nginx.config_dir;
-        try {
-            fs.mkdirSync(dir, { recursive: true });
-        } catch (e: any) {
-            return { code: 50, message: "Cannot create nginx config_dir: " + String(e?.message ?? e), httpStatus: 500 };
-        }
-
-        // Nginx upstream names accept most chars, but sanitize to `[a-zA-Z0-9_]` for safety.
-        // Project names may contain `.` and `-` (allowed by checkName), which nginx tolerates but
-        // some tooling doesn't; underscore is universally safe.
-        const safeName = projectName.replace(/[^a-zA-Z0-9_]/g, "_");
-        const upstreamName = found.nginx.upstream_name || (safeName + "_backend");
-        const upstreamPath = path.resolve(dir, projectName + ".upstream.conf");
-        const serverPath = path.resolve(dir, projectName + ".server.conf");
-
-        // Seed server.conf ONCE. If devops has already customized it (added certbot SSL, extra
-        // locations), we don't touch it. The values here are used only at seed time — the seeded
-        // file becomes devops property from that point on.
-        // Domain lives under `nginx.domain` (nginx-level concern), not in the shared `config` block.
-        // If unset, we fall back to the project name and warn — server.conf will be seeded with a
-        // garbage server_name, operator should fix it or delete the file to re-seed.
-        const domain = found.nginx.domain || projectName;
         if (!found.nginx.domain) {
             logWarn("nginx.domain not set for project " + projectName +
-                    " — seeding server.conf with server_name=" + projectName + " (edit or delete .server.conf to fix)");
+                    " — a new site is made with server_name=" + projectName + " (edit or delete .server.conf to fix)");
         }
-        const seedResult = NginxHelper.seedServerConfig(serverPath, DEFAULT_SERVER_TEMPLATE, {
-            DOMAIN: domain,
-            UPSTREAM: upstreamName,
+        const err = await NginxHelper.apply({
+            dir: found.nginx.config_dir,
+            project: projectName,
+            // nginx takes most characters in an upstream's name, some tools don't.
+            upstream: found.nginx.upstream_name || projectName.replace(/[^a-zA-Z0-9_]/g, "_") + "_backend",
+            port: activePort,
+            domain: found.nginx.domain || projectName,
         });
-        if (seedResult.error) return seedResult.error;
-        if (seedResult.seeded) {
-            logWarn("Seeded nginx server config for " + projectName + " at " + serverPath +
-                    " — run `certbot --nginx -d " + domain + "` to add SSL");
+        if (err) logError(`nginx of "${projectName}": ${err.message}${err.details ? " — " + err.details : ""}`);
+        return err;
+    }
+
+    // Runs bluegreen.on_switch. Returns what went wrong, or null. nginx takes the new port only when it is reloaded:
+    // root's helper does it itself, but a deployer that writes the configs on its own has only this command for it.
+    private async _afterNginx(found: IConfig): Promise<string | null> {
+        const command = found.bluegreen?.on_switch;
+        if (Array.isArray(command) && command.some(Boolean)) {
+            const failed = await NginxHelper.runHook(command);
+            return failed && `on_switch failed: ${failed}`;
         }
-
-        // ALWAYS rewrite upstream.conf with the current active port. Tiny file, deployer-owned.
-        const upstreamErr = NginxHelper.writeUpstream(upstreamPath, upstreamName, activePort);
-        if (upstreamErr) return upstreamErr;
-
-        return null;
+        if (!found.nginx?.config_dir || !NginxHelper.writable(found.nginx.config_dir)) return null;
+        return "nobody reloaded nginx, so it may not know the new port yet: reload it now (sudo systemctl reload nginx). "
+            + "For the next time set bluegreen.on_switch, or run `sudo npx @bmfk/api nginx-init` on the server";
     }
 
     // Dirs we never descend into: they hold thousands of files, can't legitimately contain
@@ -1910,7 +1952,8 @@ export class DeployerService extends BaseService{
         }
     }
 
-    async unpack(destination:string,uploadedFile:string,install?:boolean,ignoreDirectoryClean?:boolean,omitDev?:boolean,projectName?:string):Promise<IError|null>{
+    // `replacing` is called when all is ready in __tmp, right before the first file of the destination is touched.
+    async unpack(destination:string,uploadedFile:string,install?:boolean,ignoreDirectoryClean?:boolean,omitDev?:boolean,projectName?:string,replacing?:()=>void):Promise<IError|null>{
 
         return new Promise((resolve)=>{
             // The destination itself is validated earlier, in proceed()/restoreBackup(), against the
@@ -1989,7 +2032,7 @@ export class DeployerService extends BaseService{
                 }
             }
 
-
+            replacing?.();
 
             // clear directory
             if(!ignoreDirectoryClean){

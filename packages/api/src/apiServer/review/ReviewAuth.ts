@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { MonitorAuth } from "../monitor/MonitorAuth";
-import { PasswordHash } from "../helper/PasswordHash";
+import { SIGN_IN_BUSY, checkPassword, credentialStamp } from "../helper/SignIn";
 import { IPendingReview, ReviewStore } from "../deployment/ReviewStore";
 import { logError } from "../LogService";
 import { SignInLimiter } from "../helper/FailureCounter";
@@ -14,6 +14,7 @@ export interface IReviewSession {
     project: string;
     sha256: string;      // the archive this session may decide on
     linkHash: string;    // the link it came from — a re-issued link ends the session
+    stamp: string;       // the password and 2FA secret it was opened with — changed since, it ends
     createdAt: number;
     lastSeenAt: number;
 }
@@ -32,9 +33,11 @@ export class ReviewAuth {
     static LOCKOUT_MS = 30 * 60 * 1000;
 
     private sessions = new Map<string, IReviewSession>();
-    private enrollments = new Map<string, { login: string, secret: string, link: { project: string, sha256: string, linkHash: string }, createdAt: number, ip?: string | null }>();
+    private enrollments = new Map<string, { login: string, password?: string, secret: string, link: { project: string, sha256: string, linkHash: string }, createdAt: number }>();
     private failures = new SignInLimiter(ReviewAuth.MAX_FAILED_ATTEMPTS, ReviewAuth.LOCKOUT_MS);
     static readonly SIGN_IN_FAILED = "Invalid login, password or code.";
+    private static readonly STORE_BROKEN = "Sign-in is unavailable: the 2FA store needs the operator's attention.";
+    private static readonly NO_ACCESS = "You are no longer a reviewer on this deployer.";
     private readonly totp: DeployerTotp;
 
     constructor(private store: ReviewStore, private reviewers: () => IReviewer[], private issuer = "Deploy review") {
@@ -51,14 +54,8 @@ export class ReviewAuth {
         this.totp.save(login, secret);
     }
 
-    // ---- lockout ----
-
-    private lockedFor(login: string, ip?: string | null): number {
-        return this.failures.lockedFor(login, ip);
-    }
-
-    private fail(login: string, ip?: string | null) {
-        this.failures.fail(login, ip);
+    private reviewer(login: string): IReviewer | null {
+        return this.reviewers().find(r => r?.login === login) ?? null;
     }
 
     // ---- sign-in ----
@@ -71,41 +68,42 @@ export class ReviewAuth {
         if (!link) return { error: "This link is invalid, expired or was replaced by a newer upload." };
 
         login = String(login ?? "").trim();
-        const locked = this.lockedFor(login, ip);
+        // Counted before the password is hashed: many requests at once get no more attempts than one after another.
+        const locked = this.failures.take(login, ip);
         if (locked > 0) return { error: `Account locked, try again in ${Math.ceil(locked / 60000)} min.` };
 
         // One generic answer for a wrong login, a wrong password or someone else's link.
-        const reviewer = this.reviewers().find(r => r.login === login);
-        const passwordOk = reviewer && link.reviewer === login && PasswordHash.isHash(reviewer.password)
-            && await PasswordHash.verify(String(password ?? ""), reviewer.password);
-        if (!passwordOk) {
-            this.fail(login, ip);
-            return { error: ReviewAuth.SIGN_IN_FAILED, reason: "wrong login or password, or not this link's reviewer" };
+        const reviewer = link.reviewer === login ? this.reviewer(login) : null;
+        const passwordOk = await checkPassword(password, reviewer?.password);
+        if (passwordOk === null) {
+            this.failures.giveBack(login, ip);
+            return { error: SIGN_IN_BUSY + "." };
         }
+        if (!reviewer || !passwordOk)
+            return { error: ReviewAuth.SIGN_IN_FAILED, reason: "wrong login or password, or not this link's reviewer" };
 
         const bound = { project: link.pending.project, sha256: link.pending.sha256, linkHash: link.pending.reviewers[login].tokenHash };
         let secret: string | null;
         try { secret = this.secretFor(login); }
         catch (e: any) {
             logError(`Review sign-in of "${login}" refused: ${e?.message ?? e} — restore the file from a backup; no new enrollment is offered meanwhile`);
-            return { error: "Sign-in is unavailable: the 2FA store needs the operator's attention." };
+            this.failures.giveBack(login, ip);
+            return { error: ReviewAuth.STORE_BROKEN };
         }
         if (!secret) {
             const now = Date.now();
             for (const [t, e] of this.enrollments) if (now - e.createdAt > ReviewAuth.ENROLLMENT_TTL_MS) this.enrollments.delete(t);
             const { secret: fresh, uri } = MonitorAuth.generateTotpSecret(login, this.issuer);
             const enrollmentToken = crypto.randomBytes(32).toString("hex");
-            this.enrollments.set(enrollmentToken, { login, secret: fresh, link: bound, createdAt: now, ip });
+            this.enrollments.set(enrollmentToken, { login, password: reviewer.password, secret: fresh, link: bound, createdAt: now });
+            this.failures.giveBack(login, ip);
             return { enrollment: { enrollmentToken, secret: fresh, otpauthUri: uri, expiresInMs: ReviewAuth.ENROLLMENT_TTL_MS } };
         }
 
         const totpError = this.totp.verify(login, secret, String(totp ?? ""));
-        if (totpError) {
-            this.fail(login, ip);
-            return { error: ReviewAuth.SIGN_IN_FAILED, reason: totpError };
-        }
-        this.failures.clear(login, ip);
-        return { session: this.createSession(login, bound) };
+        if (totpError) return { error: ReviewAuth.SIGN_IN_FAILED, reason: totpError };
+        this.failures.succeeded(login, ip);
+        return { session: this.createSession(reviewer, secret, bound) };
     }
 
     enroll(enrollmentToken: string, totp: string): { session?: IReviewSession, error?: string } {
@@ -122,29 +120,39 @@ export class ReviewAuth {
             }
         } catch (err: any) {
             logError(`Review 2FA enrollment of "${e.login}" refused: ${err?.message ?? err}`);
-            return { error: "Sign-in is unavailable: the 2FA store needs the operator's attention." };
+            return { error: ReviewAuth.STORE_BROKEN };
+        }
+        // Access taken away, or another password set, since the sign-in that started this.
+        const reviewer = this.reviewer(e.login);
+        if (!reviewer || reviewer.password !== e.password) {
+            this.enrollments.delete(enrollmentToken);
+            return { error: reviewer ? "Enrollment expired — sign in again." : ReviewAuth.NO_ACCESS };
         }
         const err = this.totp.verify(e.login, e.secret, String(totp ?? ""));
         if (err) return { error: err };
-        this.saveSecret(e.login, e.secret);
+        try { this.saveSecret(e.login, e.secret); }
+        catch (err: any) {
+            logError(`Review 2FA enrollment of "${e.login}" is not saved: ${err?.message ?? err}`);
+            return { error: ReviewAuth.STORE_BROKEN };
+        }
         this.enrollments.delete(enrollmentToken);
-        this.failures.clear(e.login, e.ip);
-        return { session: this.createSession(e.login, e.link) };
+        this.failures.succeeded(e.login);
+        return { session: this.createSession(reviewer, e.secret, e.link) };
     }
 
     // ---- sessions ----
 
-    private createSession(login: string, link: { project: string, sha256: string, linkHash: string }): IReviewSession {
+    private createSession(reviewer: IReviewer, secret: string, link: { project: string, sha256: string, linkHash: string }): IReviewSession {
         const now = Date.now();
         for (const [t, s] of this.sessions)
             if (now - s.lastSeenAt > ReviewAuth.SESSION_IDLE_MS || now - s.createdAt > ReviewAuth.SESSION_MAX_MS) this.sessions.delete(t);
-        const session: IReviewSession = { token: crypto.randomBytes(32).toString("hex"), login, ...link, createdAt: now, lastSeenAt: now };
+        const session: IReviewSession = { token: crypto.randomBytes(32).toString("hex"), login: reviewer.login, ...link, stamp: credentialStamp(reviewer.password, secret), createdAt: now, lastSeenAt: now };
         this.sessions.set(session.token, session);
         return session;
     }
 
     // A session is only good for the exact upload it was opened for: a newer upload, a re-issued
-    // link or an expired record ends it.
+    // link or an expired record ends it. So does another password or 2FA secret, and leaving the reviewers.
     touch(token: string): { session?: IReviewSession, pending?: IPendingReview, error?: string } {
         const s = this.sessions.get(String(token ?? ""));
         const now = Date.now();
@@ -156,6 +164,17 @@ export class ReviewAuth {
         if (!pending || pending.sha256 !== s.sha256 || pending.reviewers[s.login]?.tokenHash !== s.linkHash) {
             this.sessions.delete(s.token);
             return { error: "This upload was replaced or removed — open the newest link from your email." };
+        }
+        const reviewer = this.reviewer(s.login);
+        if (!reviewer) {
+            this.sessions.delete(s.token);
+            return { error: ReviewAuth.NO_ACCESS };
+        }
+        let secret: string | null;
+        try { secret = this.secretFor(s.login); } catch { return { error: ReviewAuth.STORE_BROKEN }; }
+        if (credentialStamp(reviewer.password, secret) !== s.stamp) {
+            this.sessions.delete(s.token);
+            return { error: "Your password or 2FA was changed — sign in again." };
         }
         s.lastSeenAt = now;
         return { session: s, pending };

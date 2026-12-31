@@ -4,7 +4,7 @@ The framework protects five things, each in its own way:
 |---|---|---|
 | Your API endpoints | your users and clients | your [interceptor](/docs/interceptors) |
 | Monitor (`sm/*`) | your operations team | password + mandatory TOTP 2FA (or a passkey in its place), then a session token; a paired TV gets a dashboard-only token ([monitor](/docs/monitor#on-a-tv)) |
-| Documentation (`doc/*`) | developers and partners | login and password (a static token) |
+| Documentation (`doc/*`) | developers and partners | password + mandatory TOTP 2FA, then a session token |
 | Deployer (`pckg/*`) | CI and developers | Ed25519 signature of a `setup.json` user with `can_deploy`, plus the project token |
 | Deploy review (`review/*`) | `setup.json` users with `can_review` | personal emailed link + login, password and TOTP 2FA |
 | Deployer hub (`hub/*`) | `setup.json` users with `hub_access` | login, password and TOTP 2FA (the same enrollment as the review page) or a passkey; then [Open monitor](/docs/hub#opening-a-monitor) without a second sign-in |
@@ -95,10 +95,12 @@ Authorization: Bearer <token>
 |---|---|
 | Idle timeout | 15 minutes |
 | Maximum session | 8 hours; `POST sm/logout` ends it at once |
-| Lockout | 30 minutes after 10 failed logins, from any address (PCI DSS 8.3.4); 50 failures from one address lock that address — keep the sign-in behind `monitorAllowedIps` |
-| Failed sign-in | one answer whatever was wrong (login, password or code); the log says what |
+| Lockout | 30 minutes after 10 failed attempts, from any address (PCI DSS 8.3.4); 50 from one address (an IPv6 /64) lock that address — keep the sign-in behind `monitorAllowedIps` |
+| Many attempts at once | each counts before its password is checked, so they get no more tries than one after another; two passwords are checked at a time and 50 wait, the rest are told to try again |
+| Failed sign-in | one answer, after the same time, whatever was wrong (login, password or code) and whether the login exists; the log says what |
 | 2FA set-up | only within the window an administrator opens (`bmfk access-config` → `o`); logged as `SECURITY: monitor 2FA set up` |
-| Revocation | removing a user or changing a password ends their sessions immediately |
+| Codes inside a session | a new passkey, a restart: wrong ones count as failed attempts, and the last one allowed ends the session |
+| Revocation | removing a user, or changing their password or 2FA secret, ends their sessions immediately |
 | Restart | `sm/restart` asks for the password and TOTP again |
 | Errors | `401` — sign in again; `403` — the role doesn’t allow this section |
 
@@ -110,7 +112,6 @@ attach their own authenticator. To reset:
 1. Open `~/.bmfk/<project>/monitor-2fa.json` on the server (with `monitorAuthDir` set:
    `<monitorAuthDir>/monitor-2fa.<projectName>.json`).
 2. Delete the user’s entry under `projects.<projectName>.users.<login>`.
-
 3. Open a new set-up window: `bmfk access-config` → `o`.
 
 No restart is needed: within a second the user’s sessions end, and their next login within the window shows a new
@@ -119,6 +120,29 @@ QR code. Deleting the whole file resets 2FA for every user of the project.
 <Callout kind="security">
 The next person who knows the password enrolls their own authenticator. Reset 2FA only after confirming who is
 asking, and change the password at the same time.
+</Callout>
+
+A user can also have a fixed secret, `totpSecret` in `access.json`. It is plain text there, so better leave it out and let
+the person enroll.
+
+## 2FA secrets on the disk
+
+To check a code the server needs the TOTP secret itself, a hash of it won't do. So the 2FA stores of the monitor, the
+documentation, the hub and the review page hold the secrets encrypted (PCI DSS 8.3.2): AES-256-GCM, each bound to its
+login, so that a secret copied to another login is refused.
+
+- **The key** is the file `2fa.key` beside the store: in `~/.bmfk/<project>/` for an app, in `<projects_path>/.review/`
+  for the deployer. It is made at the first enrollment, mode `600`.
+- **Kept elsewhere:** name a file in the environment variable `BMFK_2FA_KEY_FILE`, for a deployed project in
+  `systemd.env` of its config. It holds 32 random bytes in base64: `openssl rand -base64 32`.
+- **Back up the key apart from the store.** Whoever has both has the secrets; whoever has only one of them has nothing.
+- **A key that is lost or another one** refuses the sign-in, and the log says why. It is never taken for “no 2FA yet”:
+  otherwise the password alone would be enough to set up a new authenticator. Restore the key, or reset 2FA as above.
+
+<Callout kind="note" title="Enrolled before 1.7.1">
+Such a store stays plain, with a warning at every start, because an older version in the other blue-green slot can't read
+encrypted secrets. Once every app and the deployer run 1.7.1 or later, run `npx {{cli}} encrypt-2fa` as the user they run
+as. It shows the files first; nobody enrolls again and nobody is signed out. `--decrypt` is the way back.
 </Callout>
 
 ## 4. Documentation users

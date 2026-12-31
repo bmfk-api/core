@@ -480,6 +480,7 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
         <label>Environment</label>
         <div class="kv" id="kv-env" data-add="Add variable" data-k="NAME" data-v="value"></div>
         <label class="check"><input type="checkbox" id="np-sandbox" checked> Sandbox: system and home read-only, private /tmp</label>
+        <label class="check"><input type="checkbox" id="np-isolate"> Isolated: it can't read the other projects, the deployer or the home folder</label>
         <div class="f-err" id="e-systemd"></div>
       </div>
       <div class="pm hidden">
@@ -516,7 +517,7 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
           <label>Blue pm2 flags</label><div class="lst" id="l-blue-pm2" data-add="Add flag" data-ph="--instances 2"></div>
           <label>Green pm2 flags</label><div class="lst" id="l-green-pm2" data-add="Add flag" data-ph="--instances 2"></div>
         </div>
-        <label for="np-onswitch">Command after a switch</label><input id="np-onswitch" value="/usr/sbin/nginx -s reload" spellcheck="false">
+        <label for="np-onswitch">Command after a switch <span class="opt">optional, one of switch_commands in setup.json</span></label><input id="np-onswitch" spellcheck="false">
         <div class="f-err" id="e-bluegreen"></div>
       </div>
     </section>
@@ -1218,6 +1219,7 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
       if (!$("np-login").value) $("np-login").value = h.deployers.indexOf(me) >= 0 ? me : (h.deployers[0] || "");
       if (!E0.users.get().length) E0.users.reset([$("np-login").value.trim()].filter(Boolean));
       if (!$("np-host").value) $("np-host").value = h.uploadUrl;
+      if (!$("np-onswitch").value) $("np-onswitch").value = h.onSwitch;
     }).catch(function () { });
     setTimeout(function () { $("np-name").focus(); }, 250);
   }
@@ -1267,7 +1269,7 @@ code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background:
       omitDev: $("np-omitdev").checked, migrate: $("np-migrate").checked, chmod: v("np-chmod"),
       configKeys: keysOf(config), secrets: { mode: $("np-secrets").value, path: v("np-secrets-path") },
       systemd: { node_args: E.nodeArgs.get(), env: Object.fromEntries(E.env.get()), memory_max: v("np-mem-max"), memory_high: v("np-mem-high"),
-        stop_timeout: v("np-stop"), sandbox: $("np-sandbox").checked },
+        stop_timeout: v("np-stop"), sandbox: $("np-sandbox").checked, isolate: $("np-isolate").checked },
       pm2Attributes: E.pm2.get(),
       bluegreen: $("np-bg").checked ? { blueKeys: keysOf(blue), greenKeys: keysOf(green), bluePm2: E.bluePm2.get(), greenPm2: E.greenPm2.get(), onSwitch: v("np-onswitch") } : null,
       nginx: $("np-nginx").checked ? { configDir: v("np-nginx-dir"), domain: v("np-domain"), upstreamName: v("np-upstream") } : null,

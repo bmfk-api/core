@@ -2,9 +2,10 @@ import fs from "fs";
 import path from "path";
 import { MonitorAuth } from "../monitor/MonitorAuth";
 import { claimTotpStep } from "../helper/TotpClaim";
+import { TotpVault } from "../helper/TotpVault";
 
-// The deployer's 2FA secrets, one per login: <projects_path>/.review/reviewers-2fa.json (0600).
-// Shared by the review page and the operators' hub — the same login is the same person, enrolled
+// The deployer's 2FA secrets, one per login: <projects_path>/.review/reviewers-2fa.json (0600), encrypted
+// (see TotpVault). Shared by the review page and the operators' hub — the same login is the same person, enrolled
 // once. Read on every sign-in, so deleting an entry resets that login's 2FA at once.
 export class DeployerTotp {
     // The key for MonitorAuth.verifyTotp: one used-code record per login across both pages.
@@ -12,9 +13,11 @@ export class DeployerTotp {
 
     readonly file: string;
     private readonly usedDir: string;
+    private readonly vault: TotpVault;
 
     constructor(dir: string) {
         this.file = path.join(dir, "reviewers-2fa.json");
+        this.vault = new TotpVault(this.file);
         this.usedDir = path.join(dir, "2fa-used");
     }
 
@@ -43,15 +46,25 @@ export class DeployerTotp {
         return doc.users;
     }
 
+    /** Null: not enrolled. A secret that is there but can't be decrypted throws, like a damaged store. */
     secretFor(login: string): string | null {
-        const r = this.read()[login];
-        return r && typeof r.secret === "string" && r.secret.length > 0 ? r.secret : null;
+        const stored = this.read()[login]?.secret;
+        if (typeof stored !== "string" || !stored) return null;
+        try { return this.vault.open(login, stored); }
+        catch (e: any) { throw new Error(`the 2FA secret of "${login}" in ${this.file} can't be decrypted: ${e?.message ?? e}`); }
+    }
+
+    /** How many secrets are stored unencrypted. */
+    plain(): number { return this.stored(this.read()).filter(s => !TotpVault.isSealed(s)).length; }
+
+    private stored(users: Record<string, { secret: string }>): string[] {
+        return Object.values(users).map(u => u?.secret).filter(s => typeof s === "string" && s.length > 0);
     }
 
     save(login: string, secret: string) {
         fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
         const users = this.read();
-        users[login] = { secret, enrolledAt: Date.now() };
+        users[login] = { secret: this.vault.forStore(login, secret, this.stored(users)), enrolledAt: Date.now() };
         const tmp = this.file + ".tmp";
         fs.writeFileSync(tmp, JSON.stringify({ version: 1, users }, null, 2), { encoding: "utf-8", mode: 0o600 });
         fs.renameSync(tmp, this.file);

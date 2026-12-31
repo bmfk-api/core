@@ -10,7 +10,11 @@ imported from `@bmfk/api` — never from `@bmfk/api/dist/...` (the package expor
 ## The shape of a service
 
 ```ts
-import { APIService, Initializer, getDefaultOptions, BaseEndpoint, IRequest, IResponse, DefaultErrors } from "@bmfk/api";
+import {
+  APIService, Initializer, getDefaultOptions, LogService, getDefaultLogOptions, logLine,
+  BaseEndpoint, IRequest, IResponse, DefaultErrors,
+} from "@bmfk/api";
+import { SessionInterceptor } from "./SessionInterceptor";   // who may call: docs/interceptors.md
 
 class Users extends BaseEndpoint {
   constructor() {
@@ -25,24 +29,36 @@ class Users extends BaseEndpoint {
   }
 }
 
-Initializer([new APIService(getDefaultOptions({ port: 8080, baseEndPoint: "/api/v1/", projectName: "my-service", endpoints: [new Users()] }))]);
+const logs = getDefaultLogOptions();
+logs.output = item => console.log(logLine(item));      // without an output the log stays in memory
+
+Initializer([new LogService(logs), new APIService(getDefaultOptions({
+  port: 8080, baseEndPoint: "/api/v1/", projectName: "my-service",
+  interceptor: new SessionInterceptor(), endpoints: [new Users()],
+}))]);
 ```
 
 ## Rules that keep the code right
 
 - **Validation models are sample objects.** `amount: 0` means "a number", not a limit. Limits and options go in
   `$__<field>`: `{ amount: 0, $__amount: { min: 1, max: 100000 } }`, `$__note_optional: true`,
-  `$__status_values: ["new", "paid"]`. Use `ValidationModel<typeof model>` for the type of `req.data`.
-- **Errors:** `throw { ...DefaultErrors.X, details }` or `return { error: { code, message, httpStatus } }`. Never put
+  `$__status_values: ["new", "paid"]`. Use `ValidationModel<typeof model>` for the type of `req.data`. Every element of
+  an array is checked against its sample (`items: [{ id: 0, qty: 0 }]`); `null`, `{}` and `[]` as the sample take
+  anything, so describe what is inside.
+- **Errors:** `throw { ...DefaultErrors.X, details }` or `return { error: { code, message, httpStatus } }`. An exception
+  (`Error`) is a `500` for the client unless it has an `httpStatus`. Never put
   a stack, SQL or a database message into a response: the client gets a general error, the cause goes to the log
   under the trace id.
 - **Database:** `REQ_DB.request({ query: "… WHERE id = @id", fields: { id } })` — values are always escaped. Never
-  build SQL with string concatenation or template literals from request data. Raw SQL only from your own code:
-  `dbField("NOW()", { system: true })`. A `SELECT` without `LIMIT` gets `LIMIT 100`.
+  build SQL with string concatenation or template literals from request data, and never put quotes around `@id`: the
+  value brings its own (`LIKE CONCAT('%', @q, '%')`). Raw SQL only from your own code:
+  `dbField("NOW()", { system: true })`. A `SELECT` without `LIMIT` gets `LIMIT 100`. One statement per query: don't turn
+  `multipleStatements` on, use a transaction.
 - **Services talk through signals and requests** (`Signal`, `Req`, `REQ_DB`, `REQ_MICROSERVICE_CALL`), not by
   importing each other. A service extends `BaseService` and goes into `Initializer([...])`.
 - **Authentication** is an interceptor (`getDefaultOptions({ interceptor })`); handlers read `req.interceptorResult`.
-  An endpoint that must be public sets `ignoreInterceptor: true` — say why in a comment.
+  Without one anyone may call everything (`check` reports it: `no-interceptor`). An endpoint that must be public sets
+  `ignoreInterceptor: true` — say why in a comment.
 - **Logging:** `logInfo`, `logWarn`, `logError` from `@bmfk/api`, not `console.log`. Card data and secrets are masked
   at write time; still, don't log whole requests or tokens.
 - **Secrets stay out of the code.** Write `"_{{DB_PASS}}_"` where a secret goes; the deployer fills it from the
@@ -63,8 +79,8 @@ Initializer([new APIService(getDefaultOptions({ port: 8080, baseEndPoint: "/api/
   `src/Config.ts` with deployer placeholders, an example endpoint, `.env`. Use it instead of writing the setup by hand;
   it never overwrites a file.
 - `npx bmfk check [--strict]` — reads the sources and points at what goes against these rules (SQL from request data,
-  secrets, open CORS, public endpoints without a reason, `console.*`, checks the model already does). Run it after
-  changing code; exit code 1 on errors.
+  secrets, open CORS, an API without an interceptor, public endpoints without a reason, `console.*`, checks the model
+  already does). Run it after changing code; exit code 1 on errors.
 - `npx bmfk mcp` — an MCP server (stdio, read-only) with the docs of the installed version, the project's endpoints,
   `check`, what a validation model accepts and `DefaultErrors`. `bmfk agents` puts it into `.mcp.json`.
 - `npx bmfk agents` — writes an `AGENTS.md` (and `CLAUDE.md`, `.mcp.json`) for the project that points here.

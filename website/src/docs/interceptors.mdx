@@ -17,6 +17,12 @@ getDefaultOptions({ interceptor: new SessionInterceptor(), /* … */ });
 
 The type of `interceptorResult` follows from the interceptor passed to `getDefaultOptions`.
 
+<Callout kind="warn" title="Without an interceptor the API is open">
+Anyone may then call every endpoint. The log says so at the start and names them, and `npx {{cli}} check` reports it as
+`no-interceptor`. Put `ignoreInterceptor: true` on the endpoints that are meant to be public. For a service that is open on
+purpose, say why where it is made: `// bmfk-check-ignore no-interceptor — behind the gateway only`.
+</Callout>
+
 ## Signed server-to-server requests
 
 Two ready-made interceptors authenticate other servers. Both check a timestamp window and refuse a
@@ -30,6 +36,10 @@ repeated nonce, so a captured request can’t be replayed.
 | Replay protection | 5-minute window, nonce accepted once | 5-minute window, nonce accepted once |
 
 Prefer `InterceptorSignedAuth` for new integrations.
+
+A used nonce is remembered until its request is too old to pass anyway: up to a million for one key and two million in all.
+A key that sends more than that within the window gets `429 Too many requests` until its oldest nonces expire. They are
+kept in the memory of the process that got the request: several copies of a service don’t know each other’s.
 
 ### InterceptorSignedAuth
 

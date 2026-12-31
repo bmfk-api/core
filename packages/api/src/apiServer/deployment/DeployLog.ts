@@ -112,8 +112,9 @@ export class DeployLog {
      * Project configs as the deployer loaded them, compared with the last load (also across restarts):
      * a project added, removed, or which settings changed. Config values are never written — only the
      * names of the keys; projects.json keeps a hash per setting to compare with.
+     * `unread`: projects whose file is there but can't be used.
      */
-    trackProjects(configs: Map<string, Record<string, any>>) {
+    trackProjects(configs: Map<string, Record<string, any>>, unread: ReadonlySet<string> = new Set()) {
         type TSnap = Record<string, { fields: Record<string, string>, config: Record<string, string> }>;
         const file = path.join(this.dir, "projects.json");
         const h = (v: unknown) => crypto.createHash("sha256").update(JSON.stringify(v ?? null)).digest("hex");
@@ -142,7 +143,11 @@ export class DeployLog {
                 if (fields.length || config.length)
                     add(name, [fields.length ? "changed: " + fields.join(", ") : "", config.length ? "config: " + config.join(", ") : ""].filter(Boolean).join("; "));
             }
-            for (const name of Object.keys(before)) if (!now[name]) add(name, "project removed");
+            for (const name of Object.keys(before)) {
+                if (now[name]) continue;
+                if (unread.has(name)) now[name] = before[name];   // not removed: compared again once its file is repaired
+                else add(name, "project removed");
+            }
         }
         try {
             fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });

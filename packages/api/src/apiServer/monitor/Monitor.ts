@@ -28,6 +28,7 @@ import { relyingParty } from "../helper/WebAuthn";
 import { Alerts } from "../alerts/Alerts";
 import { getBlueGreenStateSync } from "../deployment/BlueGreenState";
 import { IMonitorUser } from "../APIService";
+import { shown } from "../helper/Shown";
 
 
 export interface IUserAction{
@@ -240,11 +241,11 @@ export class Monitor extends BaseEndpoint{
     async changeLogLevel(req:IRequest):Promise<IResponse>{
         await this.requireAccess(req,"admin");
 
-        const val = logMap[req.data.level];
+        const val = Object.hasOwn(logMap, String(req.data.level)) ? logMap[req.data.level] : 0;
         if(!val)
             throw {...DefaultErrors.BAD_REQUEST,details:"bad log level"}
 
-        S_LOG_CHANGE_LEVEL.invoke(req.data.level);
+        S_LOG_CHANGE_LEVEL.invoke(val);
         return {data:(await REQ_CURRENT_LOG_LEVEL.request())}
     }
 
@@ -305,7 +306,7 @@ export class Monitor extends BaseEndpoint{
         }
         const { user, error, reason, enrollmentRequired } = await MonitorAuth.authenticate(users, req.data.login, req.data.password, req.data.totp, secondFactor, req.ip, { enrollWindow: true });
         if(!user || error){
-            logWarn(`Monitor login failed for "${req.data.login}" from ${req.ip ?? "unknown"}: ${reason ?? error}`);
+            logWarn(`Monitor login failed for ${shown(req.data.login)} from ${req.ip ?? "unknown"}: ${reason ?? error}`);
             throw {...DefaultErrors.UNAUTHORIZED,details:error ?? MonitorAuth.SIGN_IN_FAILED}
         }
 
@@ -408,11 +409,11 @@ export class Monitor extends BaseEndpoint{
         // for this one action, so a walked-away-from browser cannot be used to bounce the service.
         const users = await REQ_MONITOR_USERS.request();
         const stepUp = await MonitorAuth.authenticate(users ?? [], login, req.data.password, req.data.totp, undefined, req.ip);
-        if(!stepUp.user){
-            logWarn(`Monitor restart re-auth failed for "${login}": ${stepUp.reason ?? stepUp.error}`);
+        if(!stepUp.user || stepUp.enrollmentRequired){
+            logWarn(`Monitor restart re-auth failed for "${login}": ${stepUp.reason ?? stepUp.error ?? "no 2FA enrollment"}`);
+            if(stepUp.lockedNow) this.endGuessing(req, login);
             throw {...DefaultErrors.UNAUTHORIZED,details:"Re-authentication required: "+(stepUp.error ?? "invalid credentials")}
         }
-
 
         const id = ProcessMonitor.getSupervisor();
 
@@ -522,7 +523,7 @@ export class Monitor extends BaseEndpoint{
         };
         try{ BlockedIps.add(entry); }
         catch(e:any){ throw {...DefaultErrors.INTERNAL_SERVER_ERROR, details: e?.message ?? String(e)} }
-        logWarn(`Monitor: "${login}" blocked ${ip}${hours ? ` for ${hours} h` : " permanently"}${entry.reason ? ` — ${entry.reason}` : ""}`);
+        logWarn(`Monitor: "${login}" blocked ${ip}${hours ? ` for ${hours} h` : " permanently"}${entry.reason ? ` — ${shown(entry.reason, 200)}` : ""}`);
         return {data: BlockedIps.snapshot()}
     }
 
@@ -731,7 +732,7 @@ export class Monitor extends BaseEndpoint{
         const r = Devices.approve(req.data.code, req.data.name, login);
         if(r.error || !r.device) throw {...DefaultErrors.BAD_REQUEST,details:r.error}
         S_MONITOR_REGISTRATE_ACTION.invoke({action:`display "${r.device.name}" paired by "${login}"`})
-        logWarn(`Monitor: "${login}" paired display "${r.device.name}" (${r.device.id}), valid until ${new Date(r.device.expiresAt).toISOString()}`);
+        logWarn(`Monitor: "${login}" paired display ${shown(r.device.name)} (${r.device.id}), valid until ${new Date(r.device.expiresAt).toISOString()}`);
         return {data:r.device}
     }
 
@@ -772,20 +773,30 @@ export class Monitor extends BaseEndpoint{
         }}
     }
 
+    // The last attempt allowed was wrong, and it came from inside a session: whoever has it isn't the user. The login is
+    // locked; without this the session would go on guessing after the lock.
+    private endGuessing(req:IRequest, login:string){
+        MonitorAuth.revokeSession((req.headers['authorization'] ?? "").split(" ").pop() ?? "");
+        logWarn(`SECURITY: monitor session of "${login}" from ${req.ip ?? "unknown"} ended — too many wrong codes or passwords`);
+    }
+
     // Adding a passkey needs a fresh TOTP code too: a session alone (a walked-away-from browser)
     // must not be enough to plant a second factor.
     async passkeyRegister(req:IRequest):Promise<IResponse>{
         const login = await this.checkAuthentication(req);
         const users = await REQ_MONITOR_USERS.request();
         const user = users?.find(u=>u?.login===login);
-        const secret = user ? MonitorAuth.secretFor(user) : null;
-        const totpError = secret ? MonitorAuth.checkCode(login, secret, req.data.totp) : "no 2FA enrollment";
-        if(totpError) throw {...DefaultErrors.UNAUTHORIZED,details:"2FA code: " + totpError}
+        const { error, lockedNow } = user ? MonitorAuth.stepUp(user, req.data.totp, req.ip) : { error:"no such user" };
+        if(error){
+            logWarn(`Monitor: passkey of "${login}" refused from ${req.ip ?? "unknown"} — 2FA code: ${error}`);
+            if(lockedNow) this.endGuessing(req, login);
+            throw {...DefaultErrors.UNAUTHORIZED,details:"2FA code: " + error}
+        }
         const rp = this.relyingPartyOf(req);
         if(!rp) throw {...DefaultErrors.BAD_REQUEST,details:"Passkeys need the monitor on https (or localhost)"}
         try{
             const p = Passkeys.register(login, String(req.data.name ?? ""), req.data.credential, rp);
-            logWarn(`Monitor: "${login}" added a passkey "${p.name}"`);
+            logWarn(`Monitor: "${login}" added a passkey ${shown(p.name)}`);
             S_MONITOR_REGISTRATE_ACTION.invoke({action:`passkey "${p.name}" added by "${login}"`})
         }catch(e:any){
             throw {...DefaultErrors.BAD_REQUEST,details:String(e?.message ?? e)}

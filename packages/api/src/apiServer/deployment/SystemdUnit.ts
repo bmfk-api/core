@@ -28,8 +28,12 @@ export interface IUnitSpec {
     entry: string;              // absolute path of the entry script
     sourceMaps: boolean;        // add --enable-source-maps
     dataDir: string;            // the project's data folder (stays writable in the sandbox)
+    dataRoot?: string | null;   // BMFK_DATA_DIR for the app, when its data is not in the default place
     control?: string | null;    // the app's control socket (BMFK_CONTROL_SOCKET), in dataDir
     settings: IUnitSettings;
+    // With settings.isolate: existing folders that are empty for the process, and files in them that it may read.
+    hide?: string[];
+    readable?: string[];
     // The deployer's own unit: no sandbox and no NoNewPrivileges — it writes the projects' folders and
     // nginx files, and its switch hook may use sudo. Never set from a project config.
     deployer?: boolean;
@@ -62,11 +66,36 @@ export function userUnitDir(): string {
     return path.join(base, "systemd", "user");
 }
 
+const sandboxed = (spec: IUnitSpec) => spec.settings?.sandbox !== false && !spec.deployer;
+const isolated = (spec: IUnitSpec) => sandboxed(spec) && spec.settings?.isolate === true;
+const inside = (p: string, dir: string) => p === dir || p.startsWith(dir + "/");
+
+// ProtectHome= covers these. /run/user holds the sockets of the user's systemd and D-Bus: a process that reaches them
+// can have another one started outside of any sandbox.
+const HOMES = ["/home", "/root", "/run/user"];
+
+// An isolated process sees the system, its own code (writable) and its own data (writable), and nothing else of the
+// deployer's user. systemd fills the hidden folders with empty ones and puts the process's own back into them.
+function isolationLines(spec: IUnitSpec): string[] {
+    const own = [spec.workingDirectory, spec.dataDir];
+    const hide = [...new Set((spec.hide ?? []).map(d => path.resolve(d)))].filter(d => d !== "/" && !own.some(o => inside(d, o)));
+    const hidden = hide.filter(d => ![...HOMES, ...hide].some(o => o !== d && inside(d, o)) && !HOMES.includes(d));
+    const readable = [...new Set([spec.node, ...(spec.readable ?? [])])]
+        .filter(f => [...HOMES, ...hidden].some(d => inside(f, d)) && !own.some(o => inside(f, o)));
+    return [
+        "ProtectHome=tmpfs",
+        ...hidden.map(d => `TemporaryFileSystem=${d}:ro`),
+        `BindPaths=${own.map(d => "-" + d).join(" ")}`,
+        ...(readable.length ? [`BindReadOnlyPaths=${readable.map(f => "-" + f).join(" ")}`] : []),
+    ];
+}
+
 function specProblems(spec: IUnitSpec): string[] {
     const out = settingsProblems(spec.settings);
     if (!UNIT_NAME.test(spec.name)) out.push(`process name "${spec.name}" can't be a unit name`);
     for (const [what, p] of [["deploy folder", spec.workingDirectory], ["node", spec.node], ["entry", spec.entry], ["data folder", spec.dataDir],
-        ...(spec.control ? [["control socket", spec.control]] : [])] as const)
+        ...(spec.control ? [["control socket", spec.control]] : []), ...(spec.dataRoot ? [["data root", spec.dataRoot]] : []),
+        ...(isolated(spec) ? [...(spec.hide ?? []).map(d => ["hidden folder", d]), ...(spec.readable ?? []).map(f => ["readable file", f])] : [])] as const)
         if (!SAFE_PATH.test(p)) out.push(`${what} path "${p}" — the systemd runner needs absolute paths of letters, digits and . _ / @ + - only`);
     if (spec.port !== null && !/^[0-9]{1,5}$/.test(spec.port)) out.push(`port "${spec.port}" is not a number`);
     if (!Number.isInteger(spec.id) || spec.id < 1) out.push(`bad process id ${spec.id}`);
@@ -80,7 +109,6 @@ export function renderUnit(spec: IUnitSpec): { text?: string; problems?: string[
     const s = spec.settings ?? {};
     const nodeArgs = (s.node_args ?? []).filter(a => a !== "");
     if (spec.sourceMaps && !nodeArgs.includes("--enable-source-maps")) nodeArgs.unshift("--enable-source-maps");
-    const sandbox = s.sandbox !== false && !spec.deployer;
     const unit = unitName(spec.name);
 
     const lines = [
@@ -109,6 +137,7 @@ export function renderUnit(spec: IUnitSpec): { text?: string; problems?: string[
         `Environment=BMFK_RUNNER=systemd`,
         `Environment=BMFK_UNIT=${unit}`,
         ...(spec.control ? [`Environment=BMFK_CONTROL_SOCKET=${spec.control}`] : []),
+        ...(spec.dataRoot ? [`Environment=BMFK_DATA_DIR=${spec.dataRoot}`] : []),
         ...Object.entries(s.env ?? {}).map(([k, v]) => `Environment="${k}=${v}"`),
         // Always, like pm2's autorestart: the monitor's restart is the process exiting.
         "Restart=always",
@@ -121,12 +150,11 @@ export function renderUnit(spec: IUnitSpec): { text?: string; problems?: string[
         // Disk read/write per process for `bmfk ps show` (shown when the io controller is delegated).
         "IOAccounting=yes",
         ...(spec.deployer ? [] : ["NoNewPrivileges=yes"]),
-        ...(sandbox ? [
+        ...(sandboxed(spec) ? [
             "PrivateTmp=yes",
             "ProtectSystem=strict",
-            "ProtectHome=read-only",
             // "-": a missing folder doesn't stop the start.
-            `ReadWritePaths=-${spec.workingDirectory} -${spec.dataDir}`,
+            ...(isolated(spec) ? isolationLines(spec) : ["ProtectHome=read-only", `ReadWritePaths=-${spec.workingDirectory} -${spec.dataDir}`]),
             "RestrictSUIDSGID=yes",
             "LockPersonality=yes",
         ] : []),

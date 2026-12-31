@@ -76,6 +76,9 @@ export interface IUnitSettings {
     // Filesystem sandbox (read-only system and home, private /tmp; the deploy and data folders stay
     // writable). Default true. Needs user namespaces; turn off only where the kernel forbids them.
     sandbox?: boolean;
+    // On top of the sandbox: the process doesn't see the other projects, the deployer, the home folder and the user's
+    // systemd at all, not even to read. Default false.
+    isolate?: boolean;
 }
 
 const NODE_ARG = /^--[a-z0-9][a-z0-9-]*(=[A-Za-z0-9._:\/,+=@-]*)?$/;
@@ -97,7 +100,7 @@ export function settingsProblems(s: unknown): string[] {
     if (s === undefined || s === null) return [];
     if (typeof s !== "object" || Array.isArray(s)) return ['"systemd" must be an object'];
     const o = s as Record<string, unknown>, out: string[] = [];
-    const known = new Set(["node_args", "env", "memory_high", "memory_max", "stop_timeout", "sandbox"]);
+    const known = new Set(["node_args", "env", "memory_high", "memory_max", "stop_timeout", "sandbox", "isolate"]);
     for (const k of Object.keys(o)) if (!known.has(k)) out.push(`systemd.${k} is not a known setting`);
     if (o.node_args !== undefined) {
         if (!Array.isArray(o.node_args)) out.push("systemd.node_args must be a list of flags");
@@ -122,8 +125,9 @@ export function settingsProblems(s: unknown): string[] {
         out.push(`systemd.memory_high (${o.memory_high}) must be below memory_max (${o.memory_max})`);
     if (o.stop_timeout !== undefined && (typeof o.stop_timeout !== "number" || !Number.isInteger(o.stop_timeout) || o.stop_timeout < 1 || o.stop_timeout > 600))
         out.push("systemd.stop_timeout: whole seconds, 1–600");
-    if (o.sandbox !== undefined && typeof o.sandbox !== "boolean")
-        out.push("systemd.sandbox: true or false");
+    for (const k of ["sandbox", "isolate"] as const)
+        if (o[k] !== undefined && typeof o[k] !== "boolean") out.push(`systemd.${k}: true or false`);
+    if (o.isolate === true && o.sandbox === false) out.push("systemd.isolate needs the sandbox: leave out \"sandbox\": false");
     return out;
 }
 

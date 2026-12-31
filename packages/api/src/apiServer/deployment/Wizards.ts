@@ -8,7 +8,9 @@ import { SetupConfigWizard } from "./SetupConfigWizard";
 import { MigrateConfigsWizard } from "./MigrateConfigsWizard";
 import { DeployKeyWizard } from "./DeployKeyWizard";
 import { DeployerInit } from "./DeployerInit";
+import { NginxInit } from "./NginxInit";
 import { Approve } from "./Approve";
+import { Encrypt2fa } from "./Encrypt2fa";
 
 interface IWizard {
     command: string;     // the direct way to run it, shown for later
@@ -20,9 +22,13 @@ interface IWizard {
 
 const WIZARDS: IWizard[] = [
     { command: "bmfk deployer-init [folder]", title: "New deployer on this server",
-      what: "Checks Node, systemd or pm2, the data folder and the user (warns about sudo), asks for port, folders, where projects may go (deploy roots, nginx folders, switch commands), the first users and what each may do, allowed addresses and the hub's addresses, the public https address and Telegram, then writes its settings and setup.json into ~/.bmfk/<name>, its systemd unit (started at boot, running the globally installed package, like pm2) or pm2 file, and prints the nginx block (deploys, review page, hub) and the next steps. With a folder (or one with bin/Main.js) it sets up a deployer of its own code there instead. With sudo on a fresh server it first makes the deployer's user (no sudo, linger), the deploy roots, its SSH keys, an nginx folder with a reload-only sudoers rule, installs @bmfk/api globally for that user and continues as it; certbot at the end.",
+      what: "Checks Node, systemd or pm2, the data folder and the user (warns about sudo), asks for port, folders, where projects may go (deploy roots, nginx folders, switch commands), the first users and what each may do, allowed addresses and the hub's addresses, the public https address and Telegram, then writes its settings and setup.json into ~/.bmfk/<name>, its systemd unit (started at boot, running the globally installed package, like pm2) or pm2 file, and prints the nginx block (deploys, review page, hub) and the next steps. With a folder (or one with bin/Main.js) it sets up a deployer of its own code there instead. With sudo on a fresh server it first makes the deployer's user (no sudo, linger), the deploy roots, its SSH keys, the nginx folder (root's, changed through a small script with sudo), installs @bmfk/api globally for that user and continues as it; certbot at the end.",
       where: "on the server, after npm i -g @bmfk/api, as the user it will run as (with sudo on a fresh server)",
       run: () => DeployerInit([]) },
+    { command: "bmfk nginx-init", title: "nginx configs become root's",
+      what: "For a server where the deployer writes the nginx configs itself (an older setup): nginx reads them as root, so whoever gets the deployer's user could become root. Makes the folder root's and gives the deployer a script that only makes a site for a domain, moves its traffic to another local port and reloads nginx.",
+      where: "on the deployer server, with sudo",
+      run: () => NginxInit() },
     { command: "bmfk project-config", title: "New project config for the deployer",
       what: "Asks for everything a project needs (folder, token, deploy steps, config values, blue-green, nginx, secrets file, review) and writes the deployer's project config plus a matching deploy.json.",
       where: "anywhere; copy the config to the deployer's projects folder",
@@ -43,6 +49,10 @@ const WIZARDS: IWizard[] = [
       what: "Creates or edits an app's access.json: monitor users with roles and passwords, documentation users, the monitor's allowed addresses. Finds the file named in the project's code.",
       where: "on the app server, or in the project folder",
       run: () => AccessConfigWizard() },
+    { command: "bmfk encrypt-2fa", title: "Encrypt older 2FA secrets",
+      what: "New 2FA secrets are stored encrypted; those enrolled before stay as text until this. Finds the stores of this user's monitors and deployer, shows how many are left, and encrypts them: nobody enrolls again, running apps go on.",
+      where: "on the server, as the user the apps run as, once all of them run this version",
+      run: async () => { await Encrypt2fa([]); } },
     { command: "bmfk migrate-configs [folder] [--yes]", title: "Convert older deployer configs",
       what: "Converts setup.json and project configs to the 1.5 format (one user per person with can_deploy, can_review, hub_access; deployers and reviewers in each project) and hashes plain passwords and tokens left in them or in access.json files.",
       where: "on the deployer server, after upgrading",

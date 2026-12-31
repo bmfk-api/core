@@ -15,7 +15,9 @@ import { logWarn, logInfo, logError } from "../LogService";
 import { SignInLimiter } from "../helper/FailureCounter";
 import { enrollWindowProblem } from "../helper/EnrollWindow";
 import { claimTotpStep } from "../helper/TotpClaim";
+import { TotpVault } from "../helper/TotpVault";
 import { PasswordHash } from "../helper/PasswordHash";
+import { SIGN_IN_BUSY, checkPassword } from "../helper/SignIn";
 
 export interface IMonitorSession {
     token: string;
@@ -28,6 +30,7 @@ export interface IMonitorSession {
     maxMs?: number;
 }
 
+// `secret`: as the store holds it, encrypted (see TotpVault); opened only to check a code.
 interface ITotpRecord { secret: string; enrolledAt: number; lastCounter: number; }
 
 export type TMonitorRole = "admin" | "it" | "analytic";
@@ -46,12 +49,11 @@ export class MonitorAuth {
 
     /** A user without a known role gets nothing: least privilege wants the role spelled out. */
     static roleAllows(role: string | undefined | null, capability: TMonitorCapability): boolean {
-        return (MonitorAuth.ROLE_CAPS[role as TMonitorRole] ?? []).includes(capability);
+        return MonitorAuth.isRole(role) && MonitorAuth.ROLE_CAPS[role].includes(capability);
     }
 
     static describeRole(role: string | undefined | null): { role: string, capabilities: TMonitorCapability[] } {
-        const caps = MonitorAuth.ROLE_CAPS[role as TMonitorRole];
-        return caps ? { role: role as string, capabilities: caps } : { role: "none", capabilities: [] };
+        return MonitorAuth.isRole(role) ? { role, capabilities: MonitorAuth.ROLE_CAPS[role] } : { role: "none", capabilities: [] };
     }
 
     // ---- persistent 2FA store ----
@@ -60,6 +62,7 @@ export class MonitorAuth {
     // outlive restarts — and, under blue-green, must live OUTSIDE the slot directory, which each
     // deploy recreates from scratch.
     private static authFile: string | null = null;
+    private static vault: TotpVault | null = null;
     private static projectKey = "default";
     private static enrolled = new Map<string, ITotpRecord>();
     private static storeLoaded = false;
@@ -91,6 +94,7 @@ export class MonitorAuth {
             const dir = AppData.dir("");
             MonitorAuth.authFile = dir ? path.join(dir, "monitor-2fa.json") : null;
         }
+        MonitorAuth.vault = MonitorAuth.authFile ? new TotpVault(MonitorAuth.authFile) : null;
         MonitorAuth.ownFolder = !(authFile && authFile.length > 0) && !(authDir && authDir.length > 0);
         // Several projects can live on one server and may even share this file, so every
         // enrollment is namespaced by project — logins from different projects never collide.
@@ -139,6 +143,15 @@ export class MonitorAuth {
                 out.set(login, { secret: r.secret, enrolledAt: Number(r.enrolledAt) || 0, lastCounter: Number(r.lastCounter) || 0 });
         }
         return out;
+    }
+
+    /** The same secret, maybe stored another way: `bmfk encrypt-2fa` changes only the form, and nobody is signed out. */
+    private static sameEnrollment(login: string, a: ITotpRecord, b: ITotpRecord | undefined): boolean {
+        if (!b) return false;
+        if (a.secret === b.secret) return true;
+        const vault = MonitorAuth.vault;
+        try { return !!vault && vault.open(login, a.secret) === vault.open(login, b.secret); }
+        catch { return false; }
     }
 
     private static loadStore() {
@@ -198,7 +211,7 @@ export class MonitorAuth {
         // Whoever lost their enrollment (or got a different secret) loses their sessions now.
         for (const [login, rec] of MonitorAuth.enrolled) {
             const now = next.get(login);
-            if (now && now.secret === rec.secret) continue;
+            if (MonitorAuth.sameEnrollment(login, rec, now)) continue;
             MonitorAuth.revokeAllFor(login);
             MonitorAuth.usedTotpCounter.delete(login);
             logWarn(`Monitor 2FA: enrollment of "${login}" ${now ? "changed" : "removed"} — sessions revoked${now ? "" : ", the next login enrolls again"}`, "MonitorAuth");
@@ -206,11 +219,16 @@ export class MonitorAuth {
         MonitorAuth.enrolled = next;
 
         if (raw !== null) {
-            try {
-                const mode = fs.statSync(file).mode;
-                if (mode & 0o077)
-                    logWarn(`Monitor 2FA: ${file} is readable by other users (mode ${(mode & 0o777).toString(8)}) — chmod 600 it`);
-            } catch { /* just read it; not worth reporting */ }
+            for (const f of [file, MonitorAuth.vault!.keyFile]) {
+                try {
+                    const mode = fs.statSync(f).mode;
+                    if (mode & 0o077)
+                        logWarn(`Monitor 2FA: ${f} is readable by other users (mode ${(mode & 0o777).toString(8)}) — chmod 600 it`);
+                } catch { /* the store was just read; no key yet, or an unreadable one: said when it is needed */ }
+            }
+            const plain = [...next.values()].filter(r => !TotpVault.isSealed(r.secret)).length;
+            if (plain)
+                logWarn(`Monitor 2FA: ${plain} secret(s) in ${file} are stored unencrypted — encrypt them: npx bmfk encrypt-2fa ${file}`);
         }
         if (initial)
             logInfo(`Monitor 2FA: loaded ${next.size} enrollment(s) for project "${MonitorAuth.projectKey}" from ${file}`, "MonitorAuth");
@@ -269,7 +287,10 @@ export class MonitorAuth {
                 }
             }
             const section = doc.projects[MonitorAuth.projectKey] ?? { users: {} };
-            section.users = { ...(section.users ?? {}), [login]: rec };
+            // Every project's: an older version that shares the file has to go on reading it.
+            const stored = Object.values<any>(doc.projects).flatMap(p => Object.values<any>(p?.users ?? {}))
+                .map(r => r?.secret).filter(s => typeof s === "string" && s.length > 0);
+            section.users = { ...(section.users ?? {}), [login]: { ...rec, secret: MonitorAuth.vault!.forStore(login, rec.secret, stored) } };
             doc.projects[MonitorAuth.projectKey] = section;
 
             const text = JSON.stringify(doc, null, 2);
@@ -283,7 +304,7 @@ export class MonitorAuth {
             const prev = MonitorAuth.enrolled;
             MonitorAuth.enrolled = MonitorAuth.sectionOf(doc);
             for (const [l, r] of prev)
-                if (!MonitorAuth.enrolled.has(l) || MonitorAuth.enrolled.get(l)!.secret !== r.secret) {
+                if (!MonitorAuth.sameEnrollment(l, r, MonitorAuth.enrolled.get(l))) {
                     MonitorAuth.revokeAllFor(l);
                     logWarn(`Monitor 2FA: enrollment of "${l}" was removed on disk — sessions revoked`, "MonitorAuth");
                 }
@@ -291,20 +312,36 @@ export class MonitorAuth {
             MonitorAuth.missingSince = 0;
             return true;
         } catch (e: any) {
-            logWarn("Monitor 2FA: cannot persist store: " + (e?.message ?? e));
+            logError(`Monitor 2FA: the enrollment of "${login}" is not saved: ${e?.message ?? e}`);
             return false;
         }
     }
 
-    /** Config-provisioned secret wins; otherwise whatever was enrolled at runtime. */
+    /**
+     * Config-provisioned secret wins; otherwise whatever was enrolled at runtime. Null: no 2FA yet. Throws when there is
+     * one that can't be decrypted: taken for "no 2FA", the password alone would set up a new authenticator.
+     */
     static secretFor(user: IMonitorUser): string | null {
         MonitorAuth.loadStore();
         if (user?.totpSecret) return user.totpSecret;
-        return MonitorAuth.enrolled.get(user?.login)?.secret ?? null;
+        const stored = MonitorAuth.enrolled.get(user?.login)?.secret;
+        if (!stored || !MonitorAuth.vault) return stored ?? null;
+        try { return MonitorAuth.vault.open(user.login, stored); }
+        catch (e: any) { throw new Error(`the 2FA secret of "${user.login}" in ${MonitorAuth.authFile} can't be decrypted: ${e?.message ?? e}`); }
     }
 
     static isEnrolled(user: IMonitorUser): boolean {
-        return !!MonitorAuth.secretFor(user);
+        MonitorAuth.loadStore();
+        return !!user?.totpSecret || MonitorAuth.enrolled.has(user?.login);
+    }
+
+    /** The user's 2FA secret, or what to answer when it can't be decrypted. */
+    private static secretOrRefusal(user: IMonitorUser): { secret: string | null, refused?: string } {
+        try { return { secret: MonitorAuth.secretFor(user) }; }
+        catch (e: any) {
+            logError(`Monitor: 2FA of "${user.login}" refused: ${e?.message ?? e} — restore it from a backup; no new enrollment is offered meanwhile`, "MonitorAuth");
+            return { secret: null, refused: MonitorAuth.STORE_BROKEN };
+        }
     }
 
     // PCI DSS v4.0 (8.3.6) wants 12 characters; 8 is only allowed when a system cannot do more.
@@ -319,6 +356,7 @@ export class MonitorAuth {
     private static failures = new SignInLimiter(MonitorAuth.MAX_FAILED_ATTEMPTS, MonitorAuth.LOCKOUT_MS);
     // What a failed sign-in is told, whatever failed: a different answer for a right password would test passwords without the second factor.
     static readonly SIGN_IN_FAILED = "Invalid login, password or code";
+    static readonly STORE_BROKEN = "Sign-in is unavailable: the 2FA store needs the operator's attention";
     // Last TOTP counter accepted per login: a 6-digit code stays valid for the whole step, so
     // without this a shoulder-surfed code could simply be replayed.
     private static usedTotpCounter = new Map<string, number>();
@@ -458,12 +496,24 @@ export class MonitorAuth {
         return MonitorAuth.failures.lockedFor(login, ip);
     }
 
-    private static registerFailure(login: string, ip?: string | null) {
-        MonitorAuth.failures.fail(login, ip);
+    private static lockedText(ms: number): string {
+        return `account locked, try again in ${Math.ceil(ms / 60000)} min`;
     }
 
-    private static clearFailures(login: string, ip?: string | null) {
-        MonitorAuth.failures.clear(login, ip);
+    /**
+     * A fresh 2FA code of a signed-in user, for what a session alone must not do (adding a passkey). Counted together
+     * with the failed sign-ins. `lockedNow`: this was the last attempt allowed — end the session too, or whoever has it
+     * would go on guessing once the lock is over.
+     */
+    static stepUp(user: IMonitorUser, code: string, ip?: string | null): { error?: string, lockedNow?: boolean } {
+        const { secret, refused } = MonitorAuth.secretOrRefusal(user);
+        if (!secret) return { error: refused ?? "no 2FA enrollment" };
+        const locked = MonitorAuth.failures.take(user.login, ip);
+        if (locked > 0) return { error: MonitorAuth.lockedText(locked) };
+        const error = MonitorAuth.checkCode(user.login, secret, code);
+        if (error) return { error, lockedNow: MonitorAuth.lockoutRemainingMs(user.login, ip) > 0 };
+        MonitorAuth.failures.giveBack(user.login, ip);
+        return {};
     }
 
     // ---- credentials ----
@@ -479,19 +529,25 @@ export class MonitorAuth {
      * Returns the user, or `error` to show (the same for every failure) and `reason` for the log.
      * `ip`: the client (failures from one address are limited too). `enrollWindow`: a user without 2FA may set it up only
      * before their `enroll_until` (the monitor; the API documentation enrolls at the first sign-in).
+     * `lockedNow`: this failure was the last one allowed.
      */
     static async authenticate(users: IMonitorUser[], login: string, password: string, totp?: string, secondFactor?: (user: IMonitorUser) => string | null, ip?: string | null, opts: { enrollWindow?: boolean } = {})
-        : Promise<{ user?: IMonitorUser, error?: string, reason?: string, enrollmentRequired?: boolean }> {
+        : Promise<{ user?: IMonitorUser, error?: string, reason?: string, enrollmentRequired?: boolean, lockedNow?: boolean }> {
 
-        const locked = MonitorAuth.lockoutRemainingMs(login, ip);
+        // Counted before the password is hashed: many requests at once get no more attempts than one after another.
+        const locked = MonitorAuth.failures.take(login, ip);
         if (locked > 0) {
-            const error = `account locked, try again in ${Math.ceil(locked / 60000)} min`;
+            const error = MonitorAuth.lockedText(locked);
             return { error, reason: error };
         }
-        const failed = (reason: string) => { MonitorAuth.registerFailure(login, ip); return { error: MonitorAuth.SIGN_IN_FAILED, reason }; };
+        const failed = (reason: string) => ({ error: MonitorAuth.SIGN_IN_FAILED, reason, lockedNow: MonitorAuth.lockoutRemainingMs(login, ip) > 0 });
 
-        const all = users || [];
-        const candidate = all.find(u => u?.login === login);
+        const candidate = (users || []).find(u => u?.login === login);
+        const passwordOk = await checkPassword(password, candidate?.password);
+        if (passwordOk === null) {
+            MonitorAuth.failures.giveBack(login, ip);
+            return { error: SIGN_IN_BUSY, reason: SIGN_IN_BUSY };
+        }
         if (!candidate) return failed("unknown login");
 
         if (!PasswordHash.isHash(candidate.password)) {
@@ -504,22 +560,26 @@ export class MonitorAuth {
                 logError(`Monitor: "${login}" signed in with the right password, but it is stored in the config as plain text — refused; store a hash: npx bmfk hash-password`);
             return failed("the password is stored as plain text");
         }
-        if (!(await PasswordHash.verify(password || "", candidate.password))) return failed("wrong password");
+        if (!passwordOk) return failed("wrong password");
 
-        const secret = MonitorAuth.secretFor(candidate);
+        const { secret, refused } = MonitorAuth.secretOrRefusal(candidate);
+        if (refused) {
+            MonitorAuth.failures.giveBack(login, ip);
+            return { error: refused, reason: refused };
+        }
         if (!secret) {
             // Password is correct but there is no second factor yet. The caller must run the
             // enrollment flow; no session is issued, so the console stays unusable until then.
             const closed = opts.enrollWindow ? enrollWindowProblem(candidate.enroll_until) : null;
             if (closed) return failed(`${closed} — open it: npx bmfk access-config → o`);
-            MonitorAuth.clearFailures(login, ip);
+            MonitorAuth.failures.succeeded(login, ip);
             return { user: candidate, enrollmentRequired: true };
         }
 
         const totpError = secondFactor ? secondFactor(candidate) : MonitorAuth.checkCode(login, secret, totp || "");
         if (totpError) return failed(totpError);
 
-        MonitorAuth.clearFailures(login, ip);
+        MonitorAuth.failures.succeeded(login, ip);
         return { user: candidate };
     }
 
@@ -597,7 +657,7 @@ export class MonitorAuth {
     static SSO_SESSION_MAX_MS = 60 * 60 * 1000;
     private static ssoTickets = new Map<string, { operator: string; role: TMonitorRole; expires: number }>();
 
-    static isRole(v: unknown): v is TMonitorRole { return typeof v === "string" && v in MonitorAuth.ROLE_CAPS; }
+    static isRole(v: unknown): v is TMonitorRole { return typeof v === "string" && Object.hasOwn(MonitorAuth.ROLE_CAPS, v); }
 
     static issueSsoTicket(operator: string, role: TMonitorRole): string {
         const now = Date.now();
@@ -640,8 +700,11 @@ export class MonitorAuth {
         MonitorAuth.sessions.delete(token);
     }
 
+    /** Ends the login's sessions, and a 2FA set-up begun with the password it had. */
     static revokeAllFor(login: string) {
         for (const [token, s] of MonitorAuth.sessions)
             if (s.login === login) MonitorAuth.sessions.delete(token);
+        for (const [token, p] of MonitorAuth.pendingEnrollments)
+            if (p.login === login) MonitorAuth.pendingEnrollments.delete(token);
     }
 }

@@ -1,7 +1,7 @@
 // The second service of the sandbox: a microservice host started by main.ts with keys made for this run.
 import {
     APIService, Initializer, getDefaultOptions, LogService, getDefaultLogOptions,
-    MicroserviceHost, Req, DefaultErrors, logInfo, LOG_LEVEL,
+    MicroserviceHost, Req, DefaultErrors, logInfo, logLine,
 } from "@bmfk/api";
 
 export const LEDGER_PORT = 18901;
@@ -24,7 +24,7 @@ REQ_LEDGER_POST.listener = async post => {
 if (require.main === module) {
     process.on("disconnect", () => process.exit(0));
     const logOpt = getDefaultLogOptions();
-    logOpt.output = item => process.stdout.write(`[ledger] ${LOG_LEVEL[item.level]} ${item.text}\n`);
+    logOpt.output = item => process.stdout.write(`[ledger] ${logLine(item)}\n`);
     Initializer([
         new LogService(logOpt),
         new APIService(getDefaultOptions({ port: LEDGER_PORT, baseEndPoint: "/api/", projectName: "sandbox ledger", endpoints: [] })),

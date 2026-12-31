@@ -4,6 +4,18 @@ import { logInfo, logWarn, logError, logCrit } from "{{pkg}}";
 logInfo("Order created", { orderId, amount });
 ```
 
+The log needs a `LogService` with an `output`, started first. Without one only the last 100 entries are kept, in memory:
+
+```ts
+import { Initializer, LogService, getDefaultLogOptions, logLine } from "{{pkg}}";
+
+const logOpt = getDefaultLogOptions();
+// stdout: the systemd journal or pm2 keeps it
+logOpt.output = item => console.log(logLine(item));
+
+Initializer([new LogService(logOpt), api]);
+```
+
 ## Redaction
 
 Every message is **redacted when it is written**. The objects you pass are never modified.
@@ -12,8 +24,10 @@ Every message is **redacted when it is written**. The objects you pass are never
 |---|---|
 | Card numbers | PANs inside any text, checked with Luhn and known card prefixes, keep only the last 4 digits; fields such as `pan`, `cardNumber`, `primaryAccountNumber` (DPAN) and `track2` are replaced whole |
 | Sensitive authentication data | CVV/CVC, PIN, expiry and cardholder-name fields, replaced with `<REDACTED>` |
-| Secrets | fields such as `password`, `token`, `authorization`, `cookie`, `apiKey`, `clientSecret`; secrets in query strings (`?token=…`); passwords in connection strings (`mysql://user:***@host`) |
-| Keys and tokens in text | PEM blocks, JWTs, `Bearer` / `Basic` credentials |
+| Secrets, by the name before them | `password`, `token`, `authorization`, `cookie`, `apiKey`, `clientSecret`, and any name with such a word in it: `newPassword`, `x-auth-token`, `webhook_secret` — in objects and `Map`s, JSON (also inside a JSON string), forms and URLs (`?token=…`), headers, XML and SQL |
+| Secrets, by their form | PEM blocks, JWTs, `Bearer` / `Basic` credentials, passwords in connection strings (`mysql://user:***@host`), what `JSON.parse` quotes from a broken text |
+
+A name that only describes a secret stays readable: `passwordChangedAt`, `maxTokens`, `tokenType`.
 
 ```ts
 logInfo("charge", { pan: "4111111111111111", cvv: "123", amount: 100, note: "card 5555555555554444 ok" });
@@ -25,9 +39,22 @@ logInfo("Bearer abc.def.ghi and mysql://u:secret@db");
 
 The incoming and outgoing request logs shown in the [monitor](/docs/monitor) go through the same redaction.
 
-SQL kept for diagnostics — the longest queries in the monitor's database panel, transaction failure reports,
-`debug` query logs — is masked too: values of columns with a sensitive name (`password`, `token`, `cvv`,
-`pan`, `card_number`, `exp`, …) in `col = value` and `(cols) VALUES (…)`, and card numbers anywhere.
+SQL in transaction failure reports and `debug` query logs is masked too: values of columns with a sensitive name
+(`password`, `token`, `cvv`, `pan`, `card_number`, `exp`, …) in `col = value`, `col IN (…)` and `(cols) VALUES (…)`, and card
+numbers anywhere. The slowest queries in the monitor's database panel are kept without any values.
+
+## One entry, one record
+
+Text from a request can hold line breaks and look like an entry of its own. `logLine(item)`, which turns an entry into
+text for stdout, starts its further lines with `  | ` and writes control characters out:
+
+```text
+2026-12-31 10:00:00 INFO login of "x
+  | 2026-12-31 10:00:01 INFO admin signed in" refused
+```
+
+Terminal commands (`\x1b[2J`) and characters that turn the reading direction (`\u202e`) show as text as well. Print
+`logLine(item)`, not `item.text`: that is the text as it came, with its line breaks.
 
 ## Your own output
 
@@ -61,7 +88,7 @@ When a user reports a problem, the id from the response finds every log line, ou
 service call it caused.
 
 ```ts
-logOpt.output = log => console.log(`[${log.traceId ?? "-"}] ${log.text}`);
+logOpt.output = item => console.log(logLine({ ...item, text: `[${item.traceId ?? "-"}] ${item.text}` }));
 ```
 
 <Callout kind="note" title="Behind nginx">
@@ -72,20 +99,15 @@ that collides with someone else’s records.
 
 ## Log levels
 
-The level can be changed at runtime from the monitor, without a restart. Point `output` of the log options
-at your own sink to forward logs elsewhere:
+The level can be changed at runtime from the monitor, without a restart. `output` gets every entry at that level
+or above, so it can forward some of them elsewhere:
 
 ```ts
-import { LogService, getDefaultLogOptions, LOG_LEVEL } from "{{pkg}}";
-
-const logOpt = getDefaultLogOptions();
-logOpt.output = log => {
-  if (log.level === LOG_LEVEL.ERROR || log.level === LOG_LEVEL.CRIT) console.error(log);
-  else console.log(log.text);
+logOpt.output = item => {
+  console.log(logLine(item));
+  if (item.level === LOG_LEVEL.CRIT) onCall.notify(item.text);
 };
-
-Initializer([new LogService(logOpt), api]);
 ```
 
-Under systemd, `logLine(item)` gives the line with its level for the journal, so `journalctl -p warning` finds
-warnings: `logOpt.output = item => console.log(logLine(item))`. See [Processes → Logs](/docs/processes#logs).
+Under systemd, `logLine(item)` also gives the line its level for the journal, so `journalctl -p warning` finds
+warnings. See [Processes → Logs](/docs/processes#logs).

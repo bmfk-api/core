@@ -43,7 +43,8 @@ for (const db of [null, "mysql"] as const) {
         assert.equal(code, 0);
 
         const main = fs.readFileSync(path.join(dir, "src/Main.ts"), "utf-8");
-        assert.match(main, /new LogService\(/);
+        assert.match(main, /new LogService\(logs\)/);
+        assert.match(main, /^logs\.output = item => console\.log\(logLine\(item\)\);$/m, "the log leaves the process");
         assert.match(main, /interceptor: new ApiKeyInterceptor/);
         assert.match(main, /corsHostWhiteList: \[\]/);
         assert.ok(!/isProductionEnvironment/.test(main), "production mode stays the default");

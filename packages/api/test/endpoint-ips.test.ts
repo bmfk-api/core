@@ -52,5 +52,8 @@ test("an invalid allowedIps entry stops the start", () => {
     assert.throws(() => APIService.endpointAllowLists("/api/x", { allowedIps: ["shop.example.com"] }), /not an IP address/);
     assert.throws(() => APIService.endpointAllowLists("/api/x", { handler: { POST: { controller: () => 0, allowedIps: ["x"] } } }), /\/api\/x POST/);
     assert.throws(() => APIService.endpointAllowLists("/api/x", { allowedIps: "10.0.0.1" as any }), /must be a list/);
+    assert.throws(() => APIService.endpointAllowLists("/api/x", { allowedIps: [] }), /\/api\/x: allowedIps is empty/);
+    assert.throws(() => APIService.endpointAllowLists("/api/x", { allowedIps: [""] }), /an entry is empty/);
+    assert.throws(() => APIService.endpointAllowLists("/api/x", { handler: { POST: { controller: () => 0, allowedIps: [" "] } } }), /\/api\/x POST.*an entry is empty/);
     assert.equal(APIService.endpointAllowLists("/api/x", {}).endpointIps, null);
 });

@@ -1,41 +1,25 @@
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { logError, logWarn } from "../LogService";
 import { IError } from "../structures/Interfaces";
+import { DEFAULT_SERVER_TEMPLATE, UPSTREAM_TEMPLATE, fillTemplate, isDomainList, isNginxName, isPort } from "./NginxTemplates";
+import { nginxHelperPath } from "./NginxRoot";
+
+export { DEFAULT_SERVER_TEMPLATE };
 
 const execFileAsync = promisify(execFile);
+const ENV = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
 
-// Default server-block template used to seed a project's <name>.server.conf on first deploy.
-// Devops owns this file after seed — deployer NEVER overwrites it again, so it's safe for
-// certbot to inject SSL directives and for operator to add locations, headers, etc.
-//
-// Uses `_{{DOMAIN}}_` and `_{{UPSTREAM}}_` markers; deployer substitutes them once at seed time.
-// SSL is intentionally NOT here — devops runs `certbot --nginx -d _{{DOMAIN}}_` which appends
-// `listen 443 ssl; ssl_certificate ...;` into this same file. Deployer stays out of the way.
-export const DEFAULT_SERVER_TEMPLATE = `# Seeded by deployer for _{{DOMAIN}}_. SAFE TO EDIT.
-# Deployer NEVER overwrites this file after the initial seed.
-# Add SSL by running:  certbot --nginx -d _{{DOMAIN}}_
-
-server {
-    server_name _{{DOMAIN}}_;
-    listen 80;
-
-    location / {
-        proxy_pass http://_{{UPSTREAM}}_;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        # WebSocket: pass the upgrade handshake through to the app.
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_read_timeout 60s;
-    }
+export interface INginxSite {
+    dir: string;            // nginx.config_dir
+    project: string;
+    upstream: string;       // the upstream's name
+    port: string;           // where the traffic goes, on this machine
+    domain: string | null;  // server_name of a new site
 }
-`;
 
 // Two-file per-project design:
 //   <name>.upstream.conf — TINY, deployer owns fully, overwritten on every activate
@@ -45,19 +29,76 @@ server {
 // overlaps → no marker parsing, no in-place surgery, no risk of clobbering devops edits.
 export class NginxHelper {
 
+    // Root's helper script and how to call it, or null when this server has none. Replaced in tests.
+    static rootHelper: () => string[] | null = () => {
+        let user = "";
+        try { user = os.userInfo().username; } catch { return null; }   // a container without this user in passwd
+        const helper = nginxHelperPath(user);
+        const sudo = ["/usr/bin/sudo", "/bin/sudo", "/usr/local/bin/sudo"].find(f => fs.existsSync(f));
+        return sudo && fs.existsSync(helper) ? [sudo, "-n", helper] : null;
+    };
+
+    /** Whether this process may write into the folder (or make it) itself. Meant for root's helper only: see NginxRoot. */
+    static writable(dir: string): boolean {
+        let p = path.resolve(dir);
+        while (!fs.existsSync(p) && path.dirname(p) !== p) p = path.dirname(p);
+        try { fs.accessSync(p, fs.constants.W_OK); return true; } catch { return false; }
+    }
+
+    /**
+     * Sends the project's traffic to the port, and makes its site when there is none (it is never changed afterwards).
+     * After an error nothing is different from before. Through root's helper nginx has also checked and loaded it.
+     */
+    static async apply(site: INginxSite): Promise<IError | null> {
+        // They go into a config that nginx reads as root: nothing but names, a port and domains.
+        const problem = !isNginxName(site.project) ? `project "${site.project}"`
+            : !isNginxName(site.upstream) ? `nginx.upstream_name "${site.upstream}"`
+            : !isPort(site.port) ? `port "${site.port}"` : null;
+        if (problem) return { code: 52, message: "Can't write the nginx config: " + problem + " is not valid", httpStatus: 500 };
+        const domain = site.domain?.trim().split(/\s+/).join(" ") ?? "";
+        const dir = path.resolve(site.dir);
+
+        if (!NginxHelper.writable(dir)) {
+            const helper = NginxHelper.rootHelper();
+            if (!helper) return { code: 48, message: `Can't write nginx configs to ${dir}: the folder is not this user's, and root's helper isn't installed (sudo npx @bmfk/api nginx-init)`, httpStatus: 500 };
+            const refused = await NginxHelper._callHelper(helper, ["site", dir, site.project, site.upstream, site.port, isDomainList(domain) ? domain : "-"]);
+            return refused ? { code: 48, message: "nginx didn't take the config", details: refused, httpStatus: 500 } : null;
+        }
+
+        try { fs.mkdirSync(dir, { recursive: true }); }
+        catch (e: any) { return { code: 50, message: "Cannot create nginx config_dir: " + String(e?.message ?? e), httpStatus: 500 }; }
+        const conf = path.join(dir, site.project + ".server.conf");
+        if (!fs.existsSync(conf)) {
+            if (!isDomainList(domain)) return { code: 49, message: `nginx.domain "${site.domain ?? ""}" is not a domain name`, httpStatus: 500 };
+            const seeded = NginxHelper.seedServerConfig(conf, DEFAULT_SERVER_TEMPLATE, { DOMAIN: domain, UPSTREAM: site.upstream });
+            if (seeded.error) return seeded.error;
+            logWarn(`Seeded nginx server config for ${site.project} at ${conf} — run \`certbot --nginx -d ${domain.split(" ")[0]}\` to add SSL`);
+        }
+        return NginxHelper.writeUpstream(path.join(dir, site.project + ".upstream.conf"), site.upstream, site.port);
+    }
+
+    /** The deployer's own site, made and loaded through root's helper. Returns what is wrong, or null. */
+    static makeDeployerSite(helper: string[], a: { dir: string, name: string, port: number, domain: string, base: string, maxMb: number }): Promise<string | null> {
+        return NginxHelper._callHelper(helper, ["deployer", path.resolve(a.dir), a.name, String(a.port), a.domain, a.base, String(a.maxMb)]);
+    }
+
+    private static async _callHelper(helper: string[], args: string[]): Promise<string | null> {
+        try {
+            await execFileAsync(helper[0], [...helper.slice(1), ...args], { timeout: 60_000, maxBuffer: 4 * 1024 * 1024, env: ENV });
+            return null;
+        } catch (e: any) {
+            return String(e?.stderr || e?.message || e).trim().slice(0, 2000) || "failed";
+        }
+    }
+
     // Overwrites (atomically) the upstream config file with the current active port.
     // Called by deployer on every activate — this is the only nginx file deployer owns fully.
     // Content is minimal: single `upstream {}` block with one `server` line.
     static writeUpstream(filePath: string, upstreamName: string, port: string): IError | null {
-        const content = `# Auto-generated by deployer on each activate — do not edit.
-upstream ${upstreamName} {
-    server 127.0.0.1:${port};
-}
-`;
         try {
             const tmp = filePath + ".tmp";
             try { fs.unlinkSync(tmp); } catch {}
-            fs.writeFileSync(tmp, content, "utf-8");
+            fs.writeFileSync(tmp, fillTemplate(UPSTREAM_TEMPLATE, { UPSTREAM: upstreamName, PORT: port }), "utf-8");
             fs.renameSync(tmp, filePath);   // atomic on POSIX
             return null;
         } catch (e: any) {
@@ -73,10 +114,7 @@ upstream ${upstreamName} {
             return { seeded: false };
         }
         try {
-            let content = template;
-            for (const [key, value] of Object.entries(values)) {
-                content = content.replaceAll(`_{{${key}}}_`, value);
-            }
+            const content = fillTemplate(template, values);
             const leftover = content.match(/_\{\{[A-Za-z0-9_]+\}\}_/g);
             if (leftover && leftover.length > 0) {
                 const unique = [...new Set(leftover)];
@@ -111,7 +149,7 @@ upstream ${upstreamName} {
             const result = await execFileAsync(filtered[0], filtered.slice(1), {
                 timeout: 30_000,
                 maxBuffer: 4 * 1024 * 1024,
-                env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+                env: ENV,
             });
             if (result.stderr) logWarn("nginx hook stderr:", result.stderr);
             return null;

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "crypto";
 import { InterceptorPayAuth } from "../src/apiServer/interceptors/InterceptorPayAuth";
+import { NonceStore } from "../src/apiServer/helper/NonceStore";
 
 const KEY = "00112233445566778899aabbccddeeff";
 const PATH = "/api/v1/payments/refund";
@@ -103,6 +104,18 @@ test("v1 can be turned off per key; v2 still works for it", async () => {
     assert.match(await refused(auth(false).intercept(request(r.authorization, r.b64))), /v1 is turned off/);
     const s = InterceptorPayAuth.sign({ key: KEY, kid: "k", method: "POST", url: PATH, data: {} });
     assert.equal((await auth(false).intercept(request(s.authorization, s.b64))).kid, "k");
+});
+
+test("more requests than can be remembered: 429, never an old nonce forgotten", async () => {
+    const real = (InterceptorPayAuth as any).nonces;
+    (InterceptorPayAuth as any).nonces = new NonceStore("test", 2, 10);
+    try {
+        const s = () => InterceptorPayAuth.sign({ key: KEY, kid: "k", method: "POST", url: PATH, data: {} });
+        const first = s(), second = s(), third = s();
+        for (const r of [first, second]) assert.equal((await auth().intercept(request(r.authorization, r.b64))).kid, "k");
+        await assert.rejects(auth().intercept(request(third.authorization, third.b64)), (e: any) => e.httpStatus === 429);
+        assert.match(await refused(auth().intercept(request(first.authorization, first.b64))), /Duplicate nonce/);
+    } finally { (InterceptorPayAuth as any).nonces = real; }
 });
 
 test("an unknown version is refused", async () => {

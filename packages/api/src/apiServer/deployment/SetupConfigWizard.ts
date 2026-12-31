@@ -195,7 +195,7 @@ export async function SetupConfigWizard(target?: string): Promise<void> {
         }},
         "b": { title: "set where projects may go (deploy roots, nginx folders, secrets roots, switch commands)", run: async () => {
             const setList = async (key: string, question: string, sep: RegExp) => {
-                const v = await askValid(question, (doc[key] ?? []).join(", "), x => {
+                const v = await askValid(question, (doc[key] ?? []).join(key === "switch_commands" ? "; " : ", "), x => {
                     const items = x.split(sep).map(s => s.trim()).filter(Boolean);
                     if (key === "deploy_roots" && !items.length) return "required — the deployer doesn't start without them";
                     return boundsProblems({ [key]: items } as any)[0] ?? null;
@@ -206,7 +206,7 @@ export async function SetupConfigWizard(target?: string): Promise<void> {
             await setList("deploy_roots", "  deploy roots — project folders go inside these (comma-separated, e.g. /var/node, /var/www)", /,/);
             await setList("nginx_dirs", "  nginx folders the deployer may write to (empty = none)", /,/);
             await setList("secrets_roots", "  folders for secrets files outside the data folder (empty = none)", /,/);
-            await setList("switch_commands", "  commands allowed after a blue-green switch, separated by ';' (e.g. /usr/sbin/nginx -s reload)", /;/);
+            await setList("switch_commands", "  commands allowed after a blue-green switch, separated by ';' (e.g. /usr/bin/sudo -n /usr/bin/systemctl reload nginx)", /;/);
             changed = true;
         }},
     };

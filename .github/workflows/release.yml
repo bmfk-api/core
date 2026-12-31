@@ -2,39 +2,84 @@ name: release
 
 # Publishing happens here only — never from a laptop. Tag a commit on main as v1.2.3.
 # A pre-release (v1.2.3-rc.1) goes to the `next` dist-tag: `npm i @bmfk/api@next`; `latest` is untouched.
+#
+# The code of the build tools never runs where a package can be published or a release written:
+#   build    installs, builds, tests and packs; may only read the repository;
+#   publish  after the approval (environment npm) publishes that file; checks out and installs nothing;
+#   release  the GitHub release with the SBOM.
+# npm's Trusted Publisher knows this file and the environment by name: renaming either stops publishing.
 on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write     # GitHub release with the SBOM
-  id-token: write     # npm provenance
+permissions: {}
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
-    environment: npm
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
-          registry-url: https://registry.npmjs.org
-          cache: npm
-      - run: npm ci --ignore-scripts    # no dependency code runs in the job that can publish
+          package-manager-cache: false    # nothing left by other runs goes into a release
+      - run: npm ci --ignore-scripts
       - name: Tag matches the package version
         run: test "v$(node -p "require('./packages/api/package.json').version")" = "$GITHUB_REF_NAME"
       - name: Release notes from the CHANGELOG   # v1.2.3-rc.1 takes the "## 1.2.3 — …" section
         run: |
           BASE="${GITHUB_REF_NAME#v}"; BASE="${BASE%%-*}"
-          awk -v v="## $BASE " 'index($0, v) == 1 { on = 1; next } on && /^## / { exit } on' packages/api/CHANGELOG.md > notes.md
-          test -s notes.md || { echo "No '## $BASE' section in packages/api/CHANGELOG.md"; exit 1; }
+          mkdir release
+          awk -v v="## $BASE " 'index($0, v) == 1 { on = 1; next } on && /^## / { exit } on' packages/api/CHANGELOG.md > release/notes.md
+          test -s release/notes.md || { echo "No '## $BASE' section in packages/api/CHANGELOG.md"; exit 1; }
       - run: npm run build            # the monitor UI shipped inside the package is built here, from source
       - run: npm test -w @bmfk/api
-      - name: SBOM (runtime dependencies), before publishing so a failure stops the release
+      - run: npm audit --omit=dev --audit-level=moderate
+      - name: SBOM (runtime dependencies)
         run: |
-          npm sbom -w @bmfk/api --omit dev --sbom-format cyclonedx > sbom.cdx.json
-          node .github/scripts/sbom-subject.cjs sbom.cdx.json
+          npm sbom -w @bmfk/api --omit dev --sbom-format cyclonedx > release/sbom.cdx.json
+          node .github/scripts/sbom-subject.cjs release/sbom.cdx.json
+      - name: Pack
+        id: pack
+        run: |
+          npm pack -w @bmfk/api --ignore-scripts --pack-destination release
+          mv release/bmfk-api-*.tgz release/package.tgz
+          SHA256="$(sha256sum release/package.tgz | cut -d ' ' -f 1)"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "$GITHUB_REF_NAME, built and tested: package.tgz, SHA-256 \`$SHA256\`" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 30              # as long as an approval may take
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      id-token: write     # npm Trusted Publisher and provenance
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: The package is the one that was built and tested
+        run: echo "$SHA256  release/package.tgz" | sha256sum --check --strict
+        env:                              # never ${{ }} in a script here: it comes from the build
+          SHA256: ${{ needs.build.outputs.sha256 }}
       - name: npm supports trusted publishing (11.5.1+)
         run: |
           node -e '
@@ -44,7 +89,19 @@ jobs:
       - name: Publish   # authenticated by OIDC (npm Trusted Publisher), no token
         run: |
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then TAG=next; else TAG=latest; fi
-          npm publish -w @bmfk/api --provenance --access public --tag "$TAG"
-      - run: gh release create "$GITHUB_REF_NAME" sbom.cdx.json --title "$GITHUB_REF_NAME" --notes-file notes.md $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
+          npm publish ./release/package.tgz --ignore-scripts --provenance --access public --tag "$TAG"
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - run: gh release create "$GITHUB_REF_NAME" release/sbom.cdx.json --verify-tag --title "$GITHUB_REF_NAME" --notes-file release/notes.md $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

@@ -68,8 +68,9 @@ It reads the sources and points at what goes against the framework:
 
 | Errors | Warnings |
 |---|---|
-| SQL built from request data (`${…}` or `+`) | an endpoint with `ignoreInterceptor: true` and no comment saying why |
-| `dbField(req.data…, { system: true })` — raw SQL from a client | `console.*` instead of `logInfo` / `logWarn` / `logError` |
+| SQL built from request data (`${…}` or `+`) | an `APIService` without an `interceptor`, when some endpoint doesn't say it is public (`no-interceptor`) |
+| `dbField(req.data…, { system: true })` — raw SQL from a client | an endpoint with `ignoreInterceptor: true` and no comment saying why |
+| `'@name'` between quotes in a query (`quoted-placeholder`) | `console.*` instead of `logInfo` / `logWarn` / `logError` (the log's own `console.log(logLine(item))` is fine) |
 | a password, key or token written in the code; a PEM private key | an exception's message or stack sent to the client |
 | CORS `"*"`, `isProductionEnvironment: false`, `trustedProxies` open to everyone | a type or presence check of `req.data` the validation model already does |
 | an import from `{{pkg}}/…` | |

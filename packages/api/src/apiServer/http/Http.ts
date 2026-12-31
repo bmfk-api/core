@@ -703,16 +703,19 @@ export class Http {
     });
   }
 
+  /** Closes the connections kept open. A request made after it opens new ones. */
   static closeSharedAgent() {
-    if (!this._sharedAgent) return;
+    const agent = this._sharedAgent;
+    if (!agent) return;
     try {
-      this._sharedAgent.close();
+      agent.close();
     } catch {}
     this._sharedAgent = null;
 
     // Do not null config.dispatcher automatically; user might have set their own dispatcher
-    if (this.config.dispatcher === this._sharedAgent) {
+    if (this.config.dispatcher === agent) {
       this.config.dispatcher = undefined;
+      this._inited = false;
     }
   }
 

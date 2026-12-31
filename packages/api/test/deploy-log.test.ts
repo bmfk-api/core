@@ -98,7 +98,8 @@ test("project access: its own deployers and addresses, on top of setup.json; no 
     assert.match(String(check(p({ deployers: ["ci"], allowed_ips: ["10.8.0.0/24"] }), "ci", "198.51.100.1")), /not in the allowed_ips/);
     assert.match(String(check(p({ deployers: ["ci"], allowed_ips: ["10.8.0.0/24"] }), "ci", undefined)), /not in the allowed_ips/);
     assert.match(String(check(p({ deployers: ["ci"], allowed_ips: ["not an ip"] }), "ci", "10.8.0.9")), /not valid/);
-    assert.equal(check(p({ deployers: ["ci"], allowed_ips: [""] }), "ci", "198.51.100.1"), null);
+    assert.equal(check(p({ deployers: ["ci"], allowed_ips: [] }), "ci", "198.51.100.1"), null);
+    assert.match(String(check(p({ deployers: ["ci"], allowed_ips: [""] }), "ci", "198.51.100.1")), /not valid/, "an empty entry is not \"everyone\"");
 });
 
 test("deploy journal: a deploy is recorded with who, from where, the archive hash and the outcome", async () => {

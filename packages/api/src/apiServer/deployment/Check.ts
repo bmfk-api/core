@@ -26,6 +26,7 @@ export interface ICheckRule { id: string, severity: TCheckSeverity, summary: str
 export const CHECK_RULES: ICheckRule[] = [
     { id: "sql-from-data", severity: "error", summary: "SQL built with ${…} or + — values go through REQ_DB fields and @placeholders" },
     { id: "raw-sql-field", severity: "error", summary: "dbField(…, { system: true }) with request data — raw SQL only from your own code" },
+    { id: "quoted-placeholder", severity: "error", summary: "'@name' in quotes in a query — a value brings its own quotes; for LIKE: CONCAT('%', @name, '%')" },
     { id: "secret-in-code", severity: "error", summary: "a password, key or token written in the code — use a \"_{{KEY}}_\" placeholder the deployer fills" },
     { id: "private-key-in-code", severity: "error", summary: "a PEM private key in the sources" },
     { id: "cors-any", severity: "error", summary: "corsHostWhiteList with \"*\": any site may call the API" },
@@ -33,6 +34,7 @@ export const CHECK_RULES: ICheckRule[] = [
     { id: "deep-import", severity: "error", summary: "import from @bmfk/api/… — everything comes from \"@bmfk/api\"" },
     { id: "gitignore", severity: "error", summary: "deploy.json or .env not in .gitignore — they hold a private key and local secrets" },
     { id: "trusted-proxies-any", severity: "error", summary: "trustedProxies open to everyone: clients can fake their address" },
+    { id: "no-interceptor", severity: "warning", summary: "APIService without `interceptor`: anyone may call every endpoint that doesn't say ignoreInterceptor: true" },
     { id: "public-endpoint", severity: "warning", summary: "ignoreInterceptor: true without a comment saying why it is public" },
     { id: "console", severity: "warning", summary: "console.* — use logInfo / logWarn / logError (masked, leveled, in the monitor)" },
     { id: "error-detail-to-client", severity: "warning", summary: "an exception's message or stack sent to the client — log it, return a DefaultErrors entry" },
@@ -43,6 +45,9 @@ const RULE = new Map(CHECK_RULES.map(r => [r.id, r]));
 const SOURCE = /\.(ts|tsx|mts|cts|js|mjs|cjs)$/;
 const SKIP_DIRS = new Set(["node_modules", "bin", "dist", "build", "build-test", "coverage", ".git"]);
 const SQL = /\b(SELECT\s[\s\S]*\bFROM|INSERT\s+INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM|REPLACE\s+INTO)\b/i;
+// Or a part of a query. Upper case only: "where" and "like" are words of a log text too.
+const SQL_PART = /\b(SELECT|INSERT|UPDATE|DELETE|WHERE|AND|OR|SET|LIKE|VALUES)\s/;
+const QUOTED_PLACEHOLDER = /'%?@[A-Za-z_]\w*%?\\?'/g;
 const MAX_FILE = 2_000_000;
 
 /** Source files of a project: under src/ when there is one, else the folder; never node_modules or build output. */
@@ -81,6 +86,10 @@ export function checkSource(file: string, text: string): ICheckFinding[] {
     for (const m of text.matchAll(/`(?:[^`\\]|\\[\s\S])*`/g)) {
         const t = m[0];
         if (t.includes("${") && SQL.test(t)) add("sql-from-data", lineAt(m.index!));
+        if (SQL.test(t) || SQL_PART.test(t)) for (const p of t.matchAll(QUOTED_PLACEHOLDER)) {
+            const n = lineAt(m.index! + p.index!);
+            if (!/^\s*(\/\/|\/?\*)/.test(lines[n - 1])) add("quoted-placeholder", n);   // not in a comment of the code
+        }
     }
 
     let inBlockComment = false;
@@ -98,6 +107,8 @@ export function checkSource(file: string, text: string): ICheckFinding[] {
         if (/(["'])[^"'\n]*\b(SELECT\b[^"'\n]*\bFROM|INSERT INTO|UPDATE \S+ SET|DELETE FROM|WHERE \w+\s*(=|<|>|LIKE|IN))\b[^"'\n]*\1\s*\+/.test(code)
             || /\+\s*(["'])\s*(WHERE|AND|OR|LIMIT|ORDER BY|VALUES|SET)\b[^"'\n]*\1/.test(code))
             add("sql-from-data", n);
+
+        if (code.search(QUOTED_PLACEHOLDER) >= 0 && (SQL.test(code) || SQL_PART.test(code))) add("quoted-placeholder", n);
 
         if (/\bdbField\s*\(/.test(code) && /system\s*:\s*true/.test(code) && /\breq\.(data|body|query|params|headers)\b/.test(code))
             add("raw-sql-field", n);
@@ -122,7 +133,8 @@ export function checkSource(file: string, text: string): ICheckFinding[] {
             if (!commented) add("public-endpoint", n);
         }
 
-        if (/\bconsole\.(log|info|warn|error|debug|trace)\s*\(/.test(code)) add("console", n);
+        // console.log(logLine(item)) is how the log's own `output` prints: masked already.
+        if (/\bconsole\.(log|info|warn|error|debug|trace)\s*\((?!\s*logLine\s*\()/.test(code)) add("console", n);
 
         if (/\b(details|message)\s*:\s*\w+\.(message|stack)\b/.test(code) && !/\blog(Info|Warn|Error|Crit|Line)\s*\(/.test(code))
             add("error-detail-to-client", n);
@@ -133,6 +145,31 @@ export function checkSource(file: string, text: string): ICheckFinding[] {
             add("manual-validation", n);
     });
     return found;
+}
+
+/** The project as a whole: an APIService, endpoints that don't say they are public, and nowhere an interceptor. */
+export function checkInterceptor(sources: { file: string, text: string }[]): ICheckFinding[] {
+    const rule = RULE.get("no-interceptor")!;
+    let at: ICheckFinding | null = null, endpoints = 0, open = 0;
+    for (const { file, text } of sources) {
+        const lines = text.split(/\r?\n/);
+        let inBlockComment = false;
+        for (let i = 0; i < lines.length; i++) {
+            let line = lines[i];
+            if (inBlockComment) { if (!line.includes("*/")) continue; line = line.slice(line.indexOf("*/") + 2); inBlockComment = false; }
+            const t = line.trim();
+            if (t.startsWith("//") || t.startsWith("*")) continue;
+            if (t.startsWith("/*")) { if (!t.includes("*/")) inBlockComment = true; continue; }
+            const code = line.replace(/(^|[^:"'`\\])\/\/.*$/, "$1");
+            if (/\binterceptor\b\s*([:=,}]|$)/.test(code)) return [];
+            endpoints += code.match(/\bendpoint\s*:\s*["'`]/g)?.length ?? 0;
+            open += code.match(/\bignoreInterceptor\s*:\s*true\b/g)?.length ?? 0;
+            if (!at && /\bnew\s+APIService\s*\(/.test(code)
+                && ![line, lines[i - 1]].some(l => l !== undefined && /bmfk-check-ignore\b[^\n]*\bno-interceptor\b/.test(l)))
+                at = { rule: rule.id, severity: rule.severity, file, line: i + 1, message: rule.summary };
+        }
+    }
+    return at && endpoints > open ? [at] : [];
 }
 
 /** .gitignore must keep deploy.json and .env out of git when they exist. */
@@ -152,12 +189,15 @@ export interface ICheckResult { root: string, files: number, findings: ICheckFin
 export function checkProject(root: string): ICheckResult {
     const findings: ICheckFinding[] = [];
     const files = projectSources(root);
+    const sources: { file: string, text: string }[] = [];
     for (const f of files) {
         let text: string;
         try { if (fs.statSync(f).size > MAX_FILE) continue; text = fs.readFileSync(f, "utf-8"); } catch { continue; }
-        findings.push(...checkSource(path.relative(root, f), text));
+        const file = path.relative(root, f);
+        sources.push({ file, text });
+        findings.push(...checkSource(file, text));
     }
-    findings.push(...checkGitignore(root));
+    findings.push(...checkInterceptor(sources), ...checkGitignore(root));
     return {
         root, files: files.length, findings,
         errors: findings.filter(f => f.severity === "error").length,

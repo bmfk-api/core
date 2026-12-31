@@ -1,3 +1,4 @@
+import { isSensitive } from "./SensitiveKeys";
 
 type SyncOptions = {
 	fillOnlyWhenNull?: boolean;          // по умолчанию true
@@ -307,7 +308,38 @@ export class Validator {
 	}
 
 
+	// Syntax only: a DNS lookup per request, for a domain the client picks, would let anyone make the server query it.
+	static EMAIL = /^[\w.+-]+@([\w-]+\.)+[\w-]{2,63}$/;
+	static isEmail(value: string): boolean {
+		return value.length <= 254 && Validator.EMAIL.test(value);
+	}
+
+	/**
+	 * A number written as text (a query string, a form): "12", "-0.5", "1e-7". Null for anything else — "12abc",
+	 * "0x10", "1e999" — and for a whole number too long to be kept exactly: another amount is worse than an error.
+	 */
+	static parseNumber(text: string): number | null {
+		const t = text.trim();
+		if (t.length > 400 || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(t)) return null;
+		const n = Number(t);
+		if (!Number.isFinite(n) || (/^[+-]?\d+$/.test(t) && !Number.isSafeInteger(n))) return null;
+		return n;
+	}
+
+	// After this many problems the rest of the request isn't checked: a long array would only repeat them.
+	static MAX_ERRORS = 100;
+
+	/**
+	 * Checks an object against a model; undefined when it passes, otherwise what is wrong with it. Numbers and booleans
+	 * given as text are converted in place, defaults filled in. Every element of an array is checked: against the
+	 * model's sample, or with several samples against the one at its place (the last one, past the end).
+	 */
 	static async validateStructure(structure: any, object: any, level: number = 0, parentPath: string = ""): Promise<string[] | undefined> {
+		return Validator.check(structure, object, parentPath, new Map());
+	}
+
+	// `options`: the parsed options of each model node, kept for this one check — an array has the same node for every element.
+	private static check(structure: any, object: any, parentPath: string, options: Map<any, Map<string, IStructureOptions>>): string[] | undefined {
 
 		if (!structure)
 			return;
@@ -323,282 +355,224 @@ export class Validator {
 			return;
 		}
 
-		if (typeof structure === "function") {
-			let result = ['can`t validate data'];
-			try { result = await structure(object) } catch (e) { }
-			return result;
+		const errors: string[] = [];
+		if (Array.isArray(structure)) {
+			for (const [key, sample] of Validator.elements(structure, object)) {
+				if (errors.length >= Validator.MAX_ERRORS) break;
+				Validator.checkField(structure, sample, object, key, parentPath, options, errors);
+			}
+		} else {
+			for (const key in structure) {
+				if (errors.length >= Validator.MAX_ERRORS) break;
+				if (!key.startsWith("$__")) // $__ keys are metadata
+					Validator.checkField(structure, key, object, key, parentPath, options, errors);
+			}
 		}
 
-		let errors = [];
-		let foundKeys = [];
-		for (let i in structure) {
+		if (errors.length > 0)
+			return errors.slice(0, Validator.MAX_ERRORS);
+		return;
+	}
 
-			if (i.startsWith("$__")) {
-				// ignore system fields
-				foundKeys.push(i);
-				continue;
-			}
+	// What an array model covers: [key in the data, key of its sample] — each sample's place, then every other element
+	// with the last sample. A body that is an array reaches the handler as { 0: …, 1: … }: its elements count too.
+	private static *elements(structure: any[], object: any): Generator<[string, string]> {
+		if (!structure.length) return;
+		const last = structure.length - 1;
+		for (let n = 0; n <= last; n++) yield [`${n}`, `${n}`];
+		if (Array.isArray(object)) for (let n = last + 1; n < object.length; n++) yield [`${n}`, `${last}`];
+		else for (const key of Object.keys(object)) if (/^\d+$/.test(key) && Number(key) > last) yield [key, `${last}`];
+	}
 
-			if (structure[i] === null) {
-				// optional
-				foundKeys.push(i);
-				continue;
-			}
+	// One value, `object[i]`, against its sample, `structure[s]`; what is wrong is added to `errors`.
+	private static checkField(structure: any, s: string, object: any, i: string, parentPath: string, options: Map<any, Map<string, IStructureOptions>>, errors: string[]) {
+		const sample = structure[s];
+		// The report goes to the log and to the client.
+		const shown = (value: any) => isSensitive(i, value) ? "<REDACTED>" : value;
 
-			if(typeof structure[i] === "object" && Array.isArray(structure[i]) && structure[i].length===0){
-				// empty array - skip validation
-				foundKeys.push(i);
-				continue;
-			}
+		// null, [] and {} as a sample: anything goes
+		if (sample === null || (typeof sample === "object" && Object.keys(sample).length === 0))
+			return;
 
-			if(typeof structure[i] === "object" && Object.keys(structure[i]).length===0){
-				// empty object - skip validation
-				foundKeys.push(i);
-				continue;
-			}
+		let known = options.get(structure);
+		if (!known) options.set(structure, known = new Map());
+		let structureOptions = known.get(s);
+		if (!structureOptions) {
+			structureOptions = Validator.parseStructureOptions(s, structure);
+			if (structure['$__' + s + "_values"])
+				structureOptions.values = structure['$__' + s + "_values"]
+			known.set(s, structureOptions);
+		}
 
-			let structureOptions: IStructureOptions = Validator.parseStructureOptions(i, structure);
+		if (structureOptions.skip_validation)
+			return;
 
-			if (structureOptions.skip_validation) {
-				foundKeys.push(i);
-				continue;
-			}
+		// An empty list or object for an optional field is an empty value. Where the field is of another type it is no
+		// value at all: the handler must not get [] where its model says a string.
+		if (structureOptions.optional && typeof object[i] === "object" && object[i] !== null && Object.keys(object[i]).length === 0) {
+			if (typeof sample === "object" && Array.isArray(object[i]) === Array.isArray(sample))
+				return;
+			delete object[i];
+		}
 
-			if ((object[i] === null || object[i] === undefined || !(i in object)) && structure[i] !== null && structure[i] !== undefined) {
-				if (structureOptions.default) {
-					object[i] = structureOptions.default
-				} else {
-					if (structureOptions.optional) {
-						foundKeys.push(i)
-						continue;
-					} else {
-						if (Array.isArray(object) && !isNaN(parseInt(`${i}`))) {
-							const p = parentPath.length > 0 ? parentPath.slice(0, -1) : parentPath
-							errors.push("no item for '" + p + "[" + i + "]'")
-						} else {
-							errors.push("no field '" + parentPath + i + "'")
-						}
-						continue;
-					}
-				}
-			}
-
-			if (structureOptions.optional && typeof object[i] === "object" && object[i] !== null) {
-				const isEmpty = Array.isArray(object[i]) ? object[i].length === 0 : Object.keys(object[i]).length === 0;
-				if (isEmpty) {
-					foundKeys.push(i);
-					continue;
-				}
-			}
-
-			if ((object[i] === null || object[i] === undefined)) {
-				if (structure[i] === null || structure[i] === undefined) {
-					foundKeys.push(i);
-					continue;
+		if (object[i] === null || object[i] === undefined) {
+			if (sample === undefined)
+				return;
+			if (structureOptions.default !== undefined) {
+				// A copy: the handler may change its data, and the next request gets the default again.
+				object[i] = Validator.clone(structureOptions.default)
+			} else {
+				if (structureOptions.optional)
+					return;
+				if (Array.isArray(structure)) {
+					const p = parentPath.length > 0 ? parentPath.slice(0, -1) : parentPath
+					errors.push("no item for '" + p + "[" + i + "]'")
 				} else {
 					errors.push("no field '" + parentPath + i + "'")
-					continue;
 				}
+				return;
 			}
+		}
 
-			if (typeof structure[i] === "number" && typeof object[i] === "string") {
-
-				let num = parseInt(object[i]);
-				if (object[i].includes("."))
-					num = parseFloat(object[i]);
-
-				// attach default if possible
-				if (isNaN(num))
-					num = structureOptions.default !== undefined ? structureOptions.default : NaN;
-
-				if(isNaN(num))
-					errors.push("wrong value for field '" + parentPath + i + "', expected number got " + object[i]);
-				else
-					object[i] = num;
+		if (typeof sample === "number" && typeof object[i] === "string") {
+			// attach default if possible
+			const num = Validator.parseNumber(object[i]) ?? structureOptions.default;
+			if (typeof num !== "number") {
+				errors.push("wrong value for field '" + parentPath + i + "', expected number got " + shown(object[i]));
+				return;
 			}
+			object[i] = num;
+		}
 
-			if(typeof structure[i]==="boolean"){
-				if(typeof object[i] === "number"){
-					if(object[i]===1)
-						object[i]=true
-					if(object[i]===0)
-						object[i]=false
-				}
-				if(typeof object[i] ==="string"){
-					if(object[i].trim().toLowerCase()==="true")
-						object[i]=true
-					else if(object[i].trim().toLowerCase()==="false")
-						object[i]=false
-				}
+		if (typeof sample === "boolean") {
+			if (object[i] === 1 || object[i] === 0)
+				object[i] = object[i] === 1;
+			else if (typeof object[i] === "string") {
+				const text = object[i].trim().toLowerCase();
+				if (text === "true" || text === "false")
+					object[i] = text === "true";
 			}
+		}
 
-			if (typeof object[i] !== typeof structure[i]) {
-				errors.push("wrong datatype for field '" + i + "' expected " + typeof structure[i] + " got " + typeof object[i])
-				// The checks below assume the type: an object where a string goes (`{"toString":1}`) would make them throw.
-				continue;
+		if (typeof object[i] !== typeof sample) {
+			errors.push("wrong datatype for field '" + parentPath + i + "' expected " + typeof sample + " got " + typeof object[i])
+			// The checks below assume the type: an object where a string goes (`{"toString":1}`) would make them throw.
+			return;
+		}
+
+		if (typeof sample === "object") {
+			if (Array.isArray(sample) !== Array.isArray(object[i])) {
+				errors.push((Array.isArray(sample) ? "array" : "object") + " expected for " + parentPath + i)
+				return;
 			}
+			const result = Validator.check(sample, object[i], parentPath + i + ".", options);
+			if (result) {
+				errors.push(...result);
+				return;
+			}
+		}
 
-			if (typeof structure[i] === "object" || typeof structure[i] === "function") {
+		if (typeof sample === "string" && sample.includes(",")) {
+			// expected values
+			const expected = sample.split(",").map((v: string) => v.trim().toLowerCase());
+			if (expected.length) {
+				const value = object[i].toString().toLowerCase().trim();
+				if (value.length === 0)
+					errors.push("empty value for field '" + parentPath + i + "'");
+				else if (expected.indexOf(value) === -1)
+					errors.push("wrong value for field '" + parentPath + i + "', expected " + expected.join(", ") + " got: " + shown(value));
+			}
+		}
 
-				if (typeof object[i] !== "object") {
-					errors.push("wrong type for: " + parentPath + i)
-				} else {
-
-					if (Array.isArray(structure[i]) && !Array.isArray(object[i])) {
-						errors.push("array expected for " + parentPath + i)
-					} else {
-
-						const result = await this.validateStructure(structure[i], object[i], level++, parentPath + i + ".");
-						if (result) {
-							for (let j of result)
-								errors.push(j);
-						}
+		if (Array.isArray(structureOptions.values) && structureOptions.values.length) {
+			const checkOneValue = (val: any): string | null => {
+				if (structureOptions.values.includes(val))
+					return null;
+				if (val !== null && typeof val === "object")
+					return "wrong value for field '" + parentPath + i + "'";
+				let caseValue = null;
+				for (const av of structureOptions.values) {
+					if (av === null || av === undefined)
+						continue;
+					if ((av + "").toLowerCase().trim() === (val + "").toLowerCase().trim()) {
+						caseValue = av;
+						break;
 					}
-				}
-			}
-
-			if (typeof structure[i] === "string" && structure[i].includes(",")) {
-				// expected values
-				const expected = structure[i].split(",").map((v: string) => v.trim().toLowerCase());
-				if (expected.length) {
-					const value = object[i].toString().toLowerCase().trim();
-					if (value.length === 0)
-						errors.push("empty value for field '" + parentPath + i + "'");
-					else if (expected.indexOf(value) === -1)
-						errors.push("wrong value for field '" + parentPath + i + "', expected " + expected.join(", ") + " got: " + value);
-				}
-			}
-
-			if (structure['$__' + i + "_values"])
-				structureOptions.values = structure['$__' + i + "_values"]
-
-
-			if (Array.isArray(structureOptions.values) && structureOptions.values.length) {
-				const checkOneValue = (val: any): string | null => {
-					if (structureOptions.values.includes(val))
-						return null;
-					if (val !== null && typeof val === "object")
-						return "wrong value for field '" + parentPath + i + "'";
-					let caseValue = null;
-					for (const av of structureOptions.values) {
-						if (av === null || av === undefined)
-							continue;
-						if ((av + "").toLowerCase().trim() === (val + "").toLowerCase().trim()) {
-							caseValue = av;
-							break;
-						}
-						if (typeof av === "object") {
-							for (const key of Object.keys(av)) {
-								if ((av[key] + "").toLowerCase().trim() === (val + "").toLowerCase().trim()) {
-									caseValue = av[key];
-									break;
-								}
+					if (typeof av === "object") {
+						for (const key of Object.keys(av)) {
+							if ((av[key] + "").toLowerCase().trim() === (val + "").toLowerCase().trim()) {
+								caseValue = av[key];
+								break;
 							}
 						}
 					}
-					return "wrong value for field '" + parentPath + i + "'" + (caseValue ? ", check case for: " + caseValue : "");
-				};
+				}
+				return "wrong value for field '" + parentPath + i + "'" + (caseValue ? ", check case for: " + caseValue : "");
+			};
 
-				if (Array.isArray(object[i])) {
-					for (const item of object[i]) {
-						const err = checkOneValue(item);
-						if (err) errors.push(err);
-					}
-				} else {
-					// apply the default only when the incoming value is empty,
-					// otherwise a provided value would always be overwritten by the default.
-					const isEmpty = object[i] === "" || object[i] === null || object[i] === undefined;
-					if (isEmpty && structureOptions.default !== undefined && structureOptions.values.includes(structureOptions.default)) {
-						object[i] = structureOptions.default;
-						continue;
-					}
-					const err = checkOneValue(object[i]);
+			if (Array.isArray(object[i])) {
+				for (const item of object[i]) {
+					const err = checkOneValue(item);
 					if (err) errors.push(err);
+					if (errors.length >= Validator.MAX_ERRORS) return;
 				}
-			}
-
-			
-			if (typeof structure[i] === "string" && structureOptions.regex) {
-				// expected regex — skip when the field is optional and the value is empty,
-				// otherwise an optional empty input would always fail the mask.
-				const val = object[i];
-				const isEmpty = val === "" || val === null || val === undefined;
-				if (!(structureOptions.optional && isEmpty)) {
-					const reg = new RegExp(structureOptions.regex);
-					if (reg.test(val) === false)
-						errors.push("wrong value for field '" + parentPath + i + "', false mask for: >" + val + "<");
+			} else {
+				// apply the default only when the incoming value is empty,
+				// otherwise a provided value would always be overwritten by the default.
+				if (object[i] === "" && structureOptions.default !== undefined && structureOptions.values.includes(structureOptions.default)) {
+					object[i] = structureOptions.default;
+					return;
 				}
+				const err = checkOneValue(object[i]);
+				if (err) errors.push(err);
 			}
+		}
 
-			// sep
-			if (typeof structure[i] === "string" && (structure[i] === "@" || structure[i] === "email")) {
-				// Syntax only: a DNS lookup per request, for a domain the client picks, would let anyone make the server query it.
-				const value = object[i].toString().toLowerCase().trim() as string;
-				if (value.length > 254 || !/^[\w.-]+@([\w-]+\.)+[\w-]{2,63}$/.test(value))
-					errors.push("wrong value for field '" + parentPath + i + "', expected email got: " + object[i]);
+		if (typeof sample === "string" && structureOptions.regex) {
+			// expected regex — skip when the field is optional and the value is empty,
+			// otherwise an optional empty input would always fail the mask.
+			const val = object[i];
+			if (!(structureOptions.optional && val === "")) {
+				const reg = new RegExp(structureOptions.regex);
+				if (reg.test(val) === false)
+					errors.push("wrong value for field '" + parentPath + i + "', false mask for: >" + shown(val) + "<");
 			}
+		}
 
-			if (typeof structure[i] === "number") {
+		// sep
+		if (sample === "@" || sample === "email") {
+			if (!Validator.isEmail(object[i].toLowerCase().trim()))
+				errors.push("wrong value for field '" + parentPath + i + "', expected email got: " + shown(object[i]));
+		}
 
-				if (typeof object[i] === "string") {
-					if (object[i].indexOf(".") !== -1)
-						object[i] = parseFloat(object[i])
-					else
-						object[i] = parseInt(object[i])
-				}
+		// The sample value is only the type: bounds are min/max ($__X_min, $__X_max or $__X: { min, max }).
+		if (typeof sample === "number") {
+			// 1e999 in JSON is Infinity
+			if (!Number.isFinite(object[i]))
+				errors.push("wrong value for field '" + parentPath + i + "', expected number got " + shown(object[i]));
+			if (structureOptions.min !== undefined && !isNaN(structureOptions.min) && object[i] < structureOptions.min)
+				errors.push("value for field '" + parentPath + i + "' is too small, expected more than " + structureOptions.min + " got: " + shown(object[i]));
+			if (structureOptions.max !== undefined && !isNaN(structureOptions.max) && object[i] > structureOptions.max)
+				errors.push("value for field '" + parentPath + i + "' is too big, expected less than " + structureOptions.max + " got: " + shown(object[i]));
+		}
 
-				if (isNaN(object[i]))
-					errors.push("wrong value for field '" + parentPath + i + "', expected number got " + object[i]);
-
-				// The sample value is only the type: bounds are min/max ($__X_min, $__X_max or $__X: { min, max }).
-			}
-
-
-			if (typeof structure[i] === "number" && structureOptions.min !== undefined && !isNaN(structureOptions.min)) {
-				if (object[i] < structureOptions.min)
-					errors.push("value for field '" + parentPath + i + "' is too small, expected more than " + structureOptions.min + " got: " + object[i]);
-			}
-
-
-			if (typeof structure[i] === "number" && structureOptions.max !== undefined && !isNaN(structureOptions.max)) {
-				if (object[i] > structureOptions.max)
-					errors.push("value for field '" + parentPath + i + "' is too big, expected less than " + structureOptions.max + " got: " + object[i]);
-			}
-
-			if(typeof structure[i] === "string" && !structureOptions.optional){
+		if (typeof sample === "string") {
+			if (!structureOptions.optional) {
 				let min = structureOptions.min || 1;
-				
-				if(isNaN(min) || min<1)
+
+				if (isNaN(min) || min < 1)
 					min = 1;
-				
-				if(object[i].toString().trim().length<min)
+
+				if (object[i].trim().length < min)
 					errors.push("empty value for field '" + parentPath + i + "'");
 			}
 
 			// Check string length
-			if (typeof object[i] === "string" && structureOptions.min !== undefined && !isNaN(structureOptions.min)) {
-				// check for min value
-				if (object[i].length < structureOptions.min)
-					errors.push("value length for field '" + parentPath + i + "' is too small, expected more than " + structureOptions.min + " got: " + object[i].length);
-			}
-
-			if (typeof object[i] === "string" && structureOptions.max !== undefined && !isNaN(structureOptions.max)) {
-				// check for max value
-				if (object[i].length > structureOptions.max)
-					errors.push("value length for field '" + parentPath + i + "' is too big, expected less than " + structureOptions.max + " got: " + object[i].length);
-			}
-
-
-			foundKeys.push(i);
+			if (structureOptions.min !== undefined && !isNaN(structureOptions.min) && object[i].length < structureOptions.min)
+				errors.push("value length for field '" + parentPath + i + "' is too small, expected more than " + structureOptions.min + " got: " + object[i].length);
+			if (structureOptions.max !== undefined && !isNaN(structureOptions.max) && object[i].length > structureOptions.max)
+				errors.push("value length for field '" + parentPath + i + "' is too big, expected less than " + structureOptions.max + " got: " + object[i].length);
 		}
-
-
-
-		if (errors.length > 0)
-			return errors;
-
-		return;
-
 	}
 
 
@@ -608,14 +582,10 @@ export class Validator {
 		if (typeof structure !== "object" || typeof object !== "object")
 			return;
 
-		// do not check arrays
+		// Each element by the sample it was checked against
 		if (Array.isArray(structure)) {
-			if (!Array.isArray(object))
-				return;
-			if (structure.length < 1)
-				return;
-			for (let i of object)
-				this.filterStructure(structure[0], i)
+			for (const [key, sample] of Validator.elements(structure, object))
+				this.filterStructure(structure[Number(sample)], object[key])
 			return;
 		}
 
@@ -864,9 +834,8 @@ export class Validator {
 		if (opt.min !== undefined && value.length < opt.min)
 			return ValidationReport.VALUE_TOO_SHORT
 
-		if (opt.type === "email" && !opt.regex) {
-			opt.regex = /^[\w-\.]+@([\w-]+\.)+[\w-]{2,6}$/g;
-		}
+		if (opt.type === "email" && !opt.regex)
+			return Validator.isEmail(value) ? ValidationReport.OK : ValidationReport.VALUE_INCORRECT;
 
 		if (opt.regex) {
 			const globalRegex = new RegExp(opt.regex.source, opt.regex.flags.includes('g') ? opt.regex.flags : opt.regex.flags + 'g');

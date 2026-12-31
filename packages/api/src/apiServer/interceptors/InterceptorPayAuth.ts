@@ -1,6 +1,7 @@
 
 import crypto from "crypto";
 import { IInterceptor } from "../APIService";
+import { NonceStore } from "../helper/NonceStore";
 import { ValidationModel, Validator } from "../helper/Validator";
 import DefaultErrors from "../structures/DefaultErrors";
 import { IRequest } from "../structures/Interfaces";
@@ -35,14 +36,9 @@ export class InterceptorPayAuth implements IInterceptor<any> {
 	private static readonly TS_PAST_SEC = 300;
 	private static readonly TS_FUTURE_SEC = 60;
 
-	// A nonce only has to be remembered while a request carrying it could still pass the ts
-	// window: a ts at the far future edge stays valid until now reaches ts + TS_PAST_SEC.
-	private static readonly NONCE_TTL_MS = (InterceptorPayAuth.TS_PAST_SEC + InterceptorPayAuth.TS_FUTURE_SEC) * 1000;
-	private static readonly NONCE_MAX = 200_000;   // hard cap, only to bound a flood inside the window
-
-	// Used nonces and signatures -> epoch ms after which the entry may be dropped. Shared by every
-	// instance, so a request accepted by one endpoint can't be replayed against another.
-	private static seen: Map<string, number> = new Map();
+	// Used nonces and v1 signatures, each kept until its ts is too old. Shared by every instance, so a request
+	// accepted by one endpoint can't be replayed against another.
+	private static nonces = new NonceStore("InterceptorPayAuth");
 	private static warnedV1 = new Set<string>();
 
 	private authorizationsPreset:IPayAuthKey[]|null|undefined;
@@ -62,21 +58,6 @@ export class InterceptorPayAuth implements IInterceptor<any> {
 		if (key.length < 32)
 			return "must be at least 16 bytes (32 hex characters)";
 		return null;
-	}
-
-	// Every entry gets the SAME ttl, so insertion order equals expiry order and we can stop at the
-	// first live one. (If ttl ever becomes per-entry, this early break must go.)
-	private static purge(nowMs: number) {
-		const seen = InterceptorPayAuth.seen;
-		for (const [k, expiresAt] of seen) {
-			if (expiresAt > nowMs) break;
-			seen.delete(k);
-		}
-		while (seen.size > InterceptorPayAuth.NONCE_MAX) {
-			const oldest = seen.keys().next().value;
-			if (oldest === undefined) break;
-			seen.delete(oldest);
-		}
 	}
 
 	async intercept(req: IRequest,authorizations?:IPayAuthKey[]): Promise<any> {
@@ -149,13 +130,14 @@ export class InterceptorPayAuth implements IInterceptor<any> {
 			// offset means a timezone bug, a ragged one means an unsynced clock.
 			throw { ...DefaultErrors.UNAUTHORIZED, details: `ts out of window: off by ${delta}s (server epoch ${nowSec})` }
 
-		// The signature is remembered too: in v1, digits moved from the end of ts to the start of the
-		// nonce give a new nonce with the same signature.
-		const nonceKey = `n\0${params.kid}\0${params.nonce}`;
-		const sigKey = `s\0${params.kid}\0${String(params.sig).toLowerCase()}`;
-		InterceptorPayAuth.purge(nowMs);
-		if (InterceptorPayAuth.seen.has(nonceKey) || InterceptorPayAuth.seen.has(sigKey))
+		// In v1 the signature is remembered too: digits moved from the end of ts to the start of the nonce give a
+		// new nonce with the same signature.
+		const nonces = InterceptorPayAuth.nonces;
+		const nonce = "n" + params.nonce, sigNonce = "s" + String(params.sig).toLowerCase();
+		if (nonces.has(params.kid, nonce, nowMs) || (version === "1" && nonces.has(params.kid, sigNonce, nowMs)))
 			throw { ...DefaultErrors.UNAUTHORIZED, details: "Duplicate nonce" }
+		if (nonces.full(params.kid, nowMs))
+			throw { ...DefaultErrors.TOO_MANY_REQUESTS }
 
 		if(!authorizations || authorizations.length === 0) {
 			if(this.authorizationsPreset && this.authorizationsPreset.length > 0)
@@ -190,9 +172,9 @@ export class InterceptorPayAuth implements IInterceptor<any> {
 						if (got.length === want.length && crypto.timingSafeEqual(got, want)) {
 							// Burn the nonce only now: recording it before verification would let
 							// anyone invalidate a legitimate client's nonce with a junk signature.
-							const expiresAt = nowMs + InterceptorPayAuth.NONCE_TTL_MS;
-							InterceptorPayAuth.seen.set(nonceKey, expiresAt);
-							InterceptorPayAuth.seen.set(sigKey, expiresAt);
+							const expiresAt = (tsSec + InterceptorPayAuth.TS_PAST_SEC + 1) * 1000;
+							nonces.add(params.kid, nonce, expiresAt);
+							if (version === "1") nonces.add(params.kid, sigNonce, expiresAt);
 							if (version === "1" && !InterceptorPayAuth.warnedV1.has(i.kid)) {
 								InterceptorPayAuth.warnedV1.add(i.kid);
 								logWarn(`InterceptorPayAuth: "${i.kid}" signs with PayAuth v1 — move it to v2 (InterceptorPayAuth.sign()), then set v1: false on its key`);

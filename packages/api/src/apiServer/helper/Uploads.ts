@@ -5,6 +5,7 @@ import busboy from "busboy";
 import type { IncomingMessage } from "http";
 import DefaultErrors from "../structures/DefaultErrors";
 import { IError, IRequest } from "../structures/Interfaces";
+import { logError, logInfo, logWarn } from "../LogService";
 
 /**
  * Lets an endpoint (or one method of it) receive files (`multipart/form-data`). Without it, a multipart request is
@@ -78,52 +79,72 @@ async function moveFile(from: string, to: string) {
     }
 }
 
+const MAX_FIELDS = 200, MAX_FIELD_SIZE = 1024 * 1024;
+
 export interface IReceived { files: IUploadedFiles; fields: Record<string, string | string[]>; temp: string[]; error?: IError }
 
 /**
- * Reads a multipart request into temporary files (`dir`, mode 600, random names) within the limits. On a limit or
- * a type that isn't accepted it stops reading and returns `error`; `temp` lists what to remove either way.
+ * Reads a multipart request into temporary files (`dir`, mode 600, random names) within the limits. On a limit, a type
+ * that isn't accepted, a disk error or a connection that breaks off it stops, removes what it wrote and returns `error`;
+ * otherwise `temp` lists what to remove once the request is over.
  */
 export function receiveUploads(req: IncomingMessage, o: IUploadsOptions, defaultMaxSize: number, dir: string): Promise<IReceived> {
     const maxFiles = Math.max(1, o.maxFiles ?? 1), maxSize = parseSize(o.maxSize, defaultMaxSize);
     const out: IReceived = { files: {}, fields: {}, temp: [] };
     try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { }
     return new Promise(resolve => {
-        let done = false;
+        let done = false;       // the promise is resolved, or about to be with an error
         const writes: Promise<void>[] = [];
+        const open: fs.WriteStream[] = [];
         // In the form's order, whichever write finishes first.
         const order: { field: string, file?: IUploadedFile }[] = [];
-        const finish = (error?: IError) => {
+        const refuse = (error: IError) => {
             if (done) return;
             done = true;
-            if (error) {
-                out.error = error;
-                req.unpipe(bb);
-                discardBody(req, Math.max(maxSize * maxFiles, defaultMaxSize));
-                resolve(out);
-                return;
-            }
+            req.unpipe(bb);
+            if (!req.destroyed) discardBody(req, Math.max(maxSize * maxFiles, defaultMaxSize));
+            // The rest of a file never comes: its stream won't close by itself.
+            Promise.all(open.map(f => new Promise<void>(closed => {
+                if (f.closed) return closed();
+                f.once("close", () => closed());
+                f.destroy();
+            }))).then(() => {
+                removeTemp(out.temp);
+                resolve({ files: {}, fields: out.fields, temp: [], error });
+            });
+        };
+        // The form is read; the disk may still be writing, and may still fail (refuse() then comes first).
+        const accept = () => {
             Promise.all(writes).then(() => {
+                if (done) return;
+                done = true;
                 for (const { field, file } of order) {
                     if (!file) continue;
-                    const prev = out.files[field];
+                    const prev = Object.hasOwn(out.files, field) ? out.files[field] : undefined;
                     out.files[field] = prev ? (Array.isArray(prev) ? [...prev, file] : [prev, file]) : file;
                 }
                 resolve(out);
-            }, () => resolve({ ...out, error: { ...DefaultErrors.INTERNAL_ERROR } }));
+            });
         };
+        const tooLarge = (details: string) => refuse({ ...DefaultErrors.FILE_TOO_LARGE, details });
+        const cutOff = () => { if (!req.complete) refuse({ ...DefaultErrors.BAD_REQUEST, details: "the upload was cut off" }); };
+        req.once("close", cutOff);
+        req.once("error", cutOff);
         let bb: busboy.Busboy;
         try {
+            // + 1: busboy reports sizes and parts when they reach the limit, not when they pass it.
             bb = busboy({ headers: req.headers, defParamCharset: "utf8",
-                limits: { fileSize: maxSize, files: maxFiles, fields: 200, fieldSize: 1024 * 1024, parts: maxFiles + 200 } });
+                limits: { fileSize: maxSize + 1, files: maxFiles, fields: MAX_FIELDS, fieldSize: MAX_FIELD_SIZE + 1, parts: maxFiles + MAX_FIELDS + 1 } });
         } catch {
             resolve({ ...out, error: { ...DefaultErrors.BAD_REQUEST, details: "malformed multipart request" } });
             return;
         }
         bb.on("file", (field, stream, info) => {
+            stream.on("error", () => { });   // its request was cut off: refuse() has it
             if (done) { stream.resume(); return; }
-            if (o.fields?.length && !o.fields.includes(field)) { stream.resume(); finish({ ...DefaultErrors.UNSUPPORTED_MEDIA_TYPE, details: `no files in "${field}"` }); return; }
-            if (!typeAllowed(info.mimeType, o.types)) { stream.resume(); finish({ ...DefaultErrors.UNSUPPORTED_MEDIA_TYPE, details: `${info.mimeType} is not accepted here` }); return; }
+            if (field === "__proto__") { stream.resume(); refuse({ ...DefaultErrors.BAD_REQUEST, details: "a field can't have this name" }); return; }
+            if (o.fields?.length && !o.fields.includes(field)) { stream.resume(); refuse({ ...DefaultErrors.UNSUPPORTED_MEDIA_TYPE, details: `no files in "${field}"` }); return; }
+            if (!typeAllowed(info.mimeType, o.types)) { stream.resume(); refuse({ ...DefaultErrors.UNSUPPORTED_MEDIA_TYPE, details: `${info.mimeType} is not accepted here` }); return; }
             const tmp = path.join(dir, `upload-${crypto.randomUUID()}`);
             out.temp.push(tmp);
             const slot: { field: string, file?: IUploadedFile } = { field };
@@ -132,12 +153,16 @@ export function receiveUploads(req: IncomingMessage, o: IUploadsOptions, default
             let size = 0;
             const file = fs.createWriteStream(tmp, { flags: "wx", mode: 0o600 });
             stream.on("data", (c: Buffer) => { size += c.length; md5.update(c); sha256.update(c); });
-            stream.on("limit", () => { finish({ ...DefaultErrors.FILE_TOO_LARGE }); });
+            stream.on("limit", () => { refuse({ ...DefaultErrors.FILE_TOO_LARGE }); });
             stream.pipe(file);
+            open.push(file);
             let name = info.filename ?? "";
             try { name = decodeURIComponent(name); } catch { }
-            writes.push(new Promise<void>((ok, fail) => {
-                file.on("error", fail);
+            file.on("error", e => {
+                logError("Uploads: can't write a temporary file", e);
+                refuse({ ...DefaultErrors.INTERNAL_ERROR });
+            });
+            writes.push(new Promise<void>(ok => {
                 file.on("finish", () => {
                     const f: IUploadedFile = {
                         name, size, mimetype: info.mimeType, encoding: info.encoding, tempFilePath: tmp, truncated: false,
@@ -153,13 +178,18 @@ export function receiveUploads(req: IncomingMessage, o: IUploadsOptions, default
                 });
             }));
         });
-        bb.on("field", (name, value) => {
-            const prev = out.fields[name];
+        bb.on("field", (name, value, info) => {
+            // Never a part of a request in place of the whole.
+            if (info.nameTruncated || info.valueTruncated) { tooLarge("a form field is too long"); return; }
+            if (name === "__proto__") return;
+            const prev = Object.hasOwn(out.fields, name) ? out.fields[name] : undefined;
             out.fields[name] = prev === undefined ? value : Array.isArray(prev) ? [...prev, value] : [prev, value];
         });
-        bb.on("filesLimit", () => finish({ ...DefaultErrors.FILE_TOO_LARGE, details: `at most ${maxFiles} file(s)` }));
-        bb.on("error", () => finish({ ...DefaultErrors.BAD_REQUEST, details: "malformed multipart request" }));
-        bb.on("close", () => finish());
+        bb.on("filesLimit", () => tooLarge(`at most ${maxFiles} file(s)`));
+        bb.on("fieldsLimit", () => tooLarge(`at most ${MAX_FIELDS} form fields`));
+        bb.on("partsLimit", () => tooLarge("too many parts"));
+        bb.on("error", () => refuse({ ...DefaultErrors.BAD_REQUEST, details: "malformed multipart request" }));
+        bb.on("close", accept);
         req.pipe(bb);
     });
 }
@@ -179,4 +209,23 @@ export function discardBody(req: IncomingMessage, cap: number) {
 /** Removes the temporary files of a request; a file already moved away is fine. */
 export function removeTemp(files: string[]) {
     for (const f of files) fs.rm(f, { force: true }, () => { });
+}
+
+/** Removes the temporary files a killed process left: only its own names, older than a day (another process may share the folder). */
+export async function sweepTemp(dir: string, olderThanMs = 24 * 3600_000): Promise<number> {
+    let removed = 0;
+    try {
+        for (const name of await fs.promises.readdir(dir)) {
+            if (!/^upload-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(name)) continue;
+            const file = path.join(dir, name);
+            const st = await fs.promises.lstat(file).catch(() => null);
+            if (!st?.isFile() || Date.now() - st.mtimeMs < olderThanMs) continue;
+            await fs.promises.rm(file, { force: true });
+            removed++;
+        }
+        if (removed) logInfo(`Uploads: removed ${removed} temporary file(s) left by an earlier process in ${dir}`);
+    } catch (e: any) {
+        if (e?.code !== "ENOENT") logWarn(`Uploads: can't clean ${dir}: ${e?.message ?? e}`);
+    }
+    return removed;
 }

@@ -117,6 +117,7 @@ function ProjectTab() {
     const [nodeArgs, setNodeArgs] = useState("");
     const [env, setEnv] = useState("");
     const [sandbox, setSandbox] = useState(true);
+    const [isolate, setIsolate] = useState(false);
     const [destination, setDestination] = useState("");
     const [host, setHost] = useState("https://");
     const [login, setLogin] = useState("ci");
@@ -131,7 +132,7 @@ function ProjectTab() {
     const [bg, setBg] = useState(false);
     const [bluePort, setBluePort] = useState("8055");
     const [greenPort, setGreenPort] = useState("8056");
-    const [onSwitch, setOnSwitch] = useState("/usr/sbin/nginx -s reload");
+    const [onSwitch, setOnSwitch] = useState("");
     const [nginx, setNginx] = useState(false);
     const [nginxDir, setNginxDir] = useState("/etc/nginx/node-projects");
     const [domain, setDomain] = useState("");
@@ -157,6 +158,7 @@ function ProjectTab() {
         memory_max: memoryMax.trim() || undefined,
         stop_timeout: stopTimeout.trim() === "" ? undefined : Number(stopTimeout),
         sandbox,
+        isolate: isolate || undefined,
     };
     const systemdProblem = !service || runner !== "systemd" ? null
         : envPairs.find(([, v]) => v === null) ? `environment: "${envPairs.find(([, v]) => v === null)![0]}" — NAME=value`
@@ -232,6 +234,7 @@ function ProjectTab() {
                         <Field label="Node flags" hint="Separated by spaces: --flag or --flag=value"><Input value={nodeArgs} set={setNodeArgs} placeholder="--max-old-space-size=768" /></Field>
                         <Field label="Environment" hint={<>NAME=value, separated by spaces; no quotes, <code>$</code> or <code>%</code>. Secrets go to config keys, not here.</>}><Input value={env} set={setEnv} placeholder="TZ=UTC" /></Field>
                         <Check checked={sandbox} set={setSandbox}>Sandbox: system and home read-only, private /tmp (needs user namespaces)</Check>
+                        <Check checked={isolate} set={setIsolate}>Isolated: the service can't read the other projects, the deployer or the home folder</Check>
                         {problems.systemd && <div className="cfg-error">{problems.systemd}</div>}
                     </>}
                 </>}
@@ -257,7 +260,7 @@ function ProjectTab() {
                         <Field label="Blue port" error={problems.ports}><Input value={bluePort} set={setBluePort} /></Field>
                         <Field label="Green port"><Input value={greenPort} set={setGreenPort} /></Field>
                     </div>}
-                    {bg && <Field label="Command after a switch"><Input value={onSwitch} set={setOnSwitch} /></Field>}
+                    {bg && <Field label="Command after a switch" hint={<>Optional, one of <code>switch_commands</code> in setup.json. A deployer set up before 1.7.1 needs the reload of nginx here, until <code>nginx-init</code> is run.</>}><Input value={onSwitch} set={setOnSwitch} placeholder="/usr/bin/sudo -n /usr/bin/systemctl reload nginx" /></Field>}
                 </>}
                 <Check checked={nginx} set={setNginx}>Let the deployer manage this project's nginx config</Check>
                 {nginx && <div className="cfg-row">
@@ -375,7 +378,7 @@ function SetupTab() {
                 <Field label="Deploy roots" hint="Project folders go inside these, comma-separated; required — the deployer doesn't start without them" error={!listOf(roots).length ? "at least one" : null}><Input value={roots} set={setRoots} placeholder="/var/node, /var/www" /></Field>
                 <Field label="nginx folders" hint="Where the deployer may write project nginx configs; empty — none"><Input value={nginxDirs} set={setNginxDirs} placeholder="/etc/nginx/node-projects" /></Field>
                 <Field label="Secrets roots" hint="Folders for secrets files outside the data folder; empty — the data folder only"><Input value={secretsRoots} set={setSecretsRoots} placeholder="/etc/node-secrets" /></Field>
-                <Field label="Switch commands" hint="Commands allowed after a blue-green switch, separated by ;"><Input value={switchCmds} set={setSwitchCmds} placeholder="/usr/sbin/nginx -s reload" /></Field>
+                <Field label="Switch commands" hint="Commands allowed after a blue-green switch, separated by ;"><Input value={switchCmds} set={setSwitchCmds} placeholder="/usr/bin/sudo -n /usr/bin/systemctl reload nginx" /></Field>
                 <Field label="Addresses allowed to deploy" hint="IPs and subnets, comma-separated; empty — any (not recommended)"><Input value={ips} set={setIps} placeholder="203.0.113.7, 10.8.0.0/24" /></Field>
                 <Field label="Addresses that may open the hub" hint="IPs and subnets, e.g. the office and the VPN; empty — the addresses above"><Input value={hubIps} set={setHubIps} placeholder="10.8.0.0/24" /></Field>
                 <Check checked={watchdog} set={setWatchdog}>Watch the projects: crashes, readiness and health alerts go to Telegram and the projects' emails</Check>

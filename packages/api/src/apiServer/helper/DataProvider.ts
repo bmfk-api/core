@@ -1,17 +1,14 @@
-import { Signal } from "../../signal/Signal";
-
 /**
- * DataProvider 
- * gathering data throught executor and handle duplicate requests
+ * One value from a slow source, kept for `cacheTime`. Everyone who asks while it is being fetched gets that one answer —
+ * or its error: when the executor throws, `getData()` rejects for all of them and the next call tries again.
  */
 export class DataProvider<T>{
     private static nextID=1;
     private name?:string;
-    private busy=false;
+    private pending:Promise<T|null|undefined>|null=null;
     private lastRequestTime=0;
     private cacheTime=1000*60*5
     private data:T|undefined|null;
-    private callbacks=new Signal<any>()
     private wasError:boolean=false;
 
     private executor:()=>Promise<{data:T|null|undefined,error?:boolean}>
@@ -32,7 +29,7 @@ export class DataProvider<T>{
     }
 
     async forceUpdate(){
-        if(this.busy)
+        if(this.pending)
             return;
         this.wasError=false;
         this.lastRequestTime=0;
@@ -40,7 +37,7 @@ export class DataProvider<T>{
     }
 
     localUpdate(data:T){
-        if(this.busy)
+        if(this.pending)
             return;
         this.wasError=false;
         this.lastRequestTime=+new Date();
@@ -49,9 +46,9 @@ export class DataProvider<T>{
 
     async getData():Promise<T|null|undefined>{
 
-        if(this.busy)
-            return new Promise((resolve,reject)=>this.callbacks.subscribe((d)=>resolve(d)))
-        
+        if(this.pending)
+            return this.pending;
+
         if(this.lastRequestTime>0 && !this.wasError){
             // check cachetime
             const diff = (+new Date()) - this.lastRequestTime;
@@ -59,16 +56,20 @@ export class DataProvider<T>{
                 return this.data; // return cached value
         }
 
-        this.busy=true;
-        this.wasError=false;
+        this.pending=this.fetch();
+        try{
+            return await this.pending;
+        }finally{
+            this.pending=null;
+        }
+    }
+
+    private async fetch():Promise<T|null|undefined>{
+        this.wasError=true;     // until it succeeds: a failure is never served from the cache
         const res = await this.executor();
-        this.busy=false;
         this.wasError=res.error ?? false;
         this.data=res.data
         this.lastRequestTime=+new Date();
-        this.callbacks.invoke(this.data);
-        this.callbacks.removeAll();
         return this.data;
     }
-    
 }

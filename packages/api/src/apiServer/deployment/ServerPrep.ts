@@ -7,9 +7,10 @@ import { boundsProblems } from "./DeployBounds";
 import { DEFAULT_PORT, publicUrlProblem } from "./DeployerInit";
 import { describeOwner, portOwner, stopCommands } from "./PortOwner";
 import { IJournaldLimits, JOURNALD_DEFAULTS, JOURNALD_DROPIN, journaldDropIn, sizeProblem, spanProblem } from "./JournalConf";
+import { nginxDirProblem, nginxInclude, nginxSteps, nginxTakeover } from "./NginxRoot";
 
 // `sudo npx @bmfk/api deployer-init`: the part only root can do — the deployer's user, linger, the deploy
-// roots, its SSH keys, the nginx folder with a reload rule — shown as commands and confirmed first.
+// roots, its SSH keys, the nginx folder with root's helper script — shown as commands and confirmed first.
 // Then the rest of deployer-init runs as that user (runuser, never ssh to itself) and, at the end,
 // certbot for the deployer's domain. Nothing is downloaded as root: npm runs as the user.
 
@@ -19,7 +20,7 @@ export interface IServerPrep {
     exists: boolean;              // the user is there already
     deployRoots: string[];
     sshKeys: string[];            // public keys to add to <home>/.ssh/authorized_keys
-    nginx: { dir: string, include: string | null, sudo: string, systemctl: string } | null;
+    nginx: { dir: string, include: string | null, sudo: string, systemctl: string, nginx: string } | null; // include: the file to make, null = none needed
     journald: IJournaldLimits | null; // the journal's rotation: a drop-in, then journald restarted
     publicUrl: string;
 }
@@ -27,7 +28,11 @@ export interface IServerPrep {
 /** Passed to the deployer-init that runs as the user: the defaults prepared here. */
 export interface IPrepared { deploy_roots: string[], nginx_dirs: string[], switch_commands: string[], publicUrl: string }
 
-export type TPrepStep = { cmd: string[] } | { file: string, content: string, mode: number };
+/**
+ * A command, or a file. `undo`: a file to take away again when the command fails, if this run made it.
+ * `check`: a command that must accept the new file (its path comes last) before it takes its place.
+ */
+export type TPrepStep = { cmd: string[], undo?: string } | { file: string, content: string, mode: number, check?: string[] };
 
 const SSH_KEY = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+={0,3}( .*)?$/;
 
@@ -48,7 +53,6 @@ export function mergeLines(existing: string, add: string[]): string {
     return (existing && !existing.endsWith("\n") ? existing + "\n" : existing) + fresh.join("\n") + "\n";
 }
 
-export const sudoersLine = (user: string, systemctl: string) => `${user} ALL=(root) NOPASSWD: ${systemctl} reload nginx\n`;
 export const reloadCommand = (sudo: string, systemctl: string) => `${sudo} -n ${systemctl} reload nginx`;
 
 /** What root does, in order. `files`: the current content of the files that get lines added. */
@@ -74,14 +78,7 @@ export function prepSteps(p: IServerPrep, files: { authorizedKeys: string, npmrc
     steps.push({ file: npmrc, content: mergeLines(files.npmrc, [`prefix=${path.join(p.home, ".npm-global")}`]), mode: 0o600 });
     steps.push({ file: profile, content: mergeLines(files.profile, ['export PATH="$HOME/.npm-global/bin:$PATH"']), mode: 0o644 });
     steps.push({ cmd: ["chown", "-h", own, npmrc, profile] });
-    if (p.nginx) {
-        steps.push(dir(p.nginx.dir));
-        if (p.nginx.include) steps.push({ file: p.nginx.include, content: `# bmfk deployer-init: the configs the deployer writes\ninclude ${p.nginx.dir}/*.conf;\n`, mode: 0o644 });
-        const rule = `/etc/sudoers.d/bmfk-${p.user}-nginx`;
-        steps.push({ file: rule, content: sudoersLine(p.user, p.nginx.systemctl), mode: 0o440 });
-        steps.push({ cmd: ["visudo", "-cf", rule] });
-        steps.push({ cmd: ["nginx", "-t"] });
-    }
+    if (p.nginx) steps.push(...nginxSteps({ user: p.user, dir: p.nginx.dir, nginx: p.nginx.nginx, systemctl: p.nginx.systemctl }, p.nginx.include));
     if (p.journald) {
         steps.push({ file: JOURNALD_DROPIN, content: journaldDropIn(p.journald), mode: 0o644 });
         steps.push({ cmd: ["systemctl", "restart", "systemd-journald"] });
@@ -91,7 +88,39 @@ export function prepSteps(p: IServerPrep, files: { authorizedKeys: string, npmrc
 
 export const showStep = (s: TPrepStep) => "cmd" in s
     ? "$ " + s.cmd.map(a => /^[\w@%+=:,./-]+$/.test(a) ? a : `'${a}'`).join(" ")
-    : `write ${s.file} (${s.mode.toString(8)})`;
+    : `write ${s.file} (${s.mode.toString(8)}${s.check ? `, once ${s.check.join(" ")} accepts it` : ""})`;
+
+/** Runs the steps in order, each said first. Stops at the first that fails and returns what is wrong; null when all are done. */
+export function runSteps(steps: TPrepStep[], say: (line: string) => void): string | null {
+    const made: string[] = [];
+    for (const s of steps) {
+        say(showStep(s));
+        if ("cmd" in s) {
+            const target = s.cmd[0] === "install" ? s.cmd[s.cmd.length - 1] : null;
+            if (target && fs.existsSync(target) && fs.realpathSync(target) !== target) return `${target}: a symlink on the way — not changed`;
+            if (spawnSync(s.cmd[0], s.cmd.slice(1), { stdio: "inherit" }).status === 0) continue;
+            const undo = s.undo && made.includes(s.undo) ? s.undo : null;
+            if (undo) fs.rmSync(undo, { force: true });
+            return `failed: ${s.cmd.join(" ")}${undo ? ` — ${undo} removed again` : ""}`;
+        }
+        // Root writing into a folder the user may own: no symlink on the way, and the temp file made with O_EXCL.
+        const parent = path.dirname(s.file);
+        fs.mkdirSync(parent, { recursive: true });
+        if (fs.realpathSync(parent) !== parent || fs.lstatSync(s.file, { throwIfNoEntry: false })?.isSymbolicLink()) return `${s.file}: a symlink on the way — not written`;
+        const isNew = !fs.existsSync(s.file);
+        const tmp = s.file + ".bmfk-tmp";   // a name with a dot: sudo doesn't read it in sudoers.d
+        fs.rmSync(tmp, { force: true });
+        fs.writeFileSync(tmp, s.content, { mode: s.mode, flag: "wx" });
+        fs.chmodSync(tmp, s.mode);
+        if (s.check && spawnSync(s.check[0], [...s.check.slice(1), tmp], { stdio: "inherit" }).status !== 0) {
+            fs.rmSync(tmp, { force: true });
+            return `${s.file}: ${s.check.join(" ")} didn't accept it — not written`;
+        }
+        fs.renameSync(tmp, s.file);
+        if (isNew) made.push(s.file);
+    }
+    return null;
+}
 
 /** The defaults for the deployer-init that runs as the user. */
 export function prepared(p: IServerPrep): IPrepared {
@@ -104,10 +133,10 @@ export function prepared(p: IServerPrep): IPrepared {
 }
 
 const BIN_DIRS = ["/usr/sbin", "/usr/bin", "/sbin", "/bin", "/usr/local/sbin", "/usr/local/bin"];
-const findBin = (name: string) => BIN_DIRS.map(d => path.join(d, name)).find(f => { try { fs.accessSync(f, fs.constants.X_OK); return true; } catch { return false; } }) ?? null;
+export const findBin = (name: string) => BIN_DIRS.map(d => path.join(d, name)).find(f => { try { fs.accessSync(f, fs.constants.X_OK); return true; } catch { return false; } }) ?? null;
 const read = (f: string) => { try { return fs.readFileSync(f, "utf-8"); } catch { return ""; } };
 
-function passwd(user: string): { uid: number, home: string, groups: string } | null {
+export function passwd(user: string): { uid: number, home: string, groups: string } | null {
     try {
         const f = execFileSync("getent", ["passwd", user], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim().split(":");
         const groups = execFileSync("id", ["-Gn", user], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -160,16 +189,19 @@ export async function ServerPrep(args: string[]): Promise<void> {
     let nginx: IServerPrep["nginx"] = null;
     const nginxBin = findBin("nginx"), systemctl = findBin("systemctl"), sudo = findBin("sudo");
     if (nginxBin && systemctl && sudo) {
-        console.log(dim("\n  nginx: the deployer writes the configs of the projects (and its own) into a folder of its own,"));
-        console.log(dim("  and may reload nginx — only that, through a sudoers rule. Needed for blue-green."));
-        const dir = await askValid("  nginx folder for the deployer (empty = none)", "/etc/nginx/node-projects",
-            v => !v ? null : boundsProblems({ nginx_dirs: [v] })[0] ?? null);
-        if (dir) {
-            const confD = "/etc/nginx/conf.d";
-            const include = fs.existsSync(confD) ? path.join(confD, `bmfk-${path.basename(dir)}.conf`) : null;
-            if (!include) console.log(yellow(`  ! no ${confD}: add  include ${dir}/*.conf;  to the http block of nginx.conf yourself`));
-            nginx = { dir: path.resolve(dir), include, sudo, systemctl };
+        console.log(dim("\n  nginx: the configs of the projects (and of the deployer's own site) are kept in a folder of root's. The"));
+        console.log(dim("  deployer can't write there: it calls a script of root's with sudo, which makes a site for a domain, moves its"));
+        console.log(dim("  traffic to another local port and reloads nginx, nothing else. Needed for blue-green."));
+        let dir = "";
+        for (;;) {
+            dir = await askValid("  nginx folder of the projects (empty = none)", "/etc/nginx/node-projects",
+                v => !v ? null : boundsProblems({ nginx_dirs: [v] })[0] ?? nginxDirProblem(v));
+            // The folder of an older deployer beside this one, most likely: it would lose it without a word.
+            const notice = dir ? nginxTakeover(dir, user) : [];
+            notice.forEach(l => console.log(yellow(`  ! ${l}`)));
+            if (!notice.length || await yes("  make this folder root's? (n: choose another one)", false)) break;
         }
+        if (dir) nginx = { dir, include: nginxInclude(nginxBin, dir, s => console.log(yellow(`  ! ${s}`))), sudo, systemctl, nginx: nginxBin };
     } else console.log(dim("\n  nginx is not installed: the deployer's site and the projects' nginx configs are left to you."));
     let journald: IJournaldLimits | null = null;
     if (systemctl) {
@@ -222,36 +254,8 @@ export async function ServerPrep(args: string[]): Promise<void> {
         }
         if (spawnSync(c[0], c.slice(1), { stdio: "inherit" }).status !== 0) console.log(yellow(`  ! failed: ${c.join(" ")}`));
     }
-    for (const s of steps) {
-        console.log(dim("  " + showStep(s)));
-        if ("cmd" in s) {
-            const target = s.cmd[0] === "install" ? s.cmd[s.cmd.length - 1] : null;
-            if (target && fs.existsSync(target) && fs.realpathSync(target) !== target) {
-                console.error(red(`  ✗ ${target}: a symlink on the way — not changed`));
-                process.exit(1);
-            }
-            const r = spawnSync(s.cmd[0], s.cmd.slice(1), { stdio: "inherit" });
-            if (r.status !== 0) {
-                if (s.cmd[0] === "nginx" && nginx?.include) { fs.rmSync(nginx.include, { force: true }); console.error(red(`  ✗ nginx -t failed: ${nginx.include} removed again`)); }
-                else if (s.cmd[0] === "visudo") { fs.rmSync(s.cmd[2], { force: true }); console.error(red(`  ✗ the sudoers rule didn't pass visudo: ${s.cmd[2]} removed again`)); }
-                else console.error(red(`  ✗ failed: ${s.cmd.join(" ")}`));
-                process.exit(1);
-            }
-        } else {
-            // Root writing into a folder the user may own: no symlink on the way, and the temp file made with O_EXCL.
-            const parent = path.dirname(s.file);
-            fs.mkdirSync(parent, { recursive: true });
-            if (fs.realpathSync(parent) !== parent || (fs.existsSync(s.file) && fs.lstatSync(s.file).isSymbolicLink())) {
-                console.error(red(`  ✗ ${s.file}: a symlink on the way — not written`));
-                process.exit(1);
-            }
-            const tmp = s.file + ".bmfk-tmp";
-            fs.rmSync(tmp, { force: true });
-            fs.writeFileSync(tmp, s.content, { mode: s.mode, flag: "wx" });
-            fs.chmodSync(tmp, s.mode);
-            fs.renameSync(tmp, s.file);
-        }
-    }
+    const failed = runSteps(steps, line => console.log(dim("  " + line)));
+    if (failed) { console.error(red(`  ✗ ${failed}`)); process.exit(1); }
     const pw = passwd(user);
     if (!pw) { console.error(red(`✗ ${user} is not there after useradd`)); process.exit(1); }
     spawnSync("systemctl", ["start", `user@${pw.uid}.service`], { stdio: "inherit" });

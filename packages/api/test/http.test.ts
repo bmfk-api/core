@@ -36,6 +36,24 @@ test("retry: { enabled: true } retries once on 503", async () => {
     assert.equal(hits, 2);
 });
 
+test("after closeSharedAgent() a request opens new connections instead of failing on the closed ones", async () => {
+    await ready;
+    for (let i = 0; i < 2; i++) {
+        hits = 0;
+        const r = await Http.get(URL_);
+        assert.deepEqual([r.status, hits], [503, 1], "the server's own answer");
+        Http.closeSharedAgent();
+    }
+    // A dispatcher of the app's own is not touched.
+    const own = Http.createAgent();
+    Http.configure({ dispatcher: own });
+    Http.closeSharedAgent();
+    assert.equal((await Http.get(URL_)).status, 503);
+    assert.equal((Http as any).config.dispatcher, own);
+    await own.close();
+    Http.configure({ dispatcher: undefined });
+});
+
 test("multipart is never retried, whatever the options say", async () => {
     await ready;
     hits = 0;

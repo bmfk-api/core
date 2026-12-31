@@ -1,4 +1,7 @@
 import crypto from "crypto"
+
+// Short ids: the time and a small random number, so the next one can be guessed. Not for tokens, links or codes that
+// give access: crypto.randomUUID() is.
 export class UID{
     private static readonly epoch = 1697037922668;
     private static nextUniqueID=1;
@@ -8,7 +11,7 @@ export class UID{
          parseInt(
             ((+new Date())-this.epoch)
             +""
-            +Math.round(Math.random()*1000)
+            +crypto.randomInt(1001)
         ).toString(16),'hex').toString('base64');
 
         uid=uid.replaceAll("=","")
@@ -21,7 +24,7 @@ export class UID{
     static generateRandomNumberBase(count:number):string{
         let base="";
         for(let i=0;i<count;i++)
-            base+=Math.round(Math.random()*9);
+            base+=crypto.randomInt(10);
         return base;
     }
 

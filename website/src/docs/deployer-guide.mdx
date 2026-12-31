@@ -27,8 +27,9 @@ sudo npx {{pkg}} deployer-init
 ```
 
 It asks, shows the commands and runs them after `y`: the user (`bmfk`), linger, the deploy roots (`/var/node`), your
-SSH keys for `bmfk` (copied from yours or pasted), npm's global folder in its home, nginx (a folder for the
-deployer's configs and a sudoers rule only for `systemctl reload nginx`), the journal's rotation (section 9). Then, as `bmfk`, it installs the package
+SSH keys for `bmfk` (copied from yours or pasted), npm's global folder in its home, nginx (a folder of root's for the
+projects' configs, the script the deployer changes it with, and a sudoers rule for that script and
+`systemctl reload nginx`), the journal's rotation (section 9). Then, as `bmfk`, it installs the package
 and asks about the deployer itself: port, folders, the first users and their rights, allowed addresses, the public
 `https://` address, Telegram. At the end it writes the deployer's nginx site and offers `certbot`.
 
@@ -52,13 +53,16 @@ kind of deployer instead.
 | who may do what | `~/.bmfk/<name>/setup/setup.json` (`{{cli}} setup-config`) |
 | one config per project | `~/.bmfk/<name>/projects/<project>.json` (`{{cli}} project-config`) |
 | the deploy journal, reviews, proposals from the hub | `projects/.audit/`, `projects/.review/`, `projects/.pending/` |
+| 2FA of the review page and the hub, and the key it is encrypted with | `projects/.review/reviewers-2fa.json`, `projects/.review/2fa.key` |
+| which blue-green slot is live | `projects/<project>_state_.json` |
 | the systemd unit | `~/.config/systemd/user/bmfk-<name>.service` |
 | the package (its code) | `~/.npm-global/lib/node_modules/{{pkg}}` |
 | each project's data (metrics, threats, secrets file) | `~/.bmfk/<project>/` |
 | the projects' code | inside the deploy roots, e.g. `/var/node/<project>` |
-| nginx configs the deployer writes | e.g. `/etc/nginx/node-projects/` |
+| nginx configs of the projects | e.g. `/etc/nginx/node-projects/`, root's |
+| the script the deployer changes them with | `/usr/local/sbin/bmfk-nginx-bmfk`, root's; the sudo rule: `/etc/sudoers.d/bmfk-bmfk-nginx` |
 
-All of these belong to the deployer's user, with mode `600`/`700` where they hold secrets.
+All but the last two belong to the deployer's user, with mode `600`/`700` where they hold secrets.
 
 ## 3. Work as the deployer's user
 
@@ -102,6 +106,17 @@ It installs the new version, restarts the deployer and checks that it answers ag
 copy of `{{pkg}}` (in their `node_modules`) until their next deploy. Avoid updating in the middle of a deploy: the
 restart cuts it short.
 
+**From a version before 1.7.1**, two things are done once by hand:
+
+```bash
+sudo npx {{pkg}} nginx-init       # as an admin: the nginx configs become root's
+npx {{cli}} encrypt-2fa           # as bmfk, once the projects run 1.7.1 or later too: older 2FA secrets
+```
+
+Both show first what they will do. Why: [nginx and root](/docs/deployer#nginx-and-root),
+[2FA secrets on the disk](/docs/authentication#2fa-secrets-on-the-disk). Until then everything works as before, with a
+warning at the start.
+
 ## 6. Stop and start
 
 ```bash
@@ -135,6 +150,11 @@ restart cuts it short.
 | the deployer doesn't start: `deploy_roots is required` | `{{cli}} setup-config` → `b` |
 | `deployer-init` refuses: Node is inside a home folder | Node from nvm: install it for the whole system |
 | `EACCES` on a deployer file | the file is another user's: run as its owner |
+| `Can't write nginx configs to …` (48), or a `SECURITY` warning about that folder at the start | root's script isn't installed: `sudo npx {{pkg}} nginx-init` |
+| `activate`: the slot was never deployed or its deploy failed (74), nothing listens on its port (75) | deploy the slot again; look at its log: `{{cli}} ps log shop-green` |
+| `It isn't known which slot is live` (45) | the project's `_state_.json` is damaged or gone: [write it again](/docs/blue-green#which-slot-is-live) |
+| `the 2FA secret … can't be decrypted` in the log | `2fa.key` is missing or another one: restore it from the backup, or [reset 2FA](/docs/authentication#3-reset-a-users-2fa-lost-phone) |
+| a change of a project config does nothing | the log says why: the file can't be read, or two files have the same `name` |
 | an old `/var/node/deployer` (with `bin/Main.js`) | a deployer from before 1.5.2. Check `ps list` that the new one runs, then stop the old unit and archive the folder |
 
 ## 9. Logs: keep, rotate, ship

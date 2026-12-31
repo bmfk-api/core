@@ -1,12 +1,15 @@
-import { DBAdapterOptions, IDBBulkQuery, IDBError, IDBQuery, IDBQueryField, IDBResult, IDBStatFrame } from "../DBService";
+import { DBAdapterOptions, IDBBulkQuery, IDBError, IDBQuery, IDBQueryField, IDBResult, IDBStatFrame, IDBTlsOptions } from "../DBService";
 import { IDBAdapter, } from "./IDBAdapter";
 import { isDBField, looksLikeFieldOptions } from "./DBField";
 import mysql from 'mysql2/promise';
 import fs from 'fs';
+import net from 'net';
+import crypto from 'crypto';
 import { logDB, logCrit, logError, logInfo, logWarn, LogService } from "../LogService";
 import DefaultErrors from "../structures/DefaultErrors";
 import path from "path";
 import { MonitorService, S_STAT_REGISTRATE_SQL_REQUEST } from "../MonitorService";
+import { sqlContext } from "../helper/SqlText";
 import { YYYYMMDDHH } from "../helper/YYYYMMDDHH";
 
 interface ITransaction {
@@ -14,6 +17,11 @@ interface ITransaction {
     timestamp: number,
     conn: mysql.PoolConnection,
     queries: { sql: string, status: string }[]
+    // Set when a commit or a rollback starts: nothing else may use or end it from then on (the timeout timer and a
+    // commit could otherwise both end it and release its connection twice).
+    closing?: boolean
+    // Its connection is back in the pool (or destroyed).
+    done?: boolean
 }
 
 
@@ -55,6 +63,77 @@ export class MysqlAdapter implements IDBAdapter {
 
     statFrames: Map<number, IDBStatFrame> = new Map();
 
+    // What the server reports for the current pool's connections (ssl set and a connection made).
+    tlsStatus: { version: string, cipher: string } | null = null;
+
+    static isLoopback(host: string | undefined): boolean {
+        const h = String(host ?? "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+        return h === "localhost" || h === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+    }
+
+    /**
+     * The `ssl` of mysql2 for the options, null without TLS. Throws on a configuration that can't be checked: the
+     * server's certificate is always verified, chain and name (mysql2 checks the name only with `verifyIdentity`,
+     * and never for an IP address — after the handshake would be too late, the password is already sent).
+     * Files are read on every call, so a renewed certificate is taken with the next pool.
+     */
+    static tlsConfig(o: Pick<DBAdapterOptions, "host" | "ssl">): { ssl: Record<string, unknown>, summary: string } | null {
+        const t = o.ssl as unknown;
+        if (t === undefined || t === null || t === false) return null;
+        if (t !== true && (typeof t !== "object" || Array.isArray(t)))
+            throw new Error(`MySQL "ssl": true, or { ca, cert, key, minVersion }`);
+        const opt = (t === true ? {} : t) as IDBTlsOptions & Record<string, unknown>;
+        const known = new Set(["ca", "cert", "key", "minVersion"]);
+        for (const k of Object.keys(opt)) {
+            if (known.has(k)) continue;
+            if (k === "rejectUnauthorized" || k === "verifyIdentity")
+                throw new Error(`MySQL "ssl.${k}": not an option — the server's certificate is always checked; give its CA in "ssl.ca"`);
+            throw new Error(`MySQL "ssl.${k}": unknown option (ca, cert, key, minVersion)`);
+        }
+        if (net.isIP(String(o.host ?? "").replace(/^\[|\]$/g, "")))
+            throw new Error(`MySQL "ssl" with host "${o.host}": the server's certificate is checked against a name, not an IP address — `
+                + `set "host" to the name in its certificate (add it to /etc/hosts when there is no DNS name)`);
+        const minVersion = opt.minVersion ?? "TLSv1.2";
+        if (minVersion !== "TLSv1.2" && minVersion !== "TLSv1.3")
+            throw new Error(`MySQL "ssl.minVersion": "TLSv1.2" or "TLSv1.3"`);
+        if (!!opt.cert !== !!opt.key)
+            throw new Error(`MySQL "ssl": "cert" and "key" go together (a client certificate)`);
+
+        // PEM text, or an absolute path to a file holding it. Never the content in an error.
+        const pem = (v: unknown, what: string): { text: string, from: string } => {
+            if (typeof v !== "string" || !v.trim()) throw new Error(`MySQL "ssl.${what}": PEM text or an absolute file path`);
+            if (/-----BEGIN [A-Z0-9 ]+-----/.test(v)) return { text: v, from: "inline" };
+            if (!path.isAbsolute(v)) throw new Error(`MySQL "ssl.${what}": "${v}" is neither PEM nor an absolute path`);
+            let text: string;
+            try { text = fs.readFileSync(v, "utf-8"); }
+            catch (e: any) { throw new Error(`MySQL "ssl.${what}": can't read ${v} (${e?.code ?? e?.message ?? e})`); }
+            if (!/-----BEGIN [A-Z0-9 ]+-----/.test(text)) throw new Error(`MySQL "ssl.${what}": ${v} holds no PEM`);
+            return { text, from: v };
+        };
+        const ssl: Record<string, unknown> = { minVersion, rejectUnauthorized: true, verifyIdentity: true };
+        let caFrom = "Node's built-in CAs";
+        if (opt.ca !== undefined) {
+            const list = (Array.isArray(opt.ca) ? opt.ca : [opt.ca]).map((v, i) => pem(v, Array.isArray(opt.ca) ? `ca[${i}]` : "ca"));
+            if (!list.length) throw new Error(`MySQL "ssl.ca": empty`);
+            for (const [i, c] of list.entries()) {
+                try { new crypto.X509Certificate(c.text); }
+                catch { throw new Error(`MySQL "ssl.ca${list.length > 1 ? `[${i}]` : ""}": not a certificate (${c.from})`); }
+            }
+            ssl.ca = list.map(c => c.text);
+            caFrom = list.map(c => c.from).join(", ");
+        }
+        if (opt.cert) {
+            const cert = pem(opt.cert, "cert"), key = pem(opt.key, "key");
+            let x509: crypto.X509Certificate, keyObject: crypto.KeyObject;
+            try { x509 = new crypto.X509Certificate(cert.text); } catch { throw new Error(`MySQL "ssl.cert": not a certificate (${cert.from})`); }
+            try { keyObject = crypto.createPrivateKey(key.text); }
+            catch { throw new Error(`MySQL "ssl.key": not an unencrypted private key (${key.from})`); }
+            if (!x509.checkPrivateKey(keyObject)) throw new Error(`MySQL "ssl": "key" does not belong to "cert"`);
+            ssl.cert = cert.text;
+            ssl.key = key.text;
+        }
+        return { ssl, summary: `TLS ${minVersion}+, server certificate checked (name and chain; CA: ${caFrom})${opt.cert ? ", client certificate" : ""}` };
+    }
 
     constructor(options: DBAdapterOptions) {
         this.options = options;
@@ -62,8 +141,50 @@ export class MysqlAdapter implements IDBAdapter {
             this.maxTransactionWaitTime = options.maxTransactionWaitTime;
     }
 
-    escape(value: string): string{
-        return mysql.escape(value)   
+    escape(value: unknown): string {
+        return MysqlAdapter.escapeValue(value, this.options?.timezone);
+    }
+
+    /**
+     * A value as a MySQL literal — one rule for `fields`, nested fields and `DBService.escape()`. null and undefined
+     * are NULL, an array is a list for `IN (…)` (each element by the same rule), any other object is its JSON as a
+     * string. Never `column = value` pairs, as the driver writes an object by default: a request's { "password": 1 }
+     * would turn `password = @password` into `password = `password` = 1`, true for every row.
+     */
+    static escapeValue(value: unknown, timezone?: string): string {
+        if (value === null || value === undefined) return "NULL";
+        if (value instanceof Set) value = [...value];
+        if (Array.isArray(value))
+            return value.map(v => Array.isArray(v) || v instanceof Set ? `(${MysqlAdapter.escapeValue(v, timezone)})` : MysqlAdapter.escapeValue(v, timezone)).join(", ");
+        if (value instanceof Date)
+            return mysql.escape(timezone ? MysqlAdapter.dateText(value, timezone) : value);
+        if (typeof value === "object" && !(value instanceof Uint8Array))
+            value = JSON.stringify(value);
+        return mysql.escape(value as string, true);
+    }
+
+    /** "YYYY-MM-DD HH:MM:SS" of a date in UTC ("Z", the default), in the process's zone ("local") or at an offset ("+03:00"). */
+    static dateText(date: Date, timezone = "Z"): string {
+        const ms = date.getTime();
+        if (Number.isNaN(ms)) throw new Error("an invalid Date can't be written to the database");
+        const m = /^([+-])(\d\d):(\d\d)$/.exec(timezone);
+        const offset = m ? (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) : timezone === "local" ? -date.getTimezoneOffset() : 0;
+        const text = new Date(ms + offset * 60_000).toISOString();
+        if (!/^\d{4}-/.test(text)) throw new Error("a Date outside the years 0–9999 can't be written to the database");
+        return text.slice(0, 19).replace("T", " ");
+    }
+
+    /** Throws on a `timezone` MySQL and the driver would not both take the same way. */
+    static checkTimezone(timezone: unknown) {
+        if (timezone === undefined || timezone === "local" || timezone === "Z") return;
+        if (typeof timezone !== "string" || !/^(?:[+-](?:0\d|1[0-3]):[0-5]\d|\+14:00)$/.test(timezone))
+            throw new Error(`MySQL "timezone": "Z" (UTC), "local" or an offset like "+03:00"`);
+    }
+
+    // Whether the process's own zone is ever off UTC (London is, in summer).
+    static processOffUtc(): boolean {
+        const year = new Date().getFullYear();
+        return [0, 6].some(month => new Date(year, month, 1).getTimezoneOffset() !== 0);
     }
 
     stat(){
@@ -144,6 +265,14 @@ export class MysqlAdapter implements IDBAdapter {
             }
         }
 
+        // A TLS setting that can't work stops the start here, instead of a retry loop below.
+        if (!MysqlAdapter.tlsConfig(this.options) && this.options.host && !MysqlAdapter.isLoopback(this.options.host))
+            logWarn("MysqlAdapter", `MySQL at ${this.options.host} without TLS: the data crosses the network in clear, and whoever is on the path can take the password — set "ssl"`);
+        MysqlAdapter.checkTimezone(this.options.timezone);
+        if (!this.options.timezone && MysqlAdapter.processOffUtc())
+            logWarn("MysqlAdapter", `Dates in "fields" are written in UTC but read back in the process's time zone (${Intl.DateTimeFormat().resolvedOptions().timeZone}), `
+                + `so a date read back is off by the difference. Run the process with TZ=UTC, or set "timezone" ("Z" for UTC: used to write, to read and for the session, NOW() included)`);
+
         // setup process exit handlers interrupt (ctrl+c)
         this.serviceStarted = false;
         let poolCreated: boolean = false;
@@ -166,17 +295,24 @@ export class MysqlAdapter implements IDBAdapter {
             acquiredPoolConnections:this.acquiredPoolConnections,
             lastSuccessAt:this.lastSuccessQueryTime,
             lastConnectionErrorAt:this.lastConnectionErrorAt,
-            lastConnectionError:this.lastConnectionError
+            lastConnectionError:this.lastConnectionError,
+            tls:this.tlsStatus
         }
     }
 
-    // A failure to reach the database (not a failed query): its code, or null.
+    // A failure to reach the database (not a failed query): its code, or null. By the code only: the text of a query's
+    // error quotes the values, and "ECONNREFUSED" in a user's comment is not a lost database.
     static connectionFailure(e: any): string | null {
-        const code = String(e?.code ?? ""), text = `${e?.message ?? e}`;
-        if (/^(ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|PROTOCOL_\w+|ER_ACCESS_DENIED_ERROR|ER_CON_COUNT_ERROR|NO_POOL)$/.test(code))
+        const code = String(e?.code ?? "");
+        if (/^(ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|EPIPE|PROTOCOL_\w+|ER_ACCESS_DENIED_ERROR|ER_CON_COUNT_ERROR|NO_POOL)$/.test(code))
             return code;
-        const m = /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|PROTOCOL_[A-Z_]+/.exec(text);
-        return m ? m[0] : text.includes("closed state") ? "CLOSED" : null;
+        // The two errors mysql2 gives without a code: the connection was closed under us.
+        return !code && /^Can't (?:add new command when connection is|write) in closed state$/.test(String(e?.message ?? "")) ? "CLOSED" : null;
+    }
+
+    // The pool itself is no good any more: a new one is made.
+    private static poolIsDead(e: any): boolean {
+        return /^(?:ECONNREFUSED|PROTOCOL_\w+|CLOSED)$/.test(MysqlAdapter.connectionFailure(e) ?? "");
     }
 
     private markConnectionFailure(e: any): boolean {
@@ -185,6 +321,15 @@ export class MysqlAdapter implements IDBAdapter {
         this.lastConnectionErrorAt = Date.now();
         this.lastConnectionError = code;
         return true;
+    }
+
+    /** Rolls back the transactions open longer than maxTransactionWaitTime; one being committed is left to the commit. */
+    async rollbackExpired(now = Date.now()) {
+        for (const trx of [...this.transactions]) {
+            if (trx.closing || now - trx.timestamp <= this.maxTransactionWaitTime) continue;
+            logError(`Transaction ${trx.id} open longer than ${this.maxTransactionWaitTime} ms: rolled back, its connection released`);
+            await this.rollbackTransaction(trx);
+        }
     }
 
     isCleanupRunning = false;
@@ -200,23 +345,7 @@ export class MysqlAdapter implements IDBAdapter {
 
             this.isCleanupRunning = true;
             try{
-            // check transactions
-            const now = Date.now();
-            const count = this.transactions.length;
-            const removedIDs: number[] = [];
-
-            for (let i of this.transactions) {
-                if (now - i.timestamp > this.maxTransactionWaitTime) {
-                    logError("Release transaction connection due to timeout")
-                    await this.rollbackTransaction(i, true);
-                    removedIDs.push(i.id)
-                }
-            }
-
-            this.transactions = this.transactions.filter(i => !removedIDs.includes(i.id))
-
-            if (this.options.debug && count - this.transactions.length > 0)
-                logDB("Removed: ", count - this.transactions.length)
+            await this.rollbackExpired();
 
             // PING SERVER
             if (this.pool && Date.now() - this.lastSuccessQueryTime > this.pingInterval) {
@@ -282,7 +411,14 @@ export class MysqlAdapter implements IDBAdapter {
 
     private async createPool(): Promise<boolean> {
 
-        const opt = {
+        let tls: ReturnType<typeof MysqlAdapter.tlsConfig>;
+        try { tls = MysqlAdapter.tlsConfig(this.options); }
+        catch (e: any) {
+            logCrit("MysqlAdapter", `Can't connect to MySQL: ${e?.message ?? e}`);
+            return false;
+        }
+
+        const opt: Record<string, unknown> = {
             host: this.options.host
             , user: this.options.user
             , password: this.options.password
@@ -290,7 +426,8 @@ export class MysqlAdapter implements IDBAdapter {
             , port: this.options.port
             , connectionLimit: this.options.connectionLimit
             , queueLimit: this.options.queueLimit ?? 50
-            , multipleStatements: true
+            // One statement per query: an injection, should there ever be one, can't add statements of its own.
+            , multipleStatements: this.options.multipleStatements === true
 
             , enableKeepAlive: true
             , keepAliveInitialDelay: 3 * 1000
@@ -298,7 +435,14 @@ export class MysqlAdapter implements IDBAdapter {
             , idleTimeout: 1000 * 60 * 5
         }
 
-        logDB("${MysqlAdapter.js}", "Connecting to mysql: \n " + JSON.stringify({ ...opt, password: "****" }, null, "\t"))
+        // The key and certificates stay out of the log: only where they come from.
+        logDB("${MysqlAdapter.js}", "Connecting to mysql: \n " + JSON.stringify({ ...opt, password: "****", ssl: tls ? tls.summary : false }, null, "\t"))
+        if (tls) opt.ssl = tls.ssl;
+        // Without TLS, MySQL 8 takes the password encrypted with a key it sends itself, and mysql2 asks for that key only
+        // when allowed. On this machine nobody can swap it; for another host init() has warned (its password can be taken).
+        else opt.allowPublicKeyRetrieval = true;
+        if (this.options.timezone) opt.timezone = this.options.timezone;
+        this.tlsStatus = null;
 
         // The old pool closes in the background: waiting for it here would keep every query on a
         // closed pool for as long as one of its connections hangs.
@@ -319,7 +463,7 @@ export class MysqlAdapter implements IDBAdapter {
         */
 
         try {
-            this.pool = mysql.createPool(opt);
+            this.pool = mysql.createPool(opt as mysql.PoolOptions);
             this.poolCreatedAt = Date.now();
         } catch (e) {
             logCrit("MysqlAdapter", "Can't connect to MYSQL! " + e)
@@ -349,6 +493,27 @@ export class MysqlAdapter implements IDBAdapter {
         if (res.error) {
             logCrit("MysqlAdapter", "pool -> check connection livenes was failed: " + res.error.message)
             return false;
+        }
+
+        if (tls) {
+            // mysql2 refuses a server without TLS; what the server itself reports is the evidence it is on.
+            let version = "", cipher = "";
+            try {
+                const [rows] = await this.pool!.query("SHOW SESSION STATUS WHERE Variable_name IN ('Ssl_version', 'Ssl_cipher')");
+                for (const r of rows as any[]) {
+                    if (r.Variable_name === "Ssl_version") version = String(r.Value ?? "");
+                    if (r.Variable_name === "Ssl_cipher") cipher = String(r.Value ?? "");
+                }
+            } catch (e: any) {
+                logCrit("MysqlAdapter", `Can't read the TLS status of the connection: ${e?.message ?? e}`);
+                return false;
+            }
+            if (!version || !cipher) {
+                logCrit("MysqlAdapter", "MySQL reports the connection is not encrypted although \"ssl\" is set — refusing it");
+                return false;
+            }
+            this.tlsStatus = { version, cipher };
+            logInfo("MysqlAdapter", `MySQL over ${version} (${cipher}); ${tls.summary}`);
         }
 
         return true;
@@ -532,6 +697,9 @@ export class MysqlAdapter implements IDBAdapter {
         if (request.queued) {
             conn = await this.getConnection();
             if (isError(conn)) {
+                // Not one of them ran: a throwable item throws, as it would have on its own.
+                if (request.bulk.some(i => i.throwable))
+                    this.notRun({ throwable: true }, conn, executionStartTime);
                 for (let i of request.bulk)
                     results.push({
                         data: null, error: conn,
@@ -544,36 +712,36 @@ export class MysqlAdapter implements IDBAdapter {
             }
         }
 
-        for (let i of request.bulk) {
+        try {
+            for (let i of request.bulk) {
 
-            // execute one by one
-            if (request.queued && conn) {
-                const response = await this.query({
+                // execute one by one
+                if (request.queued && conn) {
+                    const response = await this.query({
+                        query: i.query,
+                        fields: i.fields,
+                        throwable: i.throwable,
+                    }, conn)
+                    results.push(response);
+                    continue;
+                }
+
+                // execute all at once
+                queries.push(this.query({
                     query: i.query,
                     fields: i.fields,
                     throwable: i.throwable,
-                }, conn)
-                results.push(response);
-                continue;
+                }))
             }
 
-            // execute all at once
-            queries.push(this.query({
-                query: i.query,
-                fields: i.fields,
-                throwable: i.throwable,
-            }))
-        }
-
-        if (queries && queries.length > 0) {
-            const responses = await Promise.all(queries);
-            for (let i of responses)
-                results.push(i)
-        }
-
-        if (conn) {
-            this.finalizeConnection(conn);
-            conn = null;
+            if (queries && queries.length > 0) {
+                const responses = await Promise.all(queries);
+                for (let i of responses)
+                    results.push(i)
+            }
+        } finally {
+            // Also when a throwable item throws: the connection would otherwise never go back to the pool.
+            if (conn) this.finalizeConnection(conn);
         }
 
         return results;
@@ -625,7 +793,7 @@ export class MysqlAdapter implements IDBAdapter {
 
         } catch (e) {
             // recreate pool, connection error
-            if (!this.closing && this.markConnectionFailure(e) && (`${e}`.indexOf('ECONNREFUSED') !== -1 || `${e}`.indexOf("PROTOCOL_")!==-1 || `${e}`.includes("closed state"))){
+            if (!this.closing && this.markConnectionFailure(e) && MysqlAdapter.poolIsDead(e)){
                 logError("Connection looks dead, recreating pool 2")
                 this.recreatePool();
             }
@@ -647,14 +815,49 @@ export class MysqlAdapter implements IDBAdapter {
     // so would every request.
     private acquire(pool: mysql.Pool): Promise<mysql.PoolConnection> {
         const ms = this.options.acquireTimeout ?? 30_000;
-        if (!(ms > 0)) return pool.getConnection();
+        const got = pool.getConnection().then(c => this.prepareSession(c));
+        if (!(ms > 0)) return got;
         return new Promise((resolve, reject) => {
             let late = false;
             const timer = setTimeout(() => { late = true; reject(new Error(`ACQUIRE_TIMEOUT: no free database connection in ${ms} ms`)); }, ms);
-            pool.getConnection().then(
+            got.then(
                 c => { clearTimeout(timer); if (late) c.release(); else resolve(c); },
                 e => { clearTimeout(timer); if (!late) reject(e); });
         });
+    }
+
+    // Connections whose session is set up: once per connection, not per query.
+    private sessionsReady = new WeakSet<object>();
+    private sqlModeWarned = false;
+
+    /**
+     * Before a connection's first query. Values are escaped with "\\", which MySQL reads as an ordinary character when
+     * sql_mode has NO_BACKSLASH_ESCAPES: a value could then close its own quotes. The server's mode is read, and that
+     * one is switched off for our session. With `timezone` the session gets it too, so NOW() and TIMESTAMP columns
+     * agree with the dates written and read. A connection where any of this fails is dropped, never used.
+     */
+    private async prepareSession(conn: mysql.PoolConnection): Promise<mysql.PoolConnection> {
+        const core: object = (conn as any).connection ?? conn;
+        if (this.sessionsReady.has(core)) return conn;
+        try {
+            const [rows] = await conn.query("SELECT @@SESSION.sql_mode AS sql_mode") as any;
+            const modes = String(rows?.[0]?.sql_mode ?? "").split(",").filter(m => /^\w+$/.test(m));
+            if (modes.includes("NO_BACKSLASH_ESCAPES")) {
+                await conn.query(`SET SESSION sql_mode = '${modes.filter(m => m !== "NO_BACKSLASH_ESCAPES").join(",")}'`);
+                if (!this.sqlModeWarned)
+                    logWarn("MysqlAdapter", "The server's sql_mode has NO_BACKSLASH_ESCAPES: switched off for this service's connections, values are escaped with backslashes");
+                this.sqlModeWarned = true;
+            }
+            const timezone = this.options.timezone;
+            if (timezone && timezone !== "local")
+                await conn.query(`SET SESSION time_zone = '${timezone === "Z" ? "+00:00" : timezone}'`);
+        } catch (e) {
+            logError("MysqlAdapter", `Can't set up a new database connection, dropping it: ${(e as any)?.message ?? e}`);
+            this.destroyConnection(conn);
+            throw e;
+        }
+        this.sessionsReady.add(core);
+        return conn;
     }
 
     withTimeout<T>(promise: Promise<T>, ms: number,query:string): Promise<T> {
@@ -681,12 +884,24 @@ export class MysqlAdapter implements IDBAdapter {
     }
 
   
+    // A query that never reached the database (no connection, no transaction): with `throwable` it throws, like
+    // one the database refused — the caller must never mistake it for done.
+    private notRun(request: { throwable?: boolean, onErrorText?: string }, error: IDBError, started: number): IDBResult {
+        if (request.throwable) {
+            logError(`DB query not run: ${error.code} — ${error.message}`);
+            throw { ...DefaultErrors.DB_ERROR, ...(request.onErrorText ? { message: request.onErrorText } : {}), stack: error };
+        }
+        return { data: null, error, execution: { started_at: started, finished_at: Date.now() } };
+    }
+
     async query(request: IDBQuery, conn?: mysql.PoolConnection): Promise<IDBResult> {
 
         let executionStartTime = Date.now()
 
-        const query = this.prepareQuery(request);
+        const { query, shape } = this.buildQuery(request);
         const isPing = query.trim().toLowerCase() === "select 1";
+        // For the statistics: the query without the values of its fields.
+        const statQuery = shape.replace(/\?+/g, "?");
         if (this.options.debug || request.debug) {
             if (!isPing)
                 logDB(LogService.sanitizeSql(query))
@@ -707,21 +922,24 @@ export class MysqlAdapter implements IDBAdapter {
             }
         }
 
+        // A query in a transaction that is gone (rolled back on timeout, or after a failed query) or being ended
+        // must not run, and must not look like it did.
+        if (request.transactionID) {
+            const open = this.transactions.find(i => i.id === request.transactionID);
+            if (!open || open.closing)
+                return this.notRun(request, open ? MysqlAdapter.trxClosed(open, query) : {
+                    code: "NO_TRX", errno: 100004, fatal: true, sql: query, name: "NO_TRX", isDuplicateError: false,
+                    message: `Transaction ${request.transactionID} not found: it was rolled back (timeout or a failed query) or ended`,
+                }, executionStartTime);
+        }
+
         let doCloseConnection = false;
         if (!conn) {
             doCloseConnection = true;
-            conn = await this.getConnection(request.transactionID ?? -1) as mysql.PoolConnection;
-            if (isError(conn)) {
-                
-                return {
-                    data: null,
-                    error: conn,
-                    execution: {
-                        started_at: executionStartTime,
-                        finished_at: Date.now()
-                    }
-                }
-            }
+            const got = await this.getConnection(request.transactionID ?? -1);
+            if (isError(got))
+                return this.notRun(request, got, executionStartTime);
+            conn = got;
         }
 
 
@@ -731,18 +949,15 @@ export class MysqlAdapter implements IDBAdapter {
 
         try {
 
-            
-            let result=null;
-            if(this.options.maxQueryTimeout && this.options.maxQueryTimeout>0)
-                result = await this.withTimeout(conn.query(query),this.options.maxQueryTimeout,query)
-            else{
-                result = await conn.query(query);
-            }
+            // The count too: it has no LIMIT, so it is the slower one of the two.
+            const limit = this.options.maxQueryTimeout ?? 0, on = conn;
+            const run = (sql: string) => limit > 0 ? this.withTimeout(on.query(sql), limit, sql) : on.query(sql);
+            const result = await run(query);
 
             let total = null;;
             if(request.calculateCount){
-               
-                const cres = await conn.query(this.prepareCountQuery(query));
+
+                const cres = await run(this.prepareCountQuery(query, shape));
                               
                 if(cres && cres[0]){
                     // result
@@ -765,14 +980,14 @@ export class MysqlAdapter implements IDBAdapter {
 
             const finishedAt = Date.now();
             if (!isPing) {
-                S_STAT_REGISTRATE_SQL_REQUEST.invoke({success:true, query, db:this.dbid, ms:finishedAt - executionStartTime})
-                this.collectStat(query, finishedAt - executionStartTime, false);
+                S_STAT_REGISTRATE_SQL_REQUEST.invoke({success:true, query:statQuery, db:this.dbid, ms:finishedAt - executionStartTime})
+                this.collectStat(statQuery, finishedAt - executionStartTime, false);
             }
 
             return {
                 data: result[0],
                 error: null,
-                total: total ? total : undefined,
+                total: total ?? undefined,
                 execution: {
                     started_at: executionStartTime,
                     finished_at: finishedAt
@@ -782,8 +997,8 @@ export class MysqlAdapter implements IDBAdapter {
         } catch (e) {
 
             if (!isPing) {
-                S_STAT_REGISTRATE_SQL_REQUEST.invoke({success:false, query, db:this.dbid, ms:Date.now() - executionStartTime})
-                this.collectStat(query, Date.now() - executionStartTime, true);
+                S_STAT_REGISTRATE_SQL_REQUEST.invoke({success:false, query:statQuery, db:this.dbid, ms:Date.now() - executionStartTime})
+                this.collectStat(statQuery, Date.now() - executionStartTime, true);
             }
 
             const timedOut = (e as any)?.code === "TIME_OUT";
@@ -815,8 +1030,15 @@ export class MysqlAdapter implements IDBAdapter {
              if(trx)
                 trx.queries.push({sql:LogService.sanitizeSql(query),status:error.code})
 
+            // MySQL may have rolled back the whole transaction, not only this statement. Left open here, the next
+            // queries would run outside any transaction, each committed at once, and the commit would "succeed".
+            if (trx && !trx.closing && !trx.done && await this.serverEndedTransaction(trx, e)) {
+                logError("MysqlAdapter", `Transaction ${trx.id} was rolled back by the server (${error.code}): its other queries and the commit get NO_TRX`);
+                await this.rollbackTransaction(trx);
+            }
+
             // recreate pool, connection error
-            if (!this.closing && (`${e}`.indexOf('ECONNREFUSED') !== -1 || `${e}`.indexOf("PROTOCOL_")!==-1 || error.message.includes("closed state"))){
+            if (!this.closing && MysqlAdapter.poolIsDead(e)){
                 logError("Connection looks dead, recreating pool 1")
                 this.recreatePool();
             }
@@ -850,6 +1072,19 @@ export class MysqlAdapter implements IDBAdapter {
 
 
 
+    // After a failed query: whether the server has ended the transaction. A deadlock always does; a lock wait timeout
+    // only with innodb_rollback_on_timeout, so the server is asked (any answer carries the session's status).
+    private async serverEndedTransaction(trx: ITransaction, e: any): Promise<boolean> {
+        const errno = Number(e?.errno);
+        if (errno === 1213) return true;
+        if (errno !== 1205) return false;
+        try {
+            await this.withTimeout(trx.conn.query("DO 0"), 10_000, "DO 0");
+            const status = (trx.conn as any).connection?.serverStatus;
+            return typeof status === "number" && (status & 1) === 0;   // SERVER_STATUS_IN_TRANS
+        } catch { return true; }
+    }
+
     // Our timeout only stops waiting; the server keeps executing. KILL QUERY (from another
     // connection) ends the statement but keeps the connection — allowed for one's own threads.
     killQuery(conn: mysql.PoolConnection) {
@@ -881,11 +1116,21 @@ export class MysqlAdapter implements IDBAdapter {
     // re-scanned values already inserted, so a value containing "@otherField" (or a "$`"
     // replacement pattern) could break out of its quotes — SQL injection.
     prepareQuery(request: IDBQuery): string {
+        return this.buildQuery(request).query;
+    }
+
+    /**
+     * The SQL, and its `shape`: the same text, character for character, with every escaped value filled with "?".
+     * Whatever is decided by reading the SQL (the default LIMIT, the count query, the statistics) reads the shape, so
+     * a value can't change it: "limit" or "order by" in a user's text is not SQL.
+     */
+    private buildQuery(request: IDBQuery): { query: string, shape: string } {
 
         const template = request.query;
         const fields = request.fields;
         const values = new Map<string, string>();
-        const parsedFields: IDBQueryField[] = [];
+        const shapes = new Map<string, string>();
+        const parsedFields: { field: IDBQueryField, sql: string, shape: string }[] = [];
 
         if (fields) {
             for (let i in fields) {
@@ -913,56 +1158,102 @@ export class MysqlAdapter implements IDBAdapter {
                 if (!queryField.name)
                     queryField.name = name.replaceAll("`", '').replaceAll('\"', "").replaceAll('\'', "")
 
-                const parsed = MysqlAdapter.prepareQueryFieldValue(queryField);
-                values.set(name, parsed + "");
+                const parsed = MysqlAdapter.renderField(queryField, this.options?.timezone);
+                values.set(name, parsed.sql);
+                shapes.set(name, parsed.shape);
                 if (!queryField.name.startsWith("$__"))
-                    parsedFields.push(queryField);
+                    parsedFields.push({ field: queryField, ...parsed });
             }
         }
 
         // Column lists are built from field names, which may come from request data — always
         // quoted, so a name can't carry SQL.
-        const column = (f: IDBQueryField) => MysqlAdapter.quoteIdentifier(f.name ?? "");
-        const macro = (name: string, build: () => string) => {
+        type Parsed = typeof parsedFields[number];
+        const column = (f: Parsed) => MysqlAdapter.quoteIdentifier(f.field.name ?? "");
+        const macro = (name: string, build: (value: (f: Parsed) => string) => string) => {
             // A field with the same name wins, as before.
-            if (!values.has(name) && template.indexOf("@" + name) !== -1)
-                values.set(name, build());
+            if (values.has(name) || template.indexOf("@" + name) === -1) return;
+            values.set(name, build(f => f.sql));
+            shapes.set(name, build(f => f.shape));
         };
+        const inserted = parsedFields.filter(f => !f.field.ignoreInInsert);
 
-        macro("fields", () => parsedFields.filter(f => !f.ignoreInInsert).map(column).join(","));
+        macro("fields", () => inserted.map(column).join(","));
         if (template.indexOf("@fields") !== -1)
-            macro("values", () => parsedFields.filter(f => !f.ignoreInInsert).map(f => f.__parsedValue).join(","));
-        macro("insert", () => {
-            const list = parsedFields.filter(f => !f.ignoreInInsert);
-            return `(${list.map(column).join(",")}) VALUES (${list.map(f => f.__parsedValue).join(",")})`;
-        });
-        macro("onupdate", () => parsedFields.filter(f => !f.ignoreInUpdate).map(f => column(f) + ' = ' + f.__parsedValue).join(" , "));
-        macro("onduplicate", () => parsedFields.filter(f => f.useInReplace).map(f => column(f) + ' = ' + f.__parsedValue).join(" , "));
+            macro("values", value => inserted.map(value).join(","));
+        macro("insert", value => `(${inserted.map(column).join(",")}) VALUES (${inserted.map(value).join(",")})`);
+        macro("onupdate", value => parsedFields.filter(f => !f.field.ignoreInUpdate).map(f => column(f) + ' = ' + value(f)).join(" , "));
+        macro("onduplicate", value => parsedFields.filter(f => f.field.useInReplace).map(f => column(f) + ' = ' + value(f)).join(" , "));
 
         let noLimit = false;
         if (!values.has("NOLIMIT") && template.indexOf("@NOLIMIT") !== -1) {
             values.set("NOLIMIT", "");
+            shapes.set("NOLIMIT", "");
             noLimit = true;
         }
 
-        let query = MysqlAdapter.substitute(template, values);
+        // Where the two differ, there is a value in it.
+        const query = MysqlAdapter.substitute(template, values, name => values.get(name) !== shapes.get(name));
+        const shape = MysqlAdapter.substitute(template, shapes);
+        const at = noLimit ? null : MysqlAdapter.defaultLimitAt(shape);
+        if (at === null) return { query, shape };
+        const insert = (sql: string) => sql.slice(0, at) + " LIMIT 100" + sql.slice(at);
+        return { query: insert(query), shape: insert(shape) };
+    }
 
-        const tmp = query.toLowerCase();
-        if (tmp.indexOf("select") === 0 && !noLimit && tmp.indexOf("limit") === -1)
-            query += " LIMIT 100"
+    // The locking clauses that end a SELECT. Matched against the last LOCKING_TAIL_MAX characters only.
+    private static LOCKING_TAIL = (() => {
+        const part = "(?:`[^`]+`|[^\\s`.,;()'\"?]+)", name = `${part}(?:\\.${part})*`;
+        return new RegExp(`(?<!\\s)(?:\\s+(?:for\\s+(?:update|share)(?:\\s+of\\s+${name}(?:\\s*,\\s*${name})*)?(?:\\s+(?:nowait|skip\\s+locked))?|lock\\s+in\\s+share\\s+mode))+$`, "i");
+    })();
+    private static LOCKING_TAIL_MAX = 1000;
 
-        return query;
+    /**
+     * Where a SELECT without LIMIT gets its LIMIT 100, or null when it doesn't: before a locking clause (`FOR UPDATE`,
+     * `FOR SHARE`, `LOCK IN SHARE MODE`) and a final `;`, where MySQL expects it. Which queries get it: one that starts
+     * with "select" and whose own text holds no "limit" (so `credit_limit` still counts as one) — changing that would
+     * cut results short. A value never counts: the text here is the query's shape.
+     */
+    static defaultLimitAt(shape: string): number | null {
+        if (!/^select/i.test(shape) || /limit/i.test(shape)) return null;
+        let end = shape.length;
+        while (end > 0 && /\s/.test(shape[end - 1])) end--;
+        if (shape[end - 1] === ";") while (end > 0 && /[\s;]/.test(shape[end - 1])) end--;
+        else end = shape.length;
+        let last = end;
+        while (last > 0 && /\s/.test(shape[last - 1])) last--;
+        const from = Math.max(0, last - MysqlAdapter.LOCKING_TAIL_MAX);
+        const tail = MysqlAdapter.LOCKING_TAIL.exec(shape.slice(from, last));
+        return tail ? from + tail.index : end;
     }
 
     // Replaces every @name of `values` in a single pass: inserted text is never scanned again,
     // and the replacement is a function, so "$&", "$`" and the like in a value stay literal.
-    static substitute(text: string, values: Map<string, string>): string {
+    // `escaped`: which of them hold an escaped value. Those are refused where their own quotes don't protect them.
+    static substitute(text: string, values: Map<string, string>, escaped?: (name: string) => boolean): string {
         if (values.size === 0) return text;
         const names = [...values.keys()]
             .sort((a, b) => b.length - a.length)
             .map(n => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
         const regex = new RegExp("@(" + names.join("|") + ")(?=\\b|\\s|,|\\)|$)", "g");
-        return text.replace(regex, (match, name) => values.get(name) ?? match);
+        const context = sqlContext(text);
+        return text.replace(regex, (match, name, at) => {
+            const value = values.get(name) ?? match;
+            if (escaped?.(name)) MysqlAdapter.checkPlace(text, name, value, context(at));
+            return value;
+        });
+    }
+
+    // An escaped text brings its quotes. Between quotes in the query it would close them, and the rest of it would be
+    // SQL: `id = '@id'` works with 5, and finds every row with " OR 1=1 -- ". The same with "*/" in a comment, which
+    // nobody notices: the condition is commented out, its value still goes in. A number has nothing to close.
+    private static checkPlace(text: string, name: string, value: string, context: string) {
+        if (!value.includes("'")) return;
+        const problem = context === "'" ? `stands inside quotes: remove them, a value brings its own; for LIKE write CONCAT('%', @${name}, '%')`
+            : context === "`" ? "stands inside the name of a column or a table, and a value can't be a part of it: choose the name in your code"
+            : context === "/*" && value.includes("*/") ? "stands in a comment, and its value would end the comment: take it out"
+            : null;
+        if (problem) throw new Error(`REQ_DB: "@${name}" ${problem}. Query: ${LogService.sanitizeSql(text, 200)}`);
     }
 
     static quoteIdentifier(name: string): string {
@@ -975,8 +1266,8 @@ export class MysqlAdapter implements IDBAdapter {
     }
 
 
-    /** Prepare field value */
-    static prepareQueryFieldValue(field: IDBQueryField): string | number | boolean | null | undefined {
+    /** Prepare field value. A Date is written in `timezone`, by default in UTC; to the second. */
+    static prepareQueryFieldValue(field: IDBQueryField, timezone?: string): string | number | boolean | null | undefined {
         let value = field.value;
         let system = field.system;
 
@@ -985,19 +1276,18 @@ export class MysqlAdapter implements IDBAdapter {
             return "NULL"
         }
 
-        // add date in utc format — must run before the generic object→JSON branch below,
-        // otherwise a Date is JSON.stringify'd into an ISO string instead of a MySQL DATETIME
+        // Before the generic object→JSON branch below, otherwise a Date is JSON.stringify'd into an ISO string
+        // instead of a MySQL DATETIME.
         if (value instanceof Date) {
-            const utcString = value.toISOString().slice(0, 19).replace('T', ' ');
-            value = mysql.escape(utcString);
+            value = mysql.escape(MysqlAdapter.dateText(value, timezone));
         }
         else {
             if (!system && typeof value === "object") {
                 try {
                     value = JSON.stringify(value)
-                } catch (e) {
-                    logError("Can't prepare JSON object", e)
-                    value = "{}"
+                } catch (e: any) {
+                    // Nothing in its place: the row would look written, and the data would be gone.
+                    throw new Error(`REQ_DB field "${field.name}" can't be stored as JSON: ${e?.message ?? e}`);
                 }
             }
 
@@ -1016,8 +1306,8 @@ export class MysqlAdapter implements IDBAdapter {
             const nested = new Map<string, string>();
             // Every key, 0 / "" / false / null included: skipping them left "@key" in the SQL.
             for(let key in field.fields)
-                nested.set(key, mysql.escape(field.fields[key]));
-            value = MysqlAdapter.substitute(value, nested);
+                nested.set(key, MysqlAdapter.escapeValue(field.fields[key], timezone));
+            value = MysqlAdapter.substitute(value, nested, () => true);
         }
 
         field.__parsedValue = value;
@@ -1030,18 +1320,28 @@ export class MysqlAdapter implements IDBAdapter {
         return value as any;
     }
 
-  
+    // A field's SQL and its shape (see buildQuery): an escaped value is all "?", SQL from the code (system) stays, with
+    // the values nested in it as "?".
+    private static renderField(field: IDBQueryField, timezone?: string): { sql: string, shape: string } {
+        const sql = MysqlAdapter.prepareQueryFieldValue(field, timezone) + "";
+        if (!field.system) return { sql, shape: "?".repeat(sql.length) };
+        if (!field.fields || typeof field.value !== "string") return { sql, shape: sql };
+        const nested = new Map<string, string>();
+        for (const key in field.fields)
+            nested.set(key, "?".repeat(MysqlAdapter.escapeValue(field.fields[key], timezone).length));
+        return { sql, shape: MysqlAdapter.substitute(field.value, nested) };
+    }
 
 
-    prepareCountQuery(query: string): string {
+    // `shape`: the query with its values blanked out (see buildQuery), so that "order by" in a value isn't cut.
+    prepareCountQuery(query: string, shape: string = query): string {
         // 1. Очищаем запрос от частей, которые не влияют на количество строк,
         // но замедляют выполнение или могут вызвать ошибки в подзапросе.
-        let cleanQuery = query
-            // Удаляем ORDER BY (игнорируем регистр 'i', работаем со всей строкой 's')
-            .replace(/ORDER\s+BY\s+.*$/is, "")
-            // Удаляем LIMIT и OFFSET
-            .replace(/\bLIMIT\s+\d+(\s+OFFSET\s+\d+)?/is, "")
-            .trim();
+        // Удаляем ORDER BY и всё после него, затем LIMIT и OFFSET
+        const orderBy = /ORDER\s+BY\s/i.exec(shape);
+        const end = orderBy ? orderBy.index : query.length;
+        const limit = /\bLIMIT\s+(?:\d+|\?+)(?:\s*,\s*(?:\d+|\?+)|\s+OFFSET\s+(?:\d+|\?+))?/i.exec(shape.slice(0, end));
+        const cleanQuery = (limit ? query.slice(0, limit.index) + query.slice(limit.index + limit[0].length, end) : query.slice(0, end)).trim();
 
         // 2. Оборачиваем очищенный запрос в подзапрос.
         // Это универсальный способ: он корректно считает строки даже если есть GROUP BY.
@@ -1050,38 +1350,56 @@ export class MysqlAdapter implements IDBAdapter {
 
 
     // TRANSACTIONS
+    // A transaction already being committed or rolled back: the caller didn't end it, so it can't count on it.
+    static trxClosed(trx: ITransaction, sql: string): IDBError {
+        return { code: "NO_TRX", errno: 100004, fatal: true, sql, name: "NO_TRX", isDuplicateError: false,
+            message: `Transaction ${trx.id} is already being ended (rolled back on timeout, or committed)` };
+    }
+
     async commit(trx: ITransaction): Promise<IDBError | null> {
+        if (trx.closing) return MysqlAdapter.trxClosed(trx, "COMMIT");
+        trx.closing = true;
         try {
             await trx.conn.commit();
-            trx.conn.removeAllListeners();
-            trx.conn.release();
-            const trxIndex = this.transactions.indexOf(trx)
-            this.transactions.splice(trxIndex,1)
         } catch (e) {
             const err = this.createMysqlQueryError(e);
             trx.queries.push({sql:"COMMIT",status:err.code})
-            await this.rollbackTransaction(trx);
+            await this.rollbackTransaction(trx, false, true);
             return err;
         }
+        trx.queries.push({sql:"COMMIT",status:"ok"})
+        trx.done = true;
+        trx.conn.removeAllListeners();
+        trx.conn.release();
+        this.transactions = this.transactions.filter(i => i.id !== trx.id);
         return null;
     }
 
 
-    async rollbackTransaction(trx: ITransaction, donNotRemove?: boolean): Promise<IDBError | null> {
+    // `internal`: called by commit() for a commit that failed — the transaction is already marked as closing.
+    async rollbackTransaction(trx: ITransaction, donNotRemove?: boolean, internal = false): Promise<IDBError | null> {
         let err = null;
         if(!trx){
             logCrit("MysqlAdapter", "Can't rollback transaction, trx is null")
             return this.createMysqlQueryError(new Error("Transaction is null"));
         }
+        // Its connection is released once, by whoever ended it first.
+        if (trx.done) {
+            this.transactions = this.transactions.filter(i => i.id !== trx.id);
+            return null;
+        }
+        if (trx.closing && !internal) return MysqlAdapter.trxClosed(trx, "ROLLBACK");
+        trx.closing = true;
         try {
             logDB("Rollback started", trx.conn.threadId)
             // A connection that hangs would hold the cleanup timer, and everything after it, forever.
             await this.withTimeout(trx.conn.rollback(), 10_000, "ROLLBACK");
+            trx.done = true;
             trx.conn.removeAllListeners();
             trx.conn.release();
             logDB("Rollback connection released", trx.conn.threadId)
-            if (!donNotRemove && this.transactions)
-                this.transactions = this.transactions.filter(i => trx && i && i.id !== trx.id);
+            // Always out of the list (donNotRemove is ignored): an ended transaction left there would never go.
+            this.transactions = this.transactions.filter(i => i.id !== trx.id);
             if (this.options.debug)
                 logDB("Rollback complete", trx.conn.threadId)
             trx.queries.push({sql:"ROLLBACK",status:"ok"})
@@ -1091,6 +1409,7 @@ export class MysqlAdapter implements IDBAdapter {
             trx.queries.push({sql:"ROLLBACK",status:"fail"})
 
             //remove transaction from list, because connection is broken
+            trx.done = true;
             try{
              trx.conn.destroy();
             }catch(e){logCrit("MysqlAdapter", "Can't destroy broken connection", e);}

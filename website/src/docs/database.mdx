@@ -28,6 +28,9 @@ Initializer([logs, db, api, orders]);   // the database before the services that
 | `maxQueryTimeout` | none | how long a query may run; then it gets `TIME_OUT`, the server is told to stop it (`KILL QUERY`) and its connection is dropped |
 | `maxTransactionWaitTime` | 2 min | a transaction left open longer is rolled back |
 | `transactionFailReportDir` | — | a folder for reports of failed transactions |
+| `ssl` | none | TLS to the server: `true`, or `{ ca, cert, key, minVersion }` — see [TLS](#tls) |
+| `timezone` | — | the zone of dates in the database: `"Z"` (UTC), `"+03:00"` or `"local"` — see [Dates](#dates) |
+| `multipleStatements` | `false` | several statements separated by `;` in one query — see [Queries](#queries) |
 | `debug` | `false` | log every query (masked) |
 
 <Callout kind="warn" title="Set maxQueryTimeout">
@@ -35,6 +38,46 @@ Without it, a query on a connection whose network is gone waits until the operat
 socket — about 15 minutes on Linux — and holds its connection all that time. 30–60 seconds suits most APIs; a
 long report can run in a service of its own.
 </Callout>
+
+## TLS
+
+A database on another host is reached over TLS:
+
+```ts
+connection: {
+  host: "db.internal.example.com", /* … */
+  ssl: { ca: "/etc/ssl/db-ca.pem" },   // the CA that signed the server's certificate
+}
+```
+
+- **The server's certificate is always checked:** its chain, against `ca` (Node's built-in CAs with `ssl: true`),
+  and its name, against `host`. There is no option to turn the check off.
+- **`host` must be the name in the certificate,** not an IP address: a name can't be checked against an address.
+  Without a DNS name, add one to `/etc/hosts`.
+- **`ca`, `cert`, `key`** take PEM text or an absolute path to a file; files are read again whenever the pool is
+  made, so a renewed certificate is picked up without a restart. `cert` and `key` (unencrypted) are for a server
+  that requires a client certificate. `minVersion` is `"TLSv1.2"` by default; `"TLSv1.3"` is stricter.
+- **A server without TLS is refused,** and after connecting the server's own report (`Ssl_version`, `Ssl_cipher`)
+  must show the connection encrypted. The log says which version and cipher are in use; so does `poolStatus().tls`.
+- **A setting that can't work stops the start** (a file that can't be read, a key that doesn't match its
+  certificate, an IP address with `ssl`). A database on another host without `ssl` gets a warning at start.
+- **Managed databases** (Amazon RDS, Azure, Google Cloud SQL) publish their CA bundle: download it and give its path
+  in `ca`.
+
+## Dates
+
+MySQL keeps a `DATETIME` without a zone, so both sides have to agree on one. Set it once:
+
+```ts
+connection: { /* … */ timezone: "Z" }   // UTC, the best choice for a new database
+```
+
+A `Date` in `fields` is written in that zone, dates are read in it, and `NOW()` and `TIMESTAMP` columns follow it.
+`"local"` is the zone of the process.
+
+Without the option a `Date` is written in UTC but read back in the zone of the process. The two are the same only when
+the process runs in UTC (`TZ=UTC`); when it doesn't, there is a warning at the start. Before you set the option for a
+database that has data, look in which zone its dates were written.
 
 ## Queries
 
@@ -52,8 +95,21 @@ const users = r.data;
 - **Values are always escaped.** `@name` in the query becomes the value of `fields.name`, quoted for MySQL:
   strings, numbers, booleans, dates, `null`; an object or an array is stored as JSON. The values are put in
   in one pass, so a value containing `@other` or quotes stays a value.
+- **No quotes around `@name`:** a value brings its own. `WHERE id = '@id'` is refused as soon as the value is a text,
+  because it would close your quotes and the rest of it would run as SQL. For `LIKE` write
+  `name LIKE CONCAT('%', @q, '%')`.
 - **Raw SQL only from your code:** `dbField("NOW()", { system: true })`. A plain `{ value, system: true }`
   from request data is refused, so a client can't send SQL.
+- **A column the client picks** (`ORDER BY`) is a name, not a value. Let the validation model allow a few words
+  (`$__sort_values: ["date", "name"]`), take the column from a list in your code —
+  `const column = { date: "created_at", name: "name" }[req.data.sort]` — and write `ORDER BY @column` with
+  `column: dbField(column, { system: true })`.
+- **SQL built by hand** takes its values from `DBService.escape("main", value)`: a quoted literal, an array as the list for
+  `IN (…)`, an object as its JSON.
+- **One statement per query.** An injection, should there ever be one, can't add statements of its own; a second statement
+  is a syntax error. `multipleStatements: true` allows several: better on a `DBService` of its own, for migrations.
+- **`NO_BACKSLASH_ESCAPES`** in the server's `sql_mode` would make the escaping wrong, so it is switched off for the
+  service's own connections and said once in the log.
 - **`SELECT` without `LIMIT` gets `LIMIT 100`.** Add `@NOLIMIT` to the query to read everything.
 - **`throwable: true`** throws `DB_ERROR` (or `DB_DUPLICATE_ERROR`) instead of returning the error; the database's
   own message goes to the log, never to the client. `onErrorText` / `onDuplicateErrorText` replace the message.
@@ -88,20 +144,27 @@ Column names are always quoted, even when they come from request data.
 ```ts
 import { REQ_DB, REQ_DB_TBEGIN, REQ_DB_TCOMMIT, REQ_DB_TROLLBACK } from "{{pkg}}";
 
-const begin = await REQ_DB_TBEGIN.request({ dbid: "main" });
+const begin = await REQ_DB_TBEGIN.request({ dbid: "main", throwable: true });
 const trxid = begin.data.transactionId;
 try {
   await REQ_DB.request({ query: "UPDATE accounts SET balance = balance - @a WHERE id = @from", fields: { a, from }, transactionID: trxid, throwable: true });
   await REQ_DB.request({ query: "UPDATE accounts SET balance = balance + @a WHERE id = @to", fields: { a, to }, transactionID: trxid, throwable: true });
-  await REQ_DB_TCOMMIT.request({ dbid: "main", trxid });
+  await REQ_DB_TCOMMIT.request({ dbid: "main", trxid, throwable: true });   // a lost commit throws
 } catch (e) {
   await REQ_DB_TROLLBACK.request({ dbid: "main", trxid });
   throw e;
 }
 ```
 
-A query with `throwable` (or `rollbackOnFail`) that fails rolls the transaction back itself. A transaction
-left open longer than `maxTransactionWaitTime` is rolled back by a timer.
+- **Every step `throwable`, the commit too.** Only then does reaching the line after the commit mean the changes
+  are written. Without `throwable`, `REQ_DB_TCOMMIT` returns a failed commit in `error`: check it.
+- **A query with `throwable` throws whenever it didn't run:** the database refused it, there was no connection,
+  or its transaction is gone. A query with `throwable` (or `rollbackOnFail`) that fails rolls the transaction back.
+- **A transaction left open longer than `maxTransactionWaitTime`** is rolled back by a timer. Its later queries
+  and its commit fail with `NO_TRX`; one already committing is left to finish.
+- **After a deadlock** MySQL has rolled back everything the transaction did. It is over: its other queries and its commit
+  fail with `NO_TRX`, so half of it can't be written. Begin it again from the first query.
+- **`SELECT … FOR UPDATE`** gets the default `LIMIT 100` before `FOR UPDATE`, where MySQL expects it.
 
 ## When the database goes away
 

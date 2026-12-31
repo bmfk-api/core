@@ -24,6 +24,8 @@ import { IPrepared, ServerPrep } from "./ServerPrep";
 import { describeOwner, portOwner, stopCommands } from "./PortOwner";
 import { DEPLOYER_CONFIG, IDeployerConfig, deployerConfigProblem } from "./deployerMain";
 import { userManagerEnv } from "./SystemdRunner";
+import { NginxHelper } from "./NginxHelper";
+import { DEPLOYER_LOCATIONS_TEMPLATE, DEPLOYER_SITE_TEMPLATE, fillTemplate } from "./NginxTemplates";
 
 // `bmfk deployer-init` — turns an empty folder on the server into a running deployer:
 //   bin/Main.js        the service (public API of @bmfk/api only)
@@ -229,35 +231,13 @@ export function findDeployer(dir: string): IDeployerFolders | null {
     return null;
 }
 
-export function nginxSnippet(a: IDeployerInitAnswers): string {
-    const proxy = `    proxy_pass http://127.0.0.1:${a.port};
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;`;
-    return `location ${a.baseEndPoint}pckg/ {             # deploys
-${proxy}
-    client_max_body_size ${a.maxArchiveMb}m;
-    proxy_read_timeout 600s;          # npm ci and the build of a deploy take a while
-}
-location ${a.baseEndPoint}review/ {           # the reviewers' page
-${proxy}
-}
-location ${a.baseEndPoint}hub/ {              # the operators' hub (passkeys check the Host)
-${proxy}
-}`;
-}
+const siteValues = (a: IDeployerInitAnswers) => ({ PORT: a.port, BASE: a.baseEndPoint, MAX_MB: a.maxArchiveMb });
 
-/** The deployer's own nginx site, written into the nginx folder; certbot --nginx adds TLS to it. */
-export function deployerSite(a: IDeployerInitAnswers, domain: string): string {
-    return `# The deployer's site — written by bmfk deployer-init. TLS: sudo certbot --nginx -d ${domain}
-server {
-    server_name ${domain};
-    listen 80;
+export const nginxSnippet = (a: IDeployerInitAnswers): string => fillTemplate(DEPLOYER_LOCATIONS_TEMPLATE, siteValues(a));
 
-${nginxSnippet(a).split("\n").map(l => "    " + l).join("\n")}
-    location / { return 404; }
-}
-`;
-}
+/** The deployer's own nginx site, for the nginx folder; certbot --nginx adds TLS to it. */
+export const deployerSite = (a: IDeployerInitAnswers, domain: string): string =>
+    fillTemplate(DEPLOYER_SITE_TEMPLATE, { ...siteValues(a), DOMAIN: domain });
 
 const portFree = (port: number) => new Promise<boolean>(resolve => {
     const s = net.createServer().once("error", () => resolve(false)).once("listening", () => s.close(() => resolve(true)));
@@ -296,7 +276,7 @@ export async function DeployerInit(args: string[]): Promise<void> {
     const admin = adminGroups(groups);
     if (admin.length) {
         console.log(yellow(`  ! ${user} is in ${admin.join(", ")}: a broken app would get full sudo. Safer, a user of its own without sudo —`));
-        console.log(dim(`      sudo bmfk deployer-init  makes one (and its folders, SSH key, nginx reload rule), then continues as it`));
+        console.log(dim(`      sudo bmfk deployer-init  makes one (and its folders, SSH key, nginx helper), then continues as it`));
         if (!(await yes(`  continue as ${user}?`, false))) return;
     }
     if (folderMode && !fs.existsSync(path.join(dir, "node_modules", "@bmfk", "api"))) {
@@ -388,14 +368,19 @@ export async function DeployerInit(args: string[]): Promise<void> {
             .then(v => v.split(sep).map(s => s.trim()).filter(Boolean));
     const bounds: IBounds = {
         deploy_roots: await roots("  deploy roots — project folders go inside these (comma-separated)", prep?.deploy_roots.join(", ") || "/var/node, /var/www", "deploy_roots"),
-        nginx_dirs: await roots("  nginx folders the deployer may write project configs to (empty = none)", prep?.nginx_dirs.join(", ") ?? "", "nginx_dirs"),
+        nginx_dirs: await roots("  nginx folders for the projects' configs (empty = none)", prep?.nginx_dirs.join(", ") ?? "", "nginx_dirs"),
         secrets_roots: await roots("  folders for secrets files outside the data folder (empty = none)", "", "secrets_roots"),
         switch_commands: await roots("  commands allowed after a blue-green switch, ';'-separated (empty = none)", prep?.switch_commands.join("; ") ?? "", "switch_commands", /;/),
     };
-    for (const r of [...bounds.deploy_roots!, ...bounds.nginx_dirs!, ...bounds.secrets_roots!]) {
+    for (const r of [...bounds.deploy_roots!, ...bounds.secrets_roots!]) {
         let writable = true;
         try { fs.accessSync(r, fs.constants.W_OK); } catch { writable = false; }
         if (!writable) console.log(yellow(`  ! ${r} doesn't exist or isn't writable by ${user}: sudo mkdir -p ${r} && sudo chown ${user} ${r}`));
+    }
+    // nginx reads its configs as root: the folder is root's, and the deployer changes it through root's helper script.
+    for (const d of bounds.nginx_dirs!) {
+        if (NginxHelper.writable(d)) console.log(yellow(`  ! ${d}: ${user} can write there, and nginx reads it as root — whoever gets ${user} gets root. Fix it: sudo npx @bmfk/api nginx-init`));
+        else if (!NginxHelper.rootHelper()) console.log(yellow(`  ! ${d}: the deployer can't change it without root's helper script: sudo npx @bmfk/api nginx-init`));
     }
 
     // ---- who may deploy ----
@@ -499,15 +484,24 @@ export async function DeployerInit(args: string[]): Promise<void> {
         await Ps(["startup"]);
     }
 
-    // ---- the deployer's own nginx site, when it may write nginx configs ----
+    // ---- the deployer's own nginx site, when it may make one ----
     let siteWritten = false;
     const nginxDir = bounds.nginx_dirs![0];
-    let nginxWritable = !!nginxDir;
-    try { if (nginxDir) fs.accessSync(nginxDir, fs.constants.W_OK); } catch { nginxWritable = false; }
-    if (nginxWritable && publicUrl) {
+    const direct = !!nginxDir && fs.existsSync(nginxDir) && NginxHelper.writable(nginxDir);
+    const helper = nginxDir && !direct ? NginxHelper.rootHelper() : null;
+    if ((direct || helper) && publicUrl) {
         const domain = new URL(publicUrl).hostname;
         const site = path.join(nginxDir, `${name}.server.conf`);
-        if (await yes(`\nWrite the deployer's nginx site (${domain}) to ${site}?`, !fs.existsSync(site))) {
+        if (helper && fs.existsSync(site)) {
+            siteWritten = true;
+            console.log(dim(`\n  = ${site} is there already: it is root's, change it with sudo`));
+        } else if (helper) {
+            if (await yes(`\nMake the deployer's nginx site (${domain}), ${site}?`, true)) {
+                const problem = await NginxHelper.makeDeployerSite(helper, { dir: nginxDir, name, port, domain, base: baseEndPoint, maxMb: maxArchiveMb });
+                if (problem) console.log(yellow(`  ! ${problem}`));
+                else { siteWritten = true; console.log(green(`  ✓ ${site}, nginx reloaded`)); }
+            }
+        } else if (await yes(`\nWrite the deployer's nginx site (${domain}) to ${site}?`, !fs.existsSync(site))) {
             fs.writeFileSync(site, deployerSite(answers, domain), { mode: 0o644 });
             siteWritten = true;
             console.log(green(`  ✓ ${site}`));
