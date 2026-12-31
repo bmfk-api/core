@@ -116,25 +116,32 @@ each other's operations, so a repeat that reaches another of them runs again. Gi
 import { IMicroserviceJob, IMicroserviceJobStore, REQ_DB } from "{{pkg}}";
 
 class DbJobStore implements IMicroserviceJobStore {
+  // Processes writing one row at once may meet in a deadlock. MySQL has written nothing then: the same query again.
+  private async sql(query: string, fields: Record<string, any>) {
+    for (let left = 20; ; left--) {
+      const r = await REQ_DB.request({ query, fields });
+      if (!r.error || r.error.isDuplicateError) return r;
+      if (r.error.code !== "ER_LOCK_DEADLOCK" || !left) throw new Error(`ms_jobs: ${r.error.code}`);
+    }
+  }
   async claim(k: string, job: IMicroserviceJob): Promise<IMicroserviceJob | null> {
-    await REQ_DB.request({ query: "DELETE FROM ms_jobs WHERE k = @k AND expires < @now", fields: { k, now: Date.now() }, throwable: true });
-    const r = await REQ_DB.request({ query: "INSERT INTO ms_jobs @insert", fields: { k, job: JSON.stringify(job), expires: job.expires } });
-    // Ours: the primary key lets in one process only.
-    if (!r.error) return null;
-    if (!r.error.isDuplicateError) throw new Error(`ms_jobs: ${r.error.code}`);
+    const fields = { k, job: JSON.stringify(job), expires: job.expires };
+    // Ours if it is new: the primary key lets in one process only.
+    if (!(await this.sql("INSERT INTO ms_jobs @insert", fields)).error) return null;
+    // Or if the one there has expired: only one process still finds it so.
+    const taken = await this.sql("UPDATE ms_jobs SET job = @job, expires = @expires WHERE k = @k AND expires < @now", { ...fields, now: Date.now() });
+    if (taken.data.affectedRows) return null;
     // Somebody else's. If it is gone again, one more try.
     return await this.get(k) ?? this.claim(k, job);
   }
   async get(k: string): Promise<IMicroserviceJob | null> {
-    const r = await REQ_DB.request({ query: "SELECT job FROM ms_jobs WHERE k = @k", fields: { k }, throwable: true });
-    return r.data[0]?.job ?? null;
+    return (await this.sql("SELECT job FROM ms_jobs WHERE k = @k", { k })).data[0]?.job ?? null;
   }
   async set(k: string, job: IMicroserviceJob) {
-    const fields = { k, job: JSON.stringify(job), expires: job.expires };
-    await REQ_DB.request({ query: "INSERT INTO ms_jobs @insert ON DUPLICATE KEY UPDATE @onupdate", fields, throwable: true });
+    await this.sql("INSERT INTO ms_jobs @insert ON DUPLICATE KEY UPDATE @onupdate", { k, job: JSON.stringify(job), expires: job.expires });
   }
   async purge(now: number) {
-    await REQ_DB.request({ query: "DELETE FROM ms_jobs WHERE expires < @now", fields: { now }, throwable: true });
+    await this.sql("DELETE FROM ms_jobs WHERE expires < @now", { now });
   }
 }
 

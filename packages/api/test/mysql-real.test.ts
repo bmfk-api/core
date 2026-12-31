@@ -201,25 +201,32 @@ test("real MySQL: after maxQueryTimeout the transaction goes on, once the server
 
 // The example in the docs (microservices.mdx, "One store for several processes"), word for word.
 class DbJobStore implements IMicroserviceJobStore {
+  // Processes writing one row at once may meet in a deadlock. MySQL has written nothing then: the same query again.
+  private async sql(query: string, fields: Record<string, any>) {
+    for (let left = 20; ; left--) {
+      const r = await REQ_DB.request({ query, fields });
+      if (!r.error || r.error.isDuplicateError) return r;
+      if (r.error.code !== "ER_LOCK_DEADLOCK" || !left) throw new Error(`ms_jobs: ${r.error.code}`);
+    }
+  }
   async claim(k: string, job: IMicroserviceJob): Promise<IMicroserviceJob | null> {
-    await REQ_DB.request({ query: "DELETE FROM ms_jobs WHERE k = @k AND expires < @now", fields: { k, now: Date.now() }, throwable: true });
-    const r = await REQ_DB.request({ query: "INSERT INTO ms_jobs @insert", fields: { k, job: JSON.stringify(job), expires: job.expires } });
-    // Ours: the primary key lets in one process only.
-    if (!r.error) return null;
-    if (!r.error.isDuplicateError) throw new Error(`ms_jobs: ${r.error.code}`);
+    const fields = { k, job: JSON.stringify(job), expires: job.expires };
+    // Ours if it is new: the primary key lets in one process only.
+    if (!(await this.sql("INSERT INTO ms_jobs @insert", fields)).error) return null;
+    // Or if the one there has expired: only one process still finds it so.
+    const taken = await this.sql("UPDATE ms_jobs SET job = @job, expires = @expires WHERE k = @k AND expires < @now", { ...fields, now: Date.now() });
+    if (taken.data.affectedRows) return null;
     // Somebody else's. If it is gone again, one more try.
     return await this.get(k) ?? this.claim(k, job);
   }
   async get(k: string): Promise<IMicroserviceJob | null> {
-    const r = await REQ_DB.request({ query: "SELECT job FROM ms_jobs WHERE k = @k", fields: { k }, throwable: true });
-    return r.data[0]?.job ?? null;
+    return (await this.sql("SELECT job FROM ms_jobs WHERE k = @k", { k })).data[0]?.job ?? null;
   }
   async set(k: string, job: IMicroserviceJob) {
-    const fields = { k, job: JSON.stringify(job), expires: job.expires };
-    await REQ_DB.request({ query: "INSERT INTO ms_jobs @insert ON DUPLICATE KEY UPDATE @onupdate", fields, throwable: true });
+    await this.sql("INSERT INTO ms_jobs @insert ON DUPLICATE KEY UPDATE @onupdate", { k, job: JSON.stringify(job), expires: job.expires });
   }
   async purge(now: number) {
-    await REQ_DB.request({ query: "DELETE FROM ms_jobs WHERE expires < @now", fields: { now }, throwable: true });
+    await this.sql("DELETE FROM ms_jobs WHERE expires < @now", { now });
   }
 }
 
@@ -241,6 +248,29 @@ test("real MySQL: the job store of the docs lets one of many through, for a new 
             assert.equal(got.filter(g => g === null).length, 1, k);
             assert.ok(got.every(g => g === null || g.status === "processing"), k);
         }
+        // Several operations at once, new and expired, while old ones are removed: here the processes' queries meet in deadlocks.
+        for (let round = 0; round < 25; round++) {
+            const keys = [0, 1, 2, 3].map(n => `shop|refund-${round}-${n}`);
+            for (const k of keys.slice(2)) await stores[0].set(k, job({ status: "completed", result: "old", expires: Date.now() - 1000 }));
+            const [, ...got] = await Promise.all([stores[0].purge(Date.now()), ...keys.map(k => Promise.all([...stores, ...stores].map(s => s.claim(k, job()))))]);
+            assert.deepEqual(got.map(g => g.filter(j => j === null).length), [1, 1, 1, 1], `round ${round}`);
+        }
+        // They meet by chance. Here every query of the store is refused with a deadlock the first time.
+        const adapter = db.adapter as MysqlAdapter, query = adapter.query;
+        let asked = 0;
+        adapter.query = async function (this: MysqlAdapter, request: any, conn?: any) {
+            if (asked++ % 2) return query.call(this, request, conn);
+            const error = { code: "ER_LOCK_DEADLOCK", errno: 1213, fatal: false, sql: request.query, name: "Error", message: "Deadlock found", isDuplicateError: false };
+            if (request.throwable) throw { code: 11, message: "Database error", stack: error };
+            return { data: null, error, execution: { started_at: 0, finished_at: 0 } };
+        };
+        try {
+            await stores[0].set("shop|void-1", job({ status: "completed", result: "old", expires: Date.now() - 1000 }));
+            assert.deepEqual([await stores[0].claim("shop|void-1", job()), await stores[1].claim("shop|void-2", job())], [null, null]);
+            assert.equal((await stores[1].claim("shop|void-1", job()))?.status, "processing");
+            await stores[0].purge(Date.now());
+            assert.equal((await stores[0].get("shop|void-1"))?.status, "processing");
+        } finally { adapter.query = query; }
         await stores[0].set("shop|payment-0", job({ status: "completed", result: { id: 7, note: "it's \\ done" } }));
         assert.deepEqual((await stores[1].claim("shop|payment-0", job()))?.result, { id: 7, note: "it's \\ done" });
         assert.equal(await stores[1].claim("shop|PAYMENT-0", job()), null, "another operation: ids differ by case");
