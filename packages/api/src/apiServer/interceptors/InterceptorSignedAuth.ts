@@ -5,6 +5,7 @@ import { JSONStableStringify } from "../helper/JSONStableStringify";
 import DefaultErrors from "../structures/DefaultErrors";
 import { IRequest } from "../structures/Interfaces";
 import { isMultipart } from "../helper/Uploads";
+import { NonceStore } from "../helper/NonceStore";
 
 // Request signing with Ed25519 key pairs: the client holds the private key, the server only the
 // public one — so nothing on the server can be stolen and replayed (unlike an HMAC key or a
@@ -29,10 +30,13 @@ export interface ISignedAuthVerdict {
     kid?: string;         // verified key id
     error?: string;       // why it failed (for the server log — the caller decides what to reveal)
     pending?: boolean;    // precheck() only: the header holds, the signature is checked once the body is received
+    busy?: boolean;       // refused for now: more requests of this key within the time window than can be remembered
 }
 
 // digest: the one in the header, whose signature is already checked; the fields and files received must match it.
 interface IPending { kid: string; ts: string; nonce: string; sig: string; key: crypto.KeyObject; nonceKey: string; digest?: string }
+
+const BUSY: ISignedAuthVerdict = { present: true, busy: true, error: "too many signed requests of this key within the time window" };
 
 const SCHEME = "signature ";
 const VERSION = "bmfk-sig-v1";
@@ -43,11 +47,9 @@ export class InterceptorSignedAuth implements IInterceptor<ISignedAuthResult> {
     // bound is what limits how long a captured request stays usable.
     static TS_PAST_SEC = 300;
     static TS_FUTURE_SEC = 60;
-    private static readonly NONCE_MAX = 100_000;
 
-    // kid:nonce → epoch ms after which it may be forgotten. Same TTL for all, so insertion order
-    // is expiry order. Shared by every instance in the process.
-    private static nonceSeen = new Map<string, number>();
+    // Shared by every instance in the process.
+    private static nonces = new NonceStore("InterceptorSignedAuth");
     // Nonces whose check is still running (key lookup, file hashing): a parallel copy is refused.
     private static nonceChecking = new Set<string>();
 
@@ -62,6 +64,7 @@ export class InterceptorSignedAuth implements IInterceptor<ISignedAuthResult> {
 
     async intercept(req: IRequest): Promise<ISignedAuthResult> {
         const v = isMultipart(req.headers ?? {}) ? await this.precheck(req) : await this.verify(req);
+        if (v.busy) throw { ...DefaultErrors.TOO_MANY_REQUESTS };
         if (!v.kid) throw { ...DefaultErrors.UNAUTHORIZED, details: v.present ? "Invalid signature" : "Signature required" };
         return { kid: v.kid };
     }
@@ -125,10 +128,10 @@ export class InterceptorSignedAuth implements IInterceptor<ISignedAuthResult> {
         if (delta < -InterceptorSignedAuth.TS_PAST_SEC || delta > InterceptorSignedAuth.TS_FUTURE_SEC)
             return refuse(`ts out of window: off by ${delta}s — check the client's clock`);
 
-        InterceptorSignedAuth.purge(now);
         const nonceKey = p.kid + ":" + p.nonce;
-        if (InterceptorSignedAuth.nonceSeen.has(nonceKey) || InterceptorSignedAuth.nonceChecking.has(nonceKey))
+        if (InterceptorSignedAuth.nonces.has(p.kid, p.nonce, now) || InterceptorSignedAuth.nonceChecking.has(nonceKey))
             return refuse("nonce already used (replayed request)");
+        if (InterceptorSignedAuth.nonces.full(p.kid, now)) return { verdict: BUSY };
         InterceptorSignedAuth.nonceChecking.add(nonceKey);
         let ok = false;
         try {
@@ -150,7 +153,8 @@ export class InterceptorSignedAuth implements IInterceptor<ISignedAuthResult> {
     // The signature against the fields (body and query) and the sha256 of every file; burns the nonce when it holds.
     private static async finish(req: IRequest, c: IPending): Promise<ISignedAuthVerdict> {
         try {
-            if (InterceptorSignedAuth.nonceSeen.has(c.nonceKey)) return { present: true, error: "nonce already used (replayed request)" };
+            if (InterceptorSignedAuth.nonces.has(c.kid, c.nonce)) return { present: true, error: "nonce already used (replayed request)" };
+            if (InterceptorSignedAuth.nonces.full(c.kid)) return BUSY;
             const raw: any = req.raw ?? {};
             const files: Record<string, string> = {};
             for (const [field, f] of Object.entries((raw.files ?? {}) as Record<string, any>)) {
@@ -164,8 +168,8 @@ export class InterceptorSignedAuth implements IInterceptor<ISignedAuthResult> {
                 : !InterceptorSignedAuth.verifySig(InterceptorSignedAuth.messageOf(InterceptorSignedAuth.methodOf(req), InterceptorSignedAuth.pathFor(req), c.ts, c.nonce, digest), c.key, c.sig))
                 return { present: true, error: c.digest ? "signature does not match: the fields or files received differ from the signed digest" : "signature does not match (wrong key, or the request was changed)" };
 
-            // Burnt only after a valid signature: otherwise anyone could spend a client's nonce.
-            InterceptorSignedAuth.nonceSeen.set(c.nonceKey, Date.now() + (InterceptorSignedAuth.TS_PAST_SEC + InterceptorSignedAuth.TS_FUTURE_SEC) * 1000);
+            // Burnt only after a valid signature: otherwise anyone could spend a client's nonce. Kept until `ts` is too old.
+            InterceptorSignedAuth.nonces.add(c.kid, c.nonce, Number(c.ts) + (InterceptorSignedAuth.TS_PAST_SEC + 1) * 1000);
             return { present: true, kid: c.kid };
         } finally {
             InterceptorSignedAuth.nonceChecking.delete(c.nonceKey);
@@ -179,16 +183,6 @@ export class InterceptorSignedAuth implements IInterceptor<ISignedAuthResult> {
     private static pathFor(req: IRequest): string {
         const raw: any = req.raw ?? {};
         return InterceptorSignedAuth.pathOf(raw.originalUrl ?? raw.url ?? req.endpoint ?? "");
-    }
-
-    private static purge(now: number) {
-        const seen = InterceptorSignedAuth.nonceSeen;
-        for (const [k, exp] of seen) { if (exp > now) break; seen.delete(k); }
-        while (seen.size > InterceptorSignedAuth.NONCE_MAX) {
-            const oldest = seen.keys().next().value;
-            if (oldest === undefined) break;
-            seen.delete(oldest);
-        }
     }
 
     static parseHeader(s: string): Record<string, string> {

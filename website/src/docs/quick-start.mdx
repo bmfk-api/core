@@ -15,7 +15,7 @@ It writes a service that runs and deploys as it is, and never overwrites a file 
 
 | File | What |
 |---|---|
-| `src/Main.ts` | `LogService`, `APIService` with an interceptor on every endpoint, safe defaults; with `--db mysql` also `DBService` |
+| `src/Main.ts` | `LogService` that prints to stdout, `APIService` with an interceptor on every endpoint, safe defaults; with `--db mysql` also `DBService` |
 | `src/Config.ts` | values from `.env` locally, `_{{KEY}}_` placeholders the deployer fills on the server |
 | `src/auth/ApiKeyInterceptor.ts` | a starting point: one key as `Authorization: Bearer …`, compared in constant time; shorter than 32 characters refuses everything |
 | `src/endpoints/Example.ts` | an endpoint with a validation model (and with `--db`, a query through `REQ_DB`) |
@@ -30,8 +30,12 @@ The sections below build the same thing by hand.
 
 ```ts
 // src/Main.ts
-import { APIService, Initializer, getDefaultOptions } from "{{pkg}}";
+import { APIService, Initializer, LogService, getDefaultLogOptions, getDefaultOptions, logLine } from "{{pkg}}";
+import { ApiKeyInterceptor } from "./auth/ApiKeyInterceptor";
 import { Users } from "./endpoints/Users";
+
+const logs = getDefaultLogOptions();
+logs.output = item => console.log(logLine(item));   // to stdout: without an output the log stays in memory
 
 const api = new APIService(getDefaultOptions({
   port: 8080,
@@ -39,14 +43,43 @@ const api = new APIService(getDefaultOptions({
   projectName: "my-service",
   isProductionEnvironment: true,
   corsHostWhiteList: ["https://app.example.com"],
+  interceptor: new ApiKeyInterceptor(process.env.API_KEY ?? ""),
   endpoints: [new Users()],
 }));
 
-Initializer([api]);
+Initializer([new LogService(logs), api]);
 ```
 
-`Initializer` starts services in order. Your own services (database, queues, schedulers) go into the same
-list.
+`Initializer` starts services in order, the [log](/docs/logging) first. Your own services (database, queues, schedulers)
+go into the same list.
+
+## Say who may call
+
+Every request goes through the [interceptor](/docs/interceptors) before it reaches an endpoint. This one takes a shared
+key; use your own sessions, or [signed requests](/docs/interceptors#signed-server-to-server-requests) for other servers,
+when you have them:
+
+```ts
+// src/auth/ApiKeyInterceptor.ts
+import crypto from "crypto";
+import { DefaultErrors, IError, IInterceptor, IRequest } from "{{pkg}}";
+
+const digest = (key: string) => crypto.createHash("sha256").update(key).digest();
+
+export class ApiKeyInterceptor implements IInterceptor<{ client: string }> {
+  constructor(private readonly key: string) {}
+
+  async intercept(req: IRequest): Promise<{ client: string } | IError> {
+    const sent = /^Bearer (\S+)$/.exec(req.headers?.authorization ?? "")?.[1] ?? "";
+    // No key, or a short one, refuses everybody: the service never starts open.
+    if (this.key.length < 32 || !crypto.timingSafeEqual(digest(sent), digest(this.key)))
+      return { ...DefaultErrors.UNAUTHORIZED };
+    return { client: "api-key" };           // → req.interceptorResult in the handler
+  }
+}
+```
+
+Without an interceptor anyone may call every endpoint; the log says so at the start and names them.
 
 ## Add an endpoint
 
@@ -76,14 +109,16 @@ export class Users extends BaseEndpoint {
 ## Call it
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/users/get -H 'content-type: application/json' -d '{"id": 1}'
+export API_KEY=$(openssl rand -hex 32)      # the service has to be started with the same one
+curl -X POST http://localhost:8080/api/v1/users/get -H "authorization: Bearer $API_KEY" -H 'content-type: application/json' -d '{"id": 1}'
 ```
 
 ```jsonc
 { "data": { "id": 1 }, "responseTime": 2, "endpoint": "/api/v1/users/get" }
 ```
 
-A request without `id`, or with a string in it, is rejected before the handler runs.
+A request without the key gets `401`. One without `id`, or with something in it that isn't a number, gets `400` before the
+handler runs.
 
 ## What you get on top
 

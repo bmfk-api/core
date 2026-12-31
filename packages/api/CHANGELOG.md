@@ -1,9 +1,149 @@
 # Changelog
 
-## 1.7.1 — 2026-12-14
+## 1.7.1 — 2026-12-31
+
+A review of the whole framework, a template for a new service (`bmfk project init`) and a check of your own sources
+(`bmfk check`). Read *Changed* before you upgrade, and *On the server* if you run a deployer. 1.7.0 was never
+published: its changes are here.
+
+### Security
+
+- **An object from a request could change an SQL query** in two places: in the `fields` nested in a
+  `dbField("…", { system: true, fields })` fragment, and in `DBService.escape()`. mysql2 writes an object as
+  `column = value` pairs, so `{ "password": 1 }` in place of a password made a condition that is true for every row. An
+  object is its JSON, as a string, everywhere now. Plain `fields` were always safe, and so was a value whose
+  validation model says it is a string.
+- **A value could leave its quotes on a MySQL server with `NO_BACKSLASH_ESCAPES` in `sql_mode`**, where a backslash
+  escapes nothing. The mode of every new connection is read and that one switched off for the session (said once in
+  the log); a connection where this fails is dropped.
+- **`'@name'` between quotes of the query was an injection.** A value brings its own quotes, so a text closed the ones
+  around it: `WHERE id = '@id'` worked with numbers, and found every row with `" OR 1=1 -- "`. The same with `*/` in the
+  value of a condition that is commented out. Such a query is refused now with an error that says what to write; a number
+  between quotes still works. `bmfk check` finds them in the sources (`quoted-placeholder`): run it on your projects.
+- **One statement per query.** `multipleStatements` was always on, so an injection could add statements of its own.
+- **Only the first element of an array was validated.** With the model `{ items: [{ id: 0, qty: 0 }] }` a handler could
+  get anything in `items[1]`. Every element is checked and converted now, against the model's sample (with several
+  samples, those past the end against the last one); so is a body that is itself an array, and the list of users in the
+  deployer's `setup.json`.
+- **A deploy review could be bypassed.** While an approved archive was being installed, another upload could take its
+  place on the disk and be installed as the approved one. The project is busy from the decision to the end of the
+  deploy now, and the archive's SHA-256 has to be the approved one right before it is unpacked (error 73, nothing is
+  deployed). Two decisions at the same moment both count, and a reviewer taken off the project can't decide any more.
+- **The review page could leave changes out without saying so.** Code is always shown now, whatever it is called
+  (`secrets.ts`), however large its lines and whatever bytes it holds; `.env` and `.npmrc` show which settings change,
+  not their values; `package-lock.json` is compared package by package, with a warning for the same version with other
+  content, an address of another package or a registry none came from before. Invisible characters are written out,
+  and words that mix Latin with look-alike letters are pointed out. What can't be shown — binaries, keys, what is over
+  the limits — is listed right above the Accept button, which waits until the comparison has loaded.
+- **The deployer's user could become root through nginx.** nginx reads its configs as root, and the deployer's user, as
+  which every project runs too, could write anything there and reload it. The folder belongs to root now, and the
+  deployer has a small script of root's for what it needs: a site for a domain that goes to a local port, another port
+  for an upstream, `nginx -t`, a reload — and everything back as it was when nginx refuses.
+- **2FA secrets are encrypted on the disk (PCI DSS 8.3.2)**: the monitor's, the API documentation's, the hub's and the
+  review page's. AES-256-GCM, each bound to its login, with a key of its own file: `2fa.key` beside the store (0600), or
+  the file named in `BMFK_2FA_KEY_FILE` — keep it apart from the backups of the store. A key that is missing or
+  another one refuses the sign-in and says so in the log; it is never taken for "no 2FA yet".
+- **Many sign-ins at once could try more passwords than the lock allows**, because an attempt was counted only after
+  its password had been hashed. It is counted before now, in the monitor, the API documentation, the hub and the
+  review. The 2FA code asked inside a session (a new passkey, a restart) counts too, and reaching the limit ends that
+  session. A login that doesn't exist takes as long as one that does; an IPv6 /64 is one address; two passwords are
+  hashed at a time and 50 wait, so a flood of sign-ins no longer holds up the service.
+- **Hub and review sessions end when the password or the 2FA secret changes** — before, they went on for up to eight
+  hours — and with a hub session the monitors opened from it. So does a monitor or documentation session when the
+  `totpSecret` in `access.json` changes.
+- **A captured signed request could work a second time.** Used nonces were kept in a list of limited size: enough valid
+  requests within the time window pushed an earlier one out. A nonce is kept now until its request is too old
+  (`InterceptorSignedAuth`, `InterceptorPayAuth`): a million for one key, two million in all. A key over its limit gets
+  `429` until its oldest nonces expire.
+- **Logs and journals hide more.** A name is read by its words: `newPassword`, `x-auth-token`, `webhook_secret` and
+  `dbpassword` count like `password`, `token` and `secret` — in JSON (also inside a JSON string), object dumps, `Map`s,
+  forms, URLs, headers, XML and SQL. Names that only describe a secret stay readable (`passwordChangedAt`,
+  `maxTokens`). Hidden now as well: sensitive values in a validation report, what `JSON.parse` quotes from a broken
+  body or config, a URL's password with an `@` in it. The monitor's SQL statistics hold no values at all.
+- **A line break in a request could pass for a log entry of its own.** `logLine()` starts the further lines of an entry
+  with `  | ` and writes control characters out (`\x1b`, `\u202e`). Where your `output` prints `item.text`, print
+  `logLine(item)`.
+- **An exception with a numeric `code` went to the client as an answer**, with status `200` and every field it had: for a
+  failed command that is its command line and its output. It is an unexpected error like any other now: `500`, the
+  cause in the log.
+- **An empty entry in an address list meant "everyone"**: `allowedIps: [process.env.OFFICE_IP ?? ""]` opened the
+  endpoint. It is an error now, in `allowedIps`, `access.json`, `setup.json` and the project configs.
+- **A scanner could fill the monitor's statistics**, in memory and on the disk: every path that doesn't exist got a
+  counter of its own. They share one now, `(unknown path)`, and a history file of any size is read within limits.
+- **`ws` 8.23.4, `mysql2` 3.27 and, in the built-in pages, `axios` 1.23.** The versions before have published
+  advisories: a WebSocket client could end the process or use up its memory (`ws`), and the `NO_BACKSLASH_ESCAPES`
+  above (`mysql2`).
+- **`UID` takes its random digits from `crypto`**, not from `Math.random`. It is still a short id, not a secret: for a token
+  or a link that gives access use `crypto.randomUUID()`.
+- **How a release is made**: the job that builds and tests it can't publish; the one that publishes installs nothing and
+  takes the tested file, checked by its SHA-256.
+
+### Changed
+
+- **Several statements in one query need `multipleStatements: true`** on the `DBService`; without it MySQL answers
+  with a syntax error. Better: one query each, or `REQ_DBX`.
+- **`REQ_DB` throws, `throwable` or not,** for a text in `'@name'` (see above) and for an object in `fields` that can't be
+  JSON.
+- **Validation is stricter.** Every element of an array has to fit. A number given as text is a decimal number and
+  nothing else: `"12abc"`, `"0x10"` and `"1e999"` are refused, and so is a whole number too long to be kept exactly. An
+  optional field given as `[]` or `{}` where the model has another type counts as missing. A default of `0`, `false` or
+  `""` works. An email may have a `+`. At most 100 problems are listed.
+- **`allowedIps: []` and an empty entry stop the start.** Leave `allowedIps` out where every address may call.
+- **An exception thrown for the client needs an `httpStatus`** beside its `code`. Errors that aren't exceptions
+  (`throw { ...DefaultErrors.BAD_REQUEST, details }`) go out as before.
+- **`DBService.escape()` of an object is its JSON**, and with `type: "postgres"` a value is quoted as Postgres reads it.
+- **`bmfk activate` checks the slot first**: one that was never deployed or whose last deploy failed is refused (74), and
+  so is one nobody listens for on its port (75; it waits up to 20 s for a slot that is starting; only when the
+  deployer writes the nginx config). nginx is switched before the state: when it refuses, nothing is switched.
+- **A blue-green state file that is damaged or gone stops deploys, switches and restores (45)** and says how to write it
+  again. Before, it counted as a first deploy, which could go over the live slot.
+- **A service without an `interceptor` says at the start what anyone may call**: in the log, and on stderr when the log
+  has no `output`. Set `ignoreInterceptor: true` on the endpoints that are meant to be public and the warning is gone.
+  `bmfk check` has the rule `no-interceptor` for it.
+
+### On the server
+
+- **`sudo npx @bmfk/api nginx-init`** where the deployer writes the nginx configs itself (every deployer set up before):
+  it makes the folder root's and installs the script. Until then everything works as before, with a warning at the
+  deployer's start. Afterwards a site is edited with sudo. Two deployers with one folder: once for the user of each.
+  `sudo … deployer-init` does the same for a new deployer, and asks first when the folder has files of another user.
+- **`npx bmfk encrypt-2fa`** encrypts the 2FA secrets enrolled before, once every app and the deployer run this version:
+  an older one can't read them. Nobody enrolls again, nobody is signed out; `--decrypt` is the way back. Until then a
+  store with plain secrets stays plain, with a warning at the start. A new store is encrypted from the first
+  enrollment.
+- **`"systemd": { "isolate": true }`** in a project config, see below.
 
 ### Added
 
+- **`systemd.isolate`: a project that can't see the others.** All projects of a deployer run as one user, so any of them
+  could read the code, the data and the secrets of the rest. With `"isolate": true` the process sees the system, its own
+  code and its own data; the deploy roots, the secrets, the deployer's configs and the home folder are empty for it.
+  Off by default: try it with each project. What it doesn't cover: signals to the other processes of that user, their
+  journal, and ports on localhost. In `project-config`, the hub and the generator on the site.
+- **The `timezone` option of `DBService`**: `"Z"`, `"+03:00"` or `"local"` — a `Date` in `fields` is written in it, dates are
+  read in it, and `NOW()` agrees. Without it a `Date` is written in UTC but read back in the process's zone; there is a
+  warning at the start when the two differ.
+- **TLS to MySQL: the `ssl` option of `DBService`.** `ssl: { ca: "/etc/ssl/db-ca.pem" }` (or `true` for Node's
+  built-in CAs); `cert` + `key` for a server that requires a client certificate; `minVersion` `"TLSv1.2"` by
+  default. The server's certificate is always checked, its chain and its name: mysql2 checks the name only with
+  `verifyIdentity`, which is now always on, and never for an IP address, so `ssl` with an IP `host` stops the start
+  (checking after the handshake would be too late — the password is already sent). No option turns the check off.
+  After connecting, the server's own `Ssl_version` / `Ssl_cipher` must show the connection encrypted; they are
+  logged and in `poolStatus().tls`. PEM values are text or an absolute path, read again with every new pool (a
+  renewed certificate needs no restart), checked at start (a certificate, a key that belongs to it), and never
+  logged. A database on another host without `ssl` gets a warning at start. CI runs a MySQL that accepts only TLS:
+  a connection with the right CA works, another CA, another name and the built-in CAs are refused.
+- **`bmfk project init [folder] [--name n] [--port p] [--db mysql]`: a new service from a template.** After
+  `npm install @bmfk/api`, one command writes a project that runs (`npm run dev`) and deploys (`bmfk deploy`) as it
+  is: `src/Main.ts` with `LogService` (to stdout, where the journal or pm2 keeps it), `APIService` and (with
+  `--db mysql`) `DBService` wired up; `src/Config.ts` that reads `.env` locally and holds `_{{KEY}}_` placeholders for
+  the deployer on the server; an interceptor on every endpoint (`src/auth/ApiKeyInterceptor.ts`: one key,
+  constant-time comparison, refuses everything while the key is shorter than 32 characters); an example endpoint with
+  a validation model; `.env` with a random key (mode `600`), `tsconfig.json` (`src` → `bin`), `.gitignore` (`.env`,
+  `deploy.json`, `bin/`), and `AGENTS.md` / `CLAUDE.md` as `bmfk agents` writes them. The safe defaults stay as they
+  are: production mode unless `NODE_ENV=development`, CORS same-origin only, monitor and documentation closed until
+  `bmfk access-config`. It never overwrites a file — what exists is kept and listed — and adds to `package.json` only
+  what it lacks. The test type-checks both variants against the library.
 - **`bmfk mcp`: an MCP server for the AI assistant in a project.** On stdio, no dependencies, read-only: it writes
   no file, runs no project code, opens no port, and never reads deploy keys, `access.json` or secrets — only the
   project folder and the package's own docs. Tools: `docs_list` / `docs_get` / `docs_search` (the documentation of
@@ -11,12 +151,12 @@
   not — read from the sources), `check`, `validation_model` (what a model accepts, and whether a given request
   passes, so a handler doesn't repeat the checks) and `errors_list` (`DefaultErrors`).
 - **`bmfk check [folder] [--json] [--strict]`: the sources checked against the framework's rules.** Errors: SQL built
-  from request data (`${…}` or `+`), `dbField(req.data…, { system: true })`, passwords and keys in the code, a PEM
-  private key, CORS `"*"`, `isProductionEnvironment: false`, `trustedProxies` open to everyone, imports from
-  `@bmfk/api/…`, `deploy.json` or `.env` outside `.gitignore`. Warnings: a public endpoint without a comment saying
-  why, `console.*`, an exception's message sent to the client, checks the validation model already does. Exit code 1
-  on an error (`--strict`: on a warning too), for CI. `// bmfk-check-ignore <rule> — why` skips a rule on its line.
-  A project from `bmfk project init` passes clean (tested).
+  from request data (`${…}` or `+`), `dbField(req.data…, { system: true })`, `'@name'` between quotes, passwords and keys
+  in the code, a PEM private key, CORS `"*"`, `isProductionEnvironment: false`, `trustedProxies` open to everyone, imports
+  from `@bmfk/api/…`, `deploy.json` or `.env` outside `.gitignore`. Warnings: an `APIService` without an `interceptor`, a
+  public endpoint without a comment saying why, `console.*`, an exception's message sent to the client, checks the
+  validation model already does. Exit code 1 on an error (`--strict`: on a warning too), for CI.
+  `// bmfk-check-ignore <rule> — why` skips a rule on its line. A project from `bmfk project init` passes clean (tested).
 - **`bmfk agents` and `bmfk project init` add the server to `.mcp.json`** (Claude Code; the same entry works for
   Cursor and VS Code). Other servers in the file, and a `bmfk` entry of your own, stay as they are. The `AGENTS.md`
   section now says to run `bmfk check` after changing code.
@@ -29,10 +169,41 @@
   production, and what stays with you (which assistants your secure development policy allows). The PCI DSS mapping
   gains 6.2.3 (`bmfk check` in CI as evidence for review) and the check in 6.2.4.
 
-## 1.7.0 — 2026-12-11
-
 ### Fixed
 
+- **`throwable: true` now throws whenever a query didn't run.** With no connection (`NO_CONN`, `NO_POOL`,
+  `POOL_CLOSED`) or a transaction that is gone, the query came back with `error` instead of throwing, so code
+  relying on `throwable` went on as if it had been written. A query in a transaction that no longer exists (rolled
+  back by the `maxTransactionWaitTime` timer or after a failed query) now gets `NO_TRX` and never runs; before, it
+  got a misleading `NO_CONN`. A queued `REQ_DBX` with a throwable item throws when it can't get a connection.
+- **`REQ_DB_TBEGIN` and `REQ_DB_TCOMMIT` take `throwable`.** A failed commit (it is rolled back) or one of a
+  transaction that is gone throws `DB_ERROR`; a begin that can't start throws instead of leaving `data` empty.
+  Without it they still return the error, as before — the docs' transaction example didn't check it, so a commit
+  lost to a dropped connection looked written. The example now passes `throwable` at every step.
+- **The timeout timer and a commit could both end one transaction.** If the timer rolled a transaction back while it
+  was committing, `commit()` removed another transaction from the list (`splice(-1, 1)`), which then was never ended,
+  and released the connection a second time — the pool could hand one connection to two callers. Now a transaction
+  is ended once: the timer leaves one that is committing, a commit of one being rolled back gets `NO_TRX`, and its
+  connection goes back once.
+- **`SELECT … FOR UPDATE` without `LIMIT` failed:** the default `LIMIT 100` was appended after `FOR UPDATE`. It now
+  goes before a locking clause (`FOR UPDATE`, `FOR SHARE`, `LOCK IN SHARE MODE`, with `OF`, `NOWAIT`, `SKIP LOCKED`)
+  and a final `;`. Which queries get the default limit is unchanged.
+- **After a deadlock a transaction went on without being one.** MySQL rolls the whole transaction back, but the next
+  queries ran on the same connection, each written at once, and the commit succeeded. The transaction ends there now:
+  its other queries and the commit get `NO_TRX`. The same after a lock wait timeout that rolls back
+  (`innodb_rollback_on_timeout`).
+- **Words in a value were read as SQL**: "limit" in a text took away the default `LIMIT 100`, "order by" cut the query
+  that counts the rows, "ECONNREFUSED" in an error's text made a new pool.
+- **`calculateCount`**: the count query had no time limit, whatever `maxQueryTimeout` said, and it is the slower of the
+  two. And a count of 0 came back as no `total` at all.
+- **An object in `fields` that can't be JSON** (a `BigInt` in it, a cycle) was written as `{}`. The query fails now.
+- **After `Http.closeSharedAgent()` every request failed**: the closed connections stayed in use. The next request opens
+  new ones.
+- **A connection was lost for good** when a `throwable` query of a queued `REQ_DBX` failed.
+- **A repeating task ended for good when it failed once**, or more often than its `maxRetries`: a night without a
+  database, and it never ran again. It waits for its next planned run now, and neither a retry nor a long run moves
+  the schedule. Stopping waits for the tasks that are running.
+- **`DataProvider`: when its source failed, everyone else who was waiting waited forever.** They get the error.
 - **A handler's `headers` are no longer sent in the response body.** `return { data, headers: { "Cache-Control":
   "no-store" } }` set the HTTP headers and also put `"headers": {…}` into the JSON — a `Set-Cookie` there showed
   the client, and the request journal, the cookie as data. Now the body (and the journal) carry only the envelope:
@@ -42,20 +213,29 @@
   `Set-Cookie` on a sign-in that redirects, or a `Content-Disposition` on a file, was dropped. A redirect takes the
   status from `httpStatus` when it is 301, 302, 303, 307 or 308 (default 302). `rawResponse` is unchanged: `data`
   exactly as it is, without the envelope. A file answer with `ignoreHttpLogging` no longer reaches the request journal.
-
-### Added
-
-- **`bmfk project init [folder] [--name n] [--port p] [--db mysql]`: a new service from a template.** After
-  `npm install @bmfk/api`, one command writes a project that runs (`npm run dev`) and deploys (`bmfk deploy`) as it
-  is: `src/Main.ts` with `LogService`, `APIService` and (with `--db mysql`) `DBService` wired up; `src/Config.ts`
-  that reads `.env` locally and holds `_{{KEY}}_` placeholders for the deployer on the server; an interceptor on
-  every endpoint (`src/auth/ApiKeyInterceptor.ts`: one key, constant-time comparison, refuses everything while the
-  key is shorter than 32 characters); an example endpoint with a validation model; `.env` with a random key (mode
-  `600`), `tsconfig.json` (`src` → `bin`), `.gitignore` (`.env`, `deploy.json`, `bin/`), and `AGENTS.md` /
-  `CLAUDE.md` as `bmfk agents` writes them. The safe defaults stay as they are: production mode unless
-  `NODE_ENV=development`, CORS same-origin only, monitor and documentation closed until `bmfk access-config`. It
-  never overwrites a file — what exists is kept and listed — and adds to `package.json` only what it lacks. The test
-  type-checks both variants against the library.
+- **A request could hang without an answer**: data that can't be JSON (a `BigInt`, a cycle), a header with a line break.
+  It is `500` now, the cause in the log. A handler that returned nothing and a broken path (`/api/item/%zz`) get JSON
+  (`500`, `400`) instead of an HTML page; a body over the limit gets `413` instead of `400 Unknown request`.
+- **Uploads**: a connection that broke off, or a disk that failed late, left its temporary files behind and could leave
+  the request hanging; files left by a killed process are removed at the start (after a day). Form fields over the
+  limits (200 fields, 1 MB each) are refused instead of cut, and a file of exactly `maxSize` is accepted.
+- **Choosing a log level in the monitor switched the filter off**: from then on everything was logged.
+- **A service written after the quick start logged nothing**: the example had no `LogService` with an `output`, so its
+  entries, errors included, reached neither the journal nor pm2. The examples print to stdout now. If yours has none:
+  `const logs = getDefaultLogOptions(); logs.output = item => console.log(logLine(item));`, and `new LogService(logs)`
+  first in `Initializer`.
+- **Project configs: one broken file held up every project.** The deployer goes on with the config the project had, says
+  what is wrong, and serves the others. Of two configs with one name `<name>.json` is used, or none; `shop.json.bak` and
+  other leftovers of an editor aren't read. A config that is broken when the deployer starts is no longer a removed
+  project in the journal.
+- **An app kept its data in the wrong folder under systemd** when its deployer has a `BMFK_DATA_DIR` of its own: the app
+  gets it too.
+- **A slot whose deploy failed halfway** could be made live. `bmfk status` shows it now, see `activate` above.
+- **`bmfk activate` reported success when nobody had reloaded nginx**, and the traffic stayed with the old slot: a deployer
+  that writes the nginx configs itself, a project without `bluegreen.on_switch`. It warns now. Root's script reloads nginx
+  itself, so the command is optional, and the examples, the hub's form and the generator on the site no longer suggest
+  `/usr/sbin/nginx -s reload`, which works only for root.
+- **The next review compares with the last deploy** also for a project without a `review` block.
 
 ## 1.6.0 — 2026-12-09
 

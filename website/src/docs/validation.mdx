@@ -41,12 +41,27 @@ separate keys such as `$__X_optional`, `$__X_values` and `$__X_ignore_in_documen
 Keys starting with `$__` are metadata, not fields: the validator never expects them in a request. Keys it
 doesn’t know are ignored, so a model can also carry your own annotations for tools such as admin UIs.
 
+## What passes
+
+- **Arrays.** Every element is checked against the sample, and converted like any field:
+  `items: [{ id: 0, qty: 0 }]` refuses a request whose tenth item has no `qty`. With several samples each place has its
+  own, and the elements past the last one follow it.
+- **Numbers and booleans as text** — from a query string or a form — reach the handler as numbers and booleans. A number
+  is a decimal number: `"12"`, `"-0.5"`, `"1e-7"`. Refused are `"12abc"`, `"0x10"`, `"1e999"`, and a whole number too long to
+  be kept exactly: take a long id as a string.
+- **An optional field** given as `[]` or `{}` where the model has another type counts as missing. A `default` is used then,
+  `0`, `false` and `""` included.
+- **`email`** takes addresses with a `+`.
+- **`null`, `{}` or `[]` as the sample** means “anything”: what comes in such a field isn’t checked at all. Describe
+  what is inside, or check it in the handler.
+
 ## What the client sees
 
 An invalid request gets `400 Wrong params` with `details: "invalid request"` and nothing else. The validator's
 report — missing fields, wrong types, the allowed values — would show a stranger how to build a valid request,
 so it goes to the log instead (`/api/v1/orders/refund: invalid request — wrong value for field 'reason', …`,
-with the request's trace id), and outside production also into the response's `error.stack`.
+with the request's trace id), and outside production also into the response's `error.stack`. It lists at most 100
+problems, and the values of passwords, tokens and card fields are hidden in it.
 
 A form that shows the user what to fix sets `validationDetails: true` on its endpoint, or on one method of it:
 

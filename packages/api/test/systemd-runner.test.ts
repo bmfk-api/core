@@ -39,6 +39,8 @@ test("systemd settings: anything that would need escaping in a unit file is refu
         { memory_high: "2G", memory_max: "1G" },
         { memory_high: "1.5G" },
         { sandbox: "no" },
+        { isolate: "yes" },
+        { isolate: true, sandbox: false },
         { restart: "no" },
     ];
     for (const b of bad) assert.ok(settingsProblems(b).length > 0, JSON.stringify(b));
@@ -66,6 +68,36 @@ test("unit: ids, sandbox, restart and boot; paths that need quoting are refused"
     assert.ok(renderUnit(spec({ workingDirectory: "/var/node/my shop" })).problems);
     assert.ok(renderUnit(spec({ entry: "/var/node/shop/%n.js" })).problems);
     assert.ok(renderUnit(spec({ workingDirectory: "relative/dir" })).problems);
+});
+
+const SANDBOX = /^(NoNewPrivileges|PrivateTmp|ProtectSystem|ProtectHome|TemporaryFileSystem|BindPaths|BindReadOnlyPaths|ReadWritePaths)=/;
+const sandboxOf = (text: string) => text.split("\n").filter(l => SANDBOX.test(l));
+
+test("unit with isolate: the process has its own code and data, everything else of the user's is empty", () => {
+    assert.deepEqual(settingsProblems({ isolate: true, sandbox: true }), []);
+    const hide = ["/var/node", "/var/node/private", "/etc/node-secrets", "/home/deploy/.bmfk/deployer/projects", "/home/deploy", "/", "/var/node/shop/blue"];
+    const readable = ["/etc/node-secrets/shop-blue.json", "/home/deploy/.bmfk/shop/secrets-blue.json", "/srv/public.json"];
+    assert.deepEqual(sandboxOf(renderUnit(spec({ settings: { isolate: true }, hide, readable })).text!), [
+        "NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectSystem=strict",
+        "ProtectHome=tmpfs",                       // /home, /root and /run/user, with the user's systemd and D-Bus sockets
+        "TemporaryFileSystem=/var/node:ro",
+        "TemporaryFileSystem=/etc/node-secrets:ro",
+        "BindPaths=-/var/node/shop/blue -/home/deploy/.bmfk/shop",
+        "BindReadOnlyPaths=-/etc/node-secrets/shop-blue.json",
+    ]);
+
+    // A home folder that isn't in /home, and a node installed in it.
+    const node = "/var/lib/deploy/.nvm/versions/node/v24.1.0/bin/node";
+    assert.deepEqual(sandboxOf(renderUnit(spec({ settings: { isolate: true }, node, dataDir: "/var/lib/deploy/.bmfk/shop", hide: ["/var/node", "/var/lib/deploy/.bmfk", "/var/lib/deploy"] })).text!).slice(3), [
+        "ProtectHome=tmpfs", "TemporaryFileSystem=/var/node:ro", "TemporaryFileSystem=/var/lib/deploy:ro",
+        "BindPaths=-/var/node/shop/blue -/var/lib/deploy/.bmfk/shop", `BindReadOnlyPaths=-${node}`,
+    ]);
+
+    // Without it nothing changes, whatever the deployer says it would hide.
+    assert.equal(renderUnit(spec({ hide, readable })).text, renderUnit(spec()).text);
+    assert.equal(renderUnit(spec({ hide: ["/var/my projects"] })).problems, undefined);
+    assert.match(String(renderUnit(spec({ settings: { isolate: true }, hide: ["/var/my projects"] })).problems), /hidden folder path "\/var\/my projects"/);
+    assert.match(String(renderUnit(spec({ settings: { isolate: true }, readable: ["/etc/x:/etc/shadow"] })).problems), /readable file path/);
 });
 
 test("ids: kept by the unit, new ones take the next number", () => {
@@ -103,6 +135,19 @@ test("SystemdRunner: writes the unit, enables it for boot, restarts it", async (
     assert.ok(text.includes("X-Bmfk-Port=8090"));
     assert.ok(text.includes("MemoryMax=256M"));
     assert.ok(fs.statSync(AppData.projectDir("shop")).isDirectory());
+    // The app keeps its data where the deployer expects it, also when that is not ~/.bmfk.
+    assert.ok(text.split("\n").includes(`Environment=BMFK_DATA_DIR=${AppData.root()}`));
+});
+
+test("SystemdRunner: isolate hides the real folders, and only those that are there", async () => {
+    const unitDir = fs.mkdtempSync(path.join(os.tmpdir(), "units-")), root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "roots-")));
+    fs.mkdirSync(path.join(root, "node"));
+    fs.symlinkSync(path.join(root, "node"), path.join(root, "link"));
+    const runner = new SystemdRunner({ unitDir, node: "/usr/bin/node", settleMs: 0, platform: "linux", systemctl: async () => "" });
+    assert.equal(await runner.start({ name: "shop", systemd: { isolate: true } } as any,
+        { name: "shop", project: "shop", slot: null, destination: fakeProject(), hide: [path.join(root, "link"), path.join(root, "gone")] }), null);
+    const text = fs.readFileSync(path.join(unitDir, "bmfk-shop.service"), "utf-8");
+    assert.deepEqual(text.split("\n").filter(l => l.startsWith("TemporaryFileSystem=")), [`TemporaryFileSystem=${root}/node:ro`]);
 });
 
 test("SystemdRunner: a process that crashes right after the restart fails the deploy", async () => {

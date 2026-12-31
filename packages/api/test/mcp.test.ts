@@ -75,15 +75,16 @@ test("bmfk mcp: the project's endpoints and services, check, validation models, 
     assert.deepEqual({ base: greet.base, public: greet.public, validated: greet.validated }, { base: "example", public: false, validated: true });
     assert.equal(d.endpoints.find(e => e.endpoint === "ping")!.public, true);
     assert.equal(d.interceptor, true);
+    assert.match((await call(ctx, "check")).text, /nothing found/);
     fs.writeFileSync(path.join(root, "src/Main.ts"), fs.readFileSync(path.join(root, "src/Main.ts"), "utf-8").replace(/interceptor: new ApiKeyInterceptor\(Config\.API_KEY\),/, ""));
     const open = describeProject(root);
     assert.equal(open.interceptor, false);
     assert.match(open.note, /open to anyone/);
 
-    assert.match((await call(ctx, "check")).text, /nothing found/);
+    assert.match((await call(ctx, "check")).text, /no-interceptor/);
     fs.appendFileSync(path.join(root, "src/endpoints/Health.ts"), "\nconsole.log(`SELECT * FROM t WHERE id = ${1}`);\n");
     const r = JSON.parse((await call(ctx, "check", { json: true })).text);
-    assert.deepEqual(r.findings.map((f: any) => f.rule).sort(), ["console", "sql-from-data"]);
+    assert.deepEqual(r.findings.map((f: any) => f.rule).sort(), ["console", "no-interceptor", "sql-from-data"]);
 
     const vm = JSON.parse((await call(ctx, "validation_model", {
         model: { amount: 100, status: "", $__status_values: ["new", "paid"], note: "", $__note_optional: true },

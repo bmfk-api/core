@@ -31,9 +31,9 @@ With sudo it first does what only root can, shows it as commands and asks before
 - **its SSH keys:** copied from the admin's `authorized_keys` or pasted. The key pair is made on your computer
   (`ssh-keygen -t ed25519`), never on the server;
 - **npm's global folder in its home** (`~/.npm-global`), so it installs and updates without sudo;
-- **nginx**, when installed: a folder the deployer writes configs to (`/etc/nginx/node-projects`, included from
-  `conf.d`) and a sudoers rule that allows it only `systemctl reload nginx`, checked with `visudo`. Blue-green
-  switches need it;
+- **nginx**, when installed: a folder of root's for the projects' configs (`/etc/nginx/node-projects`, included from
+  `conf.d`), the script the deployer changes it with, and a sudoers rule for that script and `systemctl reload nginx`,
+  checked with `visudo`. Blue-green switches need it; see [nginx and root](#nginx-and-root);
 - **the journal's rotation**: kept on disk, a file at most 100 MB and one a day, 2 GB and 90 days in all (asked;
   `/etc/systemd/journald.conf.d/50-bmfk.conf`). Shipping the logs off the server: [the guide](/docs/deployer-guide).
 
@@ -95,7 +95,7 @@ One entry per person. What they may do is a flag; what each right needs sits nex
   "hub_allowed_ips": ["10.8.0.0/24"],                              // optional: who may open the hub, see Deployer hub
   "deploy_roots": ["/var/node", "/var/www"],                       // where projects may go — see Bounds
   "nginx_dirs": ["/etc/nginx/node-projects"],
-  "switch_commands": ["/usr/sbin/nginx -s reload"],
+  "switch_commands": ["/usr/bin/sudo -n /usr/bin/systemctl reload nginx"],
   "watchdog": true,                                                // crash, readiness and health alerts of the projects
   "review_url": "https://deployer.example.com/api/review/html"   // optional, for deploy review: https only
 }
@@ -145,6 +145,30 @@ both rights can also be proposed in the hub and approved like any other.
 - **Checked everywhere:** at start (in the log), on every deploy, switch and restore (`403`), in the hub, in
   `{{cli}} project-config` and in `{{cli}} approve`. `{{cli}} setup-config` → `b` sets them; `deployer-init` asks;
   `migrate-configs` takes them from the projects you have, for you to check.
+
+### nginx and root
+
+nginx reads its configs as root. Whoever can write one and have it loaded can make root write any file, and so become
+root; and every project runs as the deployer's user. So the folder in `nginx_dirs` belongs to root, and the deployer
+changes it only through a small script of root's, `/usr/local/sbin/bmfk-nginx-<user>`, which it may run with sudo:
+
+- it takes a project, a port and a domain, and writes fixed templates with them: a site for a domain, the local port
+  its traffic goes to. Nothing else gets into a config;
+- it runs `nginx -t` and reloads nginx. When nginx refuses, everything is put back as it was, and the deploy or the
+  switch says what nginx said;
+- it never changes a site that is there: that one is yours. Edit it with sudo.
+
+```bash
+sudo nano /etc/nginx/node-projects/shop.server.conf
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+<Callout kind="security" title="A server set up before 1.7.1">
+There the folder still belongs to the deployer's user. Run `sudo npx {{pkg}} nginx-init` once: it lists the files root
+didn't write, for you to look through, shows every command and asks first. Nothing is moved or reworded, and the deployer
+needs no restart. Until then it works as before and warns about it at its start. Do two deployers share the folder? Run it
+for the user of each: once the folder is root's, a deployer without the script can't switch its projects.
+</Callout>
 
 ### Proposals from the hub: bmfk approve
 
@@ -217,8 +241,8 @@ deploy and review, to pick by number, and takes the upload address from `review_
 - **`deployers` and `allowed_ips`** decide who may deploy, switch and restore this project. Both are checked after
   the signature and `allowed_ips` from `setup.json`; anything else gets `403`, with the reason in the log. A project
   without `deployers` can't be deployed by anyone. A login that isn't a `setup.json` user with `can_deploy`, or an
-  address list that doesn't parse, is reported at start — and a broken address list refuses every request for that
-  project rather than letting it through.
+  address list that doesn't parse, is reported at start — and a broken address list (an empty entry too) refuses every
+  request for that project rather than letting it through.
 - **`reviewers`** (and `review`) make uploads wait for approval: see [Deploy review](/docs/deploy-review).
 - **A config from before 1.5** (`users`, `review.reviewers`) is ignored, with the command that converts it in the
   log: `npx {{cli}} migrate-configs <folder>`.
@@ -228,6 +252,11 @@ state, backup, unit and secrets file names. So it is restricted: lowercase lette
 starting with a letter or digit, up to 100 characters — for example `api.gateway.example.com`. A
 project config with any other name is ignored, with an error in the deployer's log;
 `{{cli}} migrate-configs` lists such configs too.
+
+**Which files are read:** every `*.json` in the projects folder that has a `name`; not `shop.json.bak`, nor files that
+start with a dot. The folder is watched, and a change applies without a restart. A file that can't be read (a typo, a
+half-written save) leaves its project with the config it had and doesn't touch the others. When two files have the same
+`name`, `<name>.json` counts, or neither. All of it is in the log.
 
 ## Keeping secrets out of the deployed code
 
@@ -335,8 +364,10 @@ names of the settings and config keys that changed (never their values).
 |---|---|
 | `{{cli}} wizards` | list every interactive wizard and run one |
 | `{{cli}} deployer-init [folder]` | set up a deployer on this server: service, systemd unit or pm2 file, `setup.json`, nginx block; with sudo also its user, roots, SSH keys, nginx folder and reload rule |
+| `sudo npx {{pkg}} nginx-init` | a deployer set up before 1.7.1: its nginx configs become root's, see [nginx and root](#nginx-and-root) |
 | `{{cli}} ps …` | the processes under systemd: list, logs, restart, start at boot — see [Processes](/docs/processes#bmfk-ps) |
 | `{{cli}} data move [--yes]` | move data folders from `/var/bmfk` (1.0/1.1) to `~/.bmfk`, see [Data folder](/docs/options#data-folder) |
+| `{{cli}} encrypt-2fa [file…] [--decrypt] [--yes]` | encrypt the 2FA secrets enrolled before 1.7.1, see [Authentication](/docs/authentication#2fa-secrets-on-the-disk) |
 | `{{cli}} deploy [config]` | build and upload the project |
 | `{{cli}} activate [config] [blue\|green]` | switch traffic to a slot |
 | `{{cli}} status [config]` | active and last deployed slot, recent history |
@@ -353,7 +384,7 @@ names of the settings and config keys that changed (never their values).
 | `{{cli}} deploy-key [deploy.json]` | a deploy signing key: private into `deploy.json`, public for `setup.json` |
 | `{{cli}} ms-key` | a signing key pair for [microservice calls](/docs/microservices) |
 | `{{cli}} project init [folder] [--name n] [--port p] [--db mysql]` | a new service from the template: `src/Main.ts` wired up, `Config.ts`, an interceptor, an endpoint, `.env`, `tsconfig.json`, `AGENTS.md`; never overwrites a file |
-| `{{cli}} check [folder] [--json] [--strict]` | what goes against the framework in the sources: SQL from request data, secrets, open CORS, public endpoints without a reason; exit code 1 on errors |
+| `{{cli}} check [folder] [--json] [--strict]` | what goes against the framework in the sources: SQL from request data, secrets, open CORS, an API without an interceptor, public endpoints without a reason; exit code 1 on errors |
 | `{{cli}} mcp [folder]` | an MCP server on stdio for AI assistants: docs of the installed version, the project's endpoints, `check`, validation models; read-only |
 | `{{cli}} agents [folder]` | `AGENTS.md`, `CLAUDE.md` and `.mcp.json` telling AI assistants how to use `{{pkg}}` in the project |
 | `{{cli}} --version` | this `{{cli}}`'s version, where it is installed (global, project, npx cache), and Node's |
@@ -370,4 +401,6 @@ To pass a config path through npm, use `--`: `npm run deploy -- deploy/prod.json
 - **No install scripts.** Dependencies are installed with `npm ci --ignore-scripts`; `migrate` is the only script the deployer runs. With `"omitDev": true` in the project config, devDependencies are not installed on the server at all — check first that `npm start` and `npm run migrate` need nothing from them.
 - **Two credentials.** Every deploy, switch and restore needs a deployer user and the project token, both
   stored on the server only as hashes or public keys.
+- **nginx stays root's.** The deployer changes its configs only through a script of root's: [nginx and root](#nginx-and-root).
 - **Optional approval.** With [deploy review](/docs/deploy-review), uploads wait for reviewers who sign in with a password and 2FA.
+- **Optional isolation.** With [`systemd.isolate`](/docs/processes#isolation), a project can't read the other projects.

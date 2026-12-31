@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { InterceptorSignedAuth } from "../src/apiServer/interceptors/InterceptorSignedAuth";
+import { NonceStore } from "../src/apiServer/helper/NonceStore";
+import DefaultErrors from "../src/apiServer/structures/DefaultErrors";
 
 const keys = InterceptorSignedAuth.generateKeyPair();
 const other = InterceptorSignedAuth.generateKeyPair();
@@ -50,6 +52,47 @@ test("the same signed request is accepted once", async () => {
     const again = await a.verify(request(h, {}));
     assert.equal(again.kid, undefined);
     assert.match(again.error!, /replayed/);
+});
+
+test("used nonces are kept until their requests expire, however many come after them; a client at its limit waits", () => {
+    const t = Date.UTC(2026, 11, 30, 12, 0, 0), MIN = 60_000;
+    const s = new NonceStore("test", 200_000, 250_000);
+    s.add("a", "first", t + 5 * MIN);
+    for (let i = 0; i < 150_000; i++) s.add("a", "n" + i, t + 5 * MIN);
+    assert.ok(s.has("a", "first", t), "the oldest is still there");
+    assert.ok(!s.has("b", "first", t), "a nonce belongs to its client");
+    assert.equal(s.full("a", t), false);
+    for (let i = 0; i < 50_000; i++) s.add("a", "m" + i, t + 6 * MIN);
+    assert.equal(s.full("a", t), true, "its share is used up");
+    assert.equal(s.full("b", t), false, "another client's isn't");
+    assert.ok(s.has("a", "first", t + 5 * MIN - 1));
+    assert.ok(!s.has("a", "first", t + 6 * MIN), "expired");
+    assert.equal(s.full("a", t + 6 * MIN), false, "room again");
+
+    const long = "x".repeat(100);
+    s.add("b", long, t + 8 * MIN);
+    assert.ok(s.has("b", long, t) && !s.has("b", long + "y", t), "a long one is told apart by its hash");
+
+    const all = new NonceStore("test", 10, 15);
+    for (const c of ["a", "b"]) for (let i = 0; i < 8; i++) if (!all.full(c, t)) all.add(c, "n" + i, t + MIN);
+    assert.equal(all.full("c", t), true, "all clients together have a limit too");
+    assert.equal(all.full("c", t + 3 * MIN), false);
+});
+
+test("a client that sends more than can be remembered gets 429; what it sent before still can't be replayed", async () => {
+    const real = (InterceptorSignedAuth as any).nonces, realNow = Date.now;
+    (InterceptorSignedAuth as any).nonces = new NonceStore("test", 3, 10);
+    try {
+        const a = new InterceptorSignedAuth(kid => (["partner", "second"].includes(kid) ? keys.publicKey : null));
+        const signed = (kid = "partner") => InterceptorSignedAuth.sign({ privateKey: keys.privateKey, kid, method: "POST", url: URL_, data: {} });
+        const first = signed();
+        for (const h of [first, signed(), signed()]) assert.equal((await a.intercept(request(h, {}))).kid, "partner");
+        await assert.rejects(a.intercept(request(signed(), {})), (e: any) => e.httpStatus === 429 && e.code === DefaultErrors.TOO_MANY_REQUESTS.code);
+        assert.match((await a.verify(request(first, {}))).error!, /replayed/);
+        assert.equal((await a.verify(request(signed("second"), {}))).kid, "second", "another key is not affected");
+        Date.now = () => realNow() + 7 * 60_000;
+        assert.equal((await a.verify(request(signed(), {}))).kid, "partner", "once the old ones expired");
+    } finally { (InterceptorSignedAuth as any).nonces = real; Date.now = realNow; }
 });
 
 test("a nonce isn't burnt by a request with a bad signature", async () => {

@@ -6,7 +6,7 @@ A web console for operations at `<baseEndPoint>sm/html`, plus the JSON API it us
 |---|---|
 | Process | memory, event-loop delay, open file descriptors and sockets with history (to catch leaks), pm2 identity |
 | System | CPU, RAM, disks, network and load |
-| Metrics | request rate, errors and latency by hour, day or week; 10 weeks kept in `~/.bmfk/<project>/metrics` |
+| Metrics | request rate, errors and latency by hour, day or week; 10 weeks kept in `~/.bmfk/<project>/metrics`. Requests to paths that don't exist are one line, `(unknown path)` |
 | Outgoing HTTP | p50 / p95 / p99 and active connections per host |
 | Logs | the application log, incoming and outgoing request logs, the process's own output (its systemd journal, or pm2's log files) and nginx log files |
 | Threats | clients that look like they are probing: scanners, `/wp-login.php`, `../`, bursts of 404s |
@@ -41,7 +41,8 @@ monitorAuthDir: "/var/lib/my-service",   // where 2FA enrollments are kept
 - **2FA is mandatory.** At the first login the console shows a QR code for any authenticator app — only within the
   set-up window an administrator opens for the user (`bmfk access-config`, 30 minutes by default; PCI DSS 8.3.3).
   Re-enrolling through the API is impossible on purpose; see [resetting 2FA](/docs/authentication#3-reset-a-users-2fa-lost-phone).
-- **Sessions** end after 15 minutes idle and after 8 hours in any case. 10 failures lock the login for 30 minutes from any address (PCI DSS 8.3.4), 50 from one address lock that address; a failed sign-in gets one answer, whatever was wrong.
+  The secrets are kept [encrypted](/docs/authentication#2fa-secrets-on-the-disk).
+- **Sessions** end after 15 minutes idle and after 8 hours in any case. 10 failed attempts lock the login for 30 minutes from any address (PCI DSS 8.3.4), 50 from one address lock that address; a failed sign-in gets one answer, whatever was wrong. More in [Authentication](/docs/authentication#2-sign-in-to-the-monitor).
 
 ## Access in a file
 
@@ -57,10 +58,10 @@ creates and edits the file from a menu, types passwords hidden and stores them a
 ```
 
 - **Applied without a restart.** The file is watched; changes apply within a second.
-- **Revocation.** Removing a user or changing their password ends their open sessions immediately. A role
+- **Revocation.** Removing a user or changing their password or `totpSecret` ends their open sessions immediately. A role
   change applies to the next request.
-- **Bad edits are ignored.** Broken JSON, an unknown role or a duplicate login: the change is ignored, the
-  previous access stays in force, and the reason is logged.
+- **Bad edits are ignored.** Broken JSON, an unknown role, a duplicate login or an empty address in `monitorAllowedIps`:
+  the change is ignored, the previous access stays in force, and the reason is logged.
 - **Permissions.** Keep the file outside the deploy folders and `chmod 600` it. A warning is logged if other
   users can read it.
 
@@ -103,7 +104,7 @@ the login and the password are still asked, the passkey stands for the code.
 
 1. Sign in with the 2FA code as usual, open *Settings → Face ID / passkeys*.
 2. Enter a fresh 2FA code and confirm with Face ID. The code is asked so that an open session alone can't add a
-   second factor.
+   second factor; wrong ones count as failed sign-ins, and the last one allowed ends the session.
 3. Next time: login, password (the password manager fills it in), *Sign in with Face ID / passkey*.
 
 - The authenticator app keeps working: for other devices, and when the phone is lost. Remove a lost device's

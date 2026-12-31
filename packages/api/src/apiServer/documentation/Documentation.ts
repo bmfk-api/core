@@ -7,6 +7,7 @@ import { IRequest, IResponse } from "../structures/Interfaces";
 import { MonitorAuth } from "../monitor/MonitorAuth";
 import fs from "fs";
 import path from "path";
+import { shown } from "../helper/Shown";
 
 // Documentation users sign in the way monitor users do — password stored as a hash, a second factor
 // enrolled at the first sign-in, sessions that end after 15 min idle and 8 h at most, lockout after 10
@@ -55,7 +56,7 @@ export class Documentation extends BaseEndpoint{
         const login = String(req.data.login);
         const { user, error, reason, enrollmentRequired } = await MonitorAuth.authenticate(Documentation.users(users), REALM + login, req.data.password, req.data.totp, undefined, req.ip);
         if(!user || error){
-            logWarn(`Documentation login failed for "${login}" from ${req.ip ?? "unknown"}: ${reason ?? error}`);
+            logWarn(`Documentation login failed for ${shown(login)} from ${req.ip ?? "unknown"}: ${reason ?? error}`);
             throw {...DefaultErrors.UNAUTHORIZED,details:error ?? MonitorAuth.SIGN_IN_FAILED}
         }
         if(enrollmentRequired){

@@ -36,11 +36,20 @@ class DefaultErrors{
     static ACCEPTED:IError=                 {code:26,message:"Accepted",httpStatus:202}
     static INTERNAL_ERROR:IError=           {code:27,message:"Internal error",httpStatus:500}
     static UNSUPPORTED_MEDIA_TYPE:IError=   {code:29,message:"Unsupported media type",httpStatus:415}
+    static TOO_MANY_REQUESTS:IError=        {code:30,message:"Too many requests",httpStatus:429}
 }
 
 export class ErrorUtils{
 
+    /**
+     * Whether it is an error made to be shown: an object with a numeric `code` and a `message`. An exception (`Error`) is
+     * one only with an HTTP status of its own: a failed command, an aborted request or a driver error may have a numeric
+     * `code` too, and their messages (command lines, addresses) are for the log.
+     */
     static isError(obj:any):obj is IError{
+        if(obj instanceof Error && !(Number.isInteger((obj as any).httpStatus) && (obj as any).httpStatus >= 100 && (obj as any).httpStatus <= 599))
+            return false;
+
         const isFieldsExists = Validator.validateObject(['code','message'],obj)
     
         if(!isFieldsExists)
@@ -53,6 +62,13 @@ export class ErrorUtils{
             return false;
     
         return true;
+    }
+
+    /** An error as the client gets it. Of an exception only these fields: its message doesn't get into JSON by itself, and its stack must not. */
+    static plain(e:IError):IError{
+        if(!(e instanceof Error)) return e;
+        const { code, message, httpStatus, details } = e as IError;
+        return details === undefined ? { code, message, httpStatus } : { code, message, httpStatus, details };
     }
 
     static appendStack(error:IError,stack?:IError[]):IError{

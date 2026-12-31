@@ -9,7 +9,7 @@ Options are passed to `getDefaultOptions({ … })`; anything omitted keeps its d
 | `endpoints` | `[]` | your `BaseEndpoint` instances |
 | `corsHostWhiteList` | `[]` | browser origins allowed besides the API’s own; `"*"` allows any, without credentials |
 | `isProductionEnvironment` | `true` unless `NODE_ENV=development` | production mode |
-| `interceptor` | — | authentication for your endpoints |
+| `interceptor` | — | [authentication](/docs/interceptors) for your endpoints; without it anyone may call them, with a warning at the start |
 | `preproducer` / `postproducer` | — | hooks before the handler / before the response is sent |
 | `access` | `""` → `~/.bmfk/<project>/access.json` | a path to a JSON file reloaded on change, or `{ monitor, documentation, monitorAllowedIps }` |
 | `monitorAuthDir` / `monitorAuthFile` | `~/.bmfk/<project>/monitor-2fa.json` | where 2FA enrollments are stored |
@@ -38,7 +38,8 @@ What has to survive restarts and deploys lives in one folder per project, outsid
   threats.json        what the threat monitor has seen (addresses, user agents, URLs — never bodies)
   blocked-ips.json
   access.json         monitor and documentation users (option `access: ""`, the default)
-  monitor-2fa.json    monitor 2FA enrollments
+  monitor-2fa.json    monitor 2FA enrollments, the secrets encrypted
+  2fa.key             the key of those secrets (or the file named in BMFK_2FA_KEY_FILE); back it up apart from them
   monitor-2fa-used/   the TOTP steps already used, so a code works once in every process
   monitor-passkeys.json  monitor passkeys (public keys)
   monitor-devices.json   paired displays (token hashes)

@@ -3,7 +3,8 @@ import { Req } from "../signal/Signal";
 import { BaseService } from "./BaseService";
 import { IDBAdapter } from "./db/IDBAdapter";
 import { MysqlAdapter } from "./db/MysqlAdapter";
-import { logDB } from "./LogService";
+import { logDB, logError } from "./LogService";
+import DefaultErrors from "./structures/DefaultErrors";
 import { PostgresAdapter } from "./db/PostgresAdapter";
 import type { IDBField } from "./db/DBField";
 export { dbField } from "./db/DBField";
@@ -41,7 +42,10 @@ export interface IDBQueryFields {
 export interface IDBQuery {
     /** Which database, when there are several `DBService`s. */
     dbid?: string,
-    /** SQL with `@field` placeholders. Never build it from request data: put values in `fields`. */
+    /**
+     * SQL with `@field` placeholders. Never build it from request data: put values in `fields`. No quotes around a
+     * placeholder, a value brings its own: `name LIKE CONCAT('%', @q, '%')`.
+     */
     query: string,
     /** The values for the placeholders; options per field through `dbField()`. */
     fields?: IDBQueryFields,
@@ -117,7 +121,36 @@ export interface DBAdapterOptions {
     maxQueryTimeout?:number,
     // How long a query may wait for a free connection, ms. Default 30000; 0 waits without a limit.
     acquireTimeout?:number,
+    /**
+     * TLS to the database: `true` (the server's certificate is checked against Node's built-in CAs) or the CA to
+     * check it against. The certificate's chain and its name (`host`) are always checked; `host` must be a name,
+     * not an IP address.
+     * @example ssl: { ca: "/etc/ssl/db-ca.pem" }
+     */
+    ssl?: boolean | IDBTlsOptions,
+    /**
+     * The time zone of dates in the database: `"Z"` (UTC), an offset like `"+03:00"`, or `"local"` (the process's).
+     * A `Date` in `fields` is written in it, `DATETIME` and `TIMESTAMP` values are read in it, and the session gets
+     * it, so `NOW()` agrees (not with `"local"`: there the server's own zone must be the process's).
+     * Without it a `Date` in `fields` is written in UTC but read back in the process's time zone: the same only when
+     * the process runs in UTC (`TZ=UTC`); otherwise there is a warning at start.
+     */
+    timezone?: "Z" | "local" | (string & {}),
+    /** Several statements separated by `;` in one query. Off by default: an injection can then add no statement of its own. */
+    multipleStatements?: boolean,
     debug?: boolean
+}
+
+/** TLS to the database. PEM values: the PEM text itself or an absolute path to a file holding it. */
+export interface IDBTlsOptions {
+    /** The CA(s) the server's certificate must chain to. Default: Node's built-in CAs (a public CA). */
+    ca?: string | string[],
+    /** A client certificate, for a server that requires one (with `key`). */
+    cert?: string,
+    /** The client certificate's private key, unencrypted PEM (keep it in the secrets file or a 0600 file). */
+    key?: string,
+    /** The lowest TLS version accepted. Default `"TLSv1.2"`. */
+    minVersion?: "TLSv1.2" | "TLSv1.3",
 }
 
 export interface IPoolStatus{
@@ -127,7 +160,9 @@ export interface IPoolStatus{
     // For alerts: epoch ms of the last successful query and of the last failure to reach the database.
     lastSuccessAt?:number,
     lastConnectionErrorAt?:number,
-    lastConnectionError?:string|null
+    lastConnectionError?:string|null,
+    // What the server reports for the pool's connections when `ssl` is set; null without TLS or before a connection.
+    tls?:{ version:string, cipher:string } | null
 }
 
 export interface IDBStatFrame {
@@ -150,13 +185,32 @@ export interface IDBStatFrame {
 export const REQ_DB = new Req<IDBQuery, IDBResult>(undefined, "REQ_DB");
 export const REQ_DBX = new Req<IDBBulkQuery, IDBResult[]>(undefined, "REQ_DBX");
 /** Starts a transaction: `data.transactionId` goes into `transactionID` of the queries, then `REQ_DB_TCOMMIT` or `REQ_DB_TROLLBACK`. */
-export const REQ_DB_TBEGIN = new Req<{ dbid: string }, IDBResult>(undefined, "REQ_DB_TBEGIN")
-export const REQ_DB_TCOMMIT = new Req<{ dbid: string, trxid: number }, IDBResult>(undefined, "REQ_DB_TCOMMIT")
+export const REQ_DB_TBEGIN = new Req<{
+    dbid: string,
+    /** Throw `DB_ERROR` when the transaction can't start, instead of returning the error. */
+    throwable?: boolean
+}, IDBResult>(undefined, "REQ_DB_TBEGIN")
+/** Commits. Without `throwable` a failed commit only returns `error`: check it, the changes are not written. */
+export const REQ_DB_TCOMMIT = new Req<{
+    dbid: string, trxid: number,
+    /** Throw `DB_ERROR` when the commit fails (it is rolled back) or the transaction is gone (rolled back on timeout). */
+    throwable?: boolean
+}, IDBResult>(undefined, "REQ_DB_TCOMMIT")
 export const REQ_DB_TROLLBACK = new Req<{ dbid: string, trxid: number }, IDBResult>(undefined, "REQ_DB_TROLLBACK")
 
 export class DBService extends BaseService {
 
     static allInstances: DBService[] = [];
+
+    // `throwable` on a begin or a commit: a failure throws DB_ERROR, like a failed query; the database's message
+    // goes to the log and the stack (dropped in production), never into `details`.
+    static orThrow(throwable: boolean | undefined, result: IDBResult): IDBResult {
+        if (throwable && result.error) {
+            logError(`DB transaction failed: ${result.error.code} — ${result.error.message}`);
+            throw { ...DefaultErrors.DB_ERROR, stack: result.error };
+        }
+        return result;
+    }
    
     options: IDBSericeOptions;
     adapter: IDBAdapter | null = null;
@@ -227,7 +281,7 @@ export class DBService extends BaseService {
 
         }
 
-        REQ_DB_TBEGIN.listener = async (req) => {
+        REQ_DB_TBEGIN.listener = async (req) => DBService.orThrow(req.throwable, await (async () => {
             const executionStartTime = Date.now()
             const adapter = this.getAdapter(req.dbid);
             if ("errno" in adapter) {
@@ -255,9 +309,9 @@ export class DBService extends BaseService {
                     finished_at: Date.now()
                 }
             }
-        }
+        })())
 
-        REQ_DB_TCOMMIT.listener = async (req) => {
+        REQ_DB_TCOMMIT.listener = async (req) => DBService.orThrow(req.throwable, await (async () => {
             const executionStartTime = Date.now()
             const adapter = this.getAdapter(req.dbid);
             if ("errno" in adapter) {
@@ -285,7 +339,7 @@ export class DBService extends BaseService {
                     finished_at: Date.now()
                 }
             }
-        }
+        })())
 
         REQ_DB_TROLLBACK.listener = async (req) => {
             const executionStartTime = Date.now()
@@ -360,35 +414,17 @@ export class DBService extends BaseService {
         }
     }
 
-    static escape(id:string,value:any): string{
-        const adapter = DBService.allInstances.find(i=>i.options.id === id)?.adapter;
-        if (!adapter || "errno" in adapter){
-          
-            if (value === null || value === undefined) return 'NULL';
-    
-            // Если это объект (JSON), сначала превращаем в строку
-            const stringValue = typeof value === 'object' ? JSON.stringify(value) : String(value);
-
-            // Экранируем спецсимволы для MySQL. "%" не трогаем: вне LIKE MySQL оставляет "\%"
-            // как есть, и строка портилась (так же делает mysql.escape).
-            return "'"+stringValue.replace(/[\0\x08\x09\x1a\n\r"'\\]/g, (char) => {
-                switch (char) {
-                    case "\0": return "\\0";
-                    case "\x08": return "\\b";
-                    case "\x09": return "\\t";
-                    case "\x1a": return "\\z";
-                    case "\n": return "\\n";
-                    case "\r": return "\\r";
-                    case "\"":
-                    case "'":
-                    case "\\":
-                        return "\\" + char; // Экранируем через обратный слэш
-                    default: return char;
-                }
-            }) + "'";
-        }
-
-        return adapter.escape(value);
+    /**
+     * A value as an SQL literal for the database `id`, quotes included, for SQL built by hand where `fields` can't be
+     * used: a string, number, boolean, date, `Buffer` (as bytes) or null; an array as a list for `IN (…)`; any other
+     * object as its JSON. Prefer `fields`: they are escaped without being asked.
+     * @example `… WHERE status IN (${DBService.escape("main", ["new", "paid"])})`
+     */
+    static escape(id: string, value: unknown): string {
+        const service = DBService.allInstances.find(i => i.options.id === id);
+        if (service?.adapter) return service.adapter.escape(value);
+        // Before the service has started: the same rules, without a connection.
+        return service?.options.type === "postgres" ? PostgresAdapter.escapeValue(value) : MysqlAdapter.escapeValue(value, service?.options.connection?.timezone);
     }
 
     getAdapter(dbid?: string | null): IDBAdapter | IDBError {

@@ -18,8 +18,10 @@ import { Validator } from "../helper/Validator";
 import { PROJECT_CONFIG_MODEL } from "../deployment/ConfigService";
 import { ED25519_PUBLIC_KEY, ISetupUser, accessLoginProblem, defaultDestination, deployerLoginProblem, deployUrlProblem, monitorUrlProblem, projectConfigPath, projectNameProblem, settingsProblems, userProblems } from "../deployment/ConfigRules";
 import { projectBoundsProblems } from "../deployment/DeployBounds";
+import { NginxHelper } from "../deployment/NginxHelper";
 import { Proposals } from "../deployment/Proposals";
 import { MonitorAuth, TMonitorRole } from "../monitor/MonitorAuth";
+import { shown } from "../helper/Shown";
 
 // The deployer's hub: setup.json users with hub_access see every project — up or down, alerts, load —
 // and open its monitor as admin in one click, without signing in there again.
@@ -87,9 +89,19 @@ export class Hub extends BaseEndpoint {
     private session(req: IRequest) {
         this.gate(req);
         const token = String(req.headers["authorization"] ?? "").split(" ").pop() ?? "";
-        const { session, operator, error } = this.auth.touch(token);
+        const { session, operator, error, ended } = this.auth.touch(token);
+        if (ended) {
+            logWarn(`Hub: session of "${ended}" ended — ${error}`);
+            this.endMonitors(ended).catch(e => logWarn(`Hub: the monitor sessions of "${ended}" may go on for up to an hour: ${e?.message ?? e}`));
+        }
         if (!session || !operator) throw { ...DefaultErrors.UNAUTHORIZED, details: error ?? "Sign in again." };
         return { session, operator };
+    }
+
+    // The monitors opened from this operator's hub session.
+    private async endMonitors(login: string) {
+        const configs = await REQ_DEPLOYMENT_CONFIG.request();
+        await this.fleet.endSessions([...configs.values()], login);
     }
 
     // The page's origin when it is this deployer's own (https, or localhost): the passkeys' relying party.
@@ -141,7 +153,7 @@ export class Hub extends BaseEndpoint {
         this.gate(req);
         const r = await this.auth.login(req.data.login, req.data.password, { totp: req.data.totp, passkey: req.data.passkey, rp: this.relyingPartyOf(req), ip: req.ip });
         if (r.error) {
-            logWarn(`Hub sign-in failed for "${String(req.data.login).slice(0, 64)}" from ${req.ip ?? "unknown"}: ${r.reason ?? r.error}`);
+            logWarn(`Hub sign-in failed for ${shown(req.data.login)} from ${req.ip ?? "unknown"}: ${r.reason ?? r.error}`);
             throw { ...DefaultErrors.UNAUTHORIZED, details: r.error };
         }
         if (r.enrollment) return { data: { enrollmentRequired: true, ...r.enrollment } };
@@ -191,11 +203,14 @@ export class Hub extends BaseEndpoint {
         return { data: log.list({ project: project || undefined, projects: mine, before, limit: Number(req.data.limit) || 50 }) };
     }
 
-    // What the new-project form offers: who may deploy and review (setup.json users), the upload URL.
+    // What the new-project form offers: who may deploy and review (setup.json users), the upload URL, the reload of
+    // nginx after a switch. Root's helper script reloads it by itself, so there the command stays empty.
     async projectHints(req: IRequest): Promise<IResponse> {
         this.session(req);
         const users = this.deployer.setup?.users ?? [];
+        const { nginx_dirs, switch_commands } = this.deployer.setup ?? {};
         return { data: {
+            onSwitch: (!nginx_dirs?.[0] || NginxHelper.writable(nginx_dirs[0])) && switch_commands?.[0] || "",
             reviewers: users.filter(u => u?.can_review).map(u => u.login),
             deployers: users.filter(u => u?.can_deploy).map(u => u.login),
             uploadUrl: this.uploadUrl(req),
@@ -248,6 +263,7 @@ export class Hub extends BaseEndpoint {
             if (s(sd.memory_max)) systemd.memory_max = s(sd.memory_max);
             if (s(sd.stop_timeout) && Number(sd.stop_timeout) !== 15) systemd.stop_timeout = Number(sd.stop_timeout);
             if (sd.sandbox === false) systemd.sandbox = false;
+            if (sd.isolate === true) systemd.isolate = true;
             p("systemd", settingsProblems(systemd)[0]?.replace(/^systemd\./, ""));
         }
         const pm2Attributes = runner === "pm2" ? list(a.pm2Attributes) : [];
@@ -465,8 +481,7 @@ export class Hub extends BaseEndpoint {
     async logout(req: IRequest): Promise<IResponse> {
         this.gate(req);
         const login = this.auth.logout(String(req.headers["authorization"] ?? "").split(" ").pop() ?? "");
-        const operator = login ? this.auth.operator(login) : null;
-        if (operator) await this.fleet.endSessions((await this.mine(operator)).map(m => m.cfg), operator.login);
+        if (login) await this.endMonitors(login);
         return { data: true };
     }
 
@@ -505,12 +520,21 @@ export class Hub extends BaseEndpoint {
     async passkeyRegister(req: IRequest): Promise<IResponse> {
         const { session } = this.session(req);
         const login = session.login;
-        const err = this.auth.stepUp(login, req.data.totp, req.ip);
-        if (err) throw { ...DefaultErrors.UNAUTHORIZED, details: "2FA code: " + err };
+        const { error, lockedNow } = this.auth.stepUp(login, req.data.totp, req.ip);
+        if (error) {
+            logWarn(`Hub: passkey of "${login}" refused from ${req.ip ?? "unknown"} — 2FA code: ${error}`);
+            // Whoever has this session isn't the operator. The login is locked; the session must not go on guessing after it.
+            if (lockedNow) {
+                this.auth.logout(session.token);
+                await this.endMonitors(login);
+                logWarn(`SECURITY: hub session of "${login}" from ${req.ip ?? "unknown"} ended — too many wrong codes`);
+            }
+            throw { ...DefaultErrors.UNAUTHORIZED, details: "2FA code: " + error };
+        }
         const rp = this.passkeyRp(req);
         try {
             const p = this.auth.passkeys.register(login, String(req.data.name ?? ""), req.data.credential, rp);
-            logWarn(`Hub: "${login}" added a passkey "${p.name}"`);
+            logWarn(`Hub: "${login}" added a passkey ${shown(p.name)}`);
         } catch (e: any) {
             throw { ...DefaultErrors.BAD_REQUEST, details: String(e?.message ?? e) };
         }

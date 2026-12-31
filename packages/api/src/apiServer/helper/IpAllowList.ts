@@ -1,12 +1,15 @@
 import net from "net";
 
 // Address allow-lists: single IPs and CIDR subnets, IPv4 and IPv6 —
-// e.g. ["203.0.113.7", "10.8.0.0/24", "2001:db8::/48"]. An empty list means "no restriction".
+// e.g. ["203.0.113.7", "10.8.0.0/24", "2001:db8::/48"]. No list, or one without entries, means "no restriction";
+// an entry without an address is an error (a placeholder nobody filled in), never "everyone".
 export class IpAllowList {
 
     static build(entries: readonly string[] | undefined | null): { list: net.BlockList | null, error?: string } {
-        const items = (entries ?? []).map(e => String(e).trim()).filter(e => e.length > 0);
+        if (entries && !Array.isArray(entries)) return { list: null, error: "must be a list of addresses" };
+        const items = (entries ?? []).map(e => String(e ?? "").trim());
         if (items.length === 0) return { list: null };
+        if (items.includes("")) return { list: null, error: "an entry is empty — list the addresses, or remove it" };
         const list = new net.BlockList();
         for (const item of items) {
             const [addr, prefix, extra] = item.split("/");

@@ -84,7 +84,8 @@ Users in `setup.json` with `hub_access` and a password:
 - **Every project, as admin.** The hub shows every project of the deployer and opens each monitor with the
   `admin` role. Give `hub_access` only to people who may see and manage every project; for a narrower view, give
   them a monitor account of that app instead.
-- **Changes apply at once.** A user who loses `hub_access` (or is removed) is signed out of the hub on the next request.
+- **Changes apply at once.** A user who loses `hub_access` (or is removed), or whose password or 2FA changes, is signed
+  out on the next request — of the hub and of the monitors opened from it.
 
 `npx {{cli}} setup-config` adds users and changes what they may do from a menu, and the
 [config generator](/configure) has them in its deployer setup tab.
@@ -98,7 +99,8 @@ review link. Every set-up goes to Telegram and the person's email.
 
 - **One person, one password, one code.** The review page and the hub use the same password and the same 2FA
   enrollment (`.review/reviewers-2fa.json`): a user with `can_review` and `hub_access` sets it up once.
-- **Lockout:** 10 failures lock the login for 30 minutes from any address (PCI DSS 8.3.4), 50 from one address lock that address; a failed sign-in gets one answer, whatever was wrong. Keep the hub behind `hub_allowed_ips`: anyone who reaches the sign-in can lock a login.
+- **Lockout:** 10 failed attempts lock the login for 30 minutes from any address (PCI DSS 8.3.4), 50 from one address lock that address; a failed sign-in gets one answer, whatever was wrong. Keep the hub behind `hub_allowed_ips`: anyone who reaches the sign-in can lock a login.
+- **The 2FA secrets** are kept [encrypted](/docs/authentication#2fa-secrets-on-the-disk).
 - **Sessions** end after 15 minutes without activity or 8 hours, and when the tab is closed.
 
 ### Face ID and Touch ID

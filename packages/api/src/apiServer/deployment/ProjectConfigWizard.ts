@@ -82,6 +82,7 @@ export async function ProjectConfigWizard(): Promise<void> {
     const migrate = service ? await yes("Run `npm run migrate` before starting", false) : false;
     const runner = !service ? "none"
         : await askValid("Run it with systemd (recommended) or pm2", "systemd", v => ["systemd", "pm2"].includes(v) ? null : "systemd or pm2");
+    const isolate = runner === "systemd" && await yes("Isolate it (it can't read the other projects, the deployer or the home folder)", false);
     const pm2 = runner === "pm2";
     const pm2Attributes = pm2 ? tokens(await ask(`pm2 flags (quote values with spaces: --cron-restart "10 0 * * *")`, "")) : [];
     const chmodRaw = await askValid("chmod for deployed files (empty = leave as unpacked)", "", v => !v || /^[0-7]{3,4}$/.test(v) ? null : "octal like 750");
@@ -107,6 +108,7 @@ export async function ProjectConfigWizard(): Promise<void> {
         name, destination, description, token: tokenHash,
         unpack, ignoreDirectoryClean, backup, install, migrate, runner,
         ...(omitDev ? { omitDev } : {}),
+        ...(isolate ? { systemd: { isolate } } : {}),
         ...(pm2Attributes.length ? { pm2_attributes: pm2Attributes } : {}),
         ...(chmod ? { chmod } : {}),
         ...(email.length ? { email } : {}),
@@ -120,7 +122,8 @@ export async function ProjectConfigWizard(): Promise<void> {
     if (service && await yes("Deploy as two slots (blue/green) with zero-downtime switching?", false)) {
         const bluePort = await askValid("  blue slot port", "", v => /^\d{2,5}$/.test(v) ? null : "a port number");
         const greenPort = await askValid("  green slot port", "", v => !/^\d{2,5}$/.test(v) ? "a port number" : v === bluePort ? "must differ from the blue port" : null);
-        const onSwitch = tokens(await ask("  command after each switch", setupDoc?.switch_commands?.[0] ?? "/usr/sbin/nginx -s reload"));
+        // Root's nginx script reloads nginx by itself; the command is for a deployer that writes the configs on its own.
+        const onSwitch = tokens(await ask("  command after each switch, one of switch_commands in the deployer's setup.json (empty = none)", setupDoc?.switch_commands?.[0] ?? ""));
         if (onSwitch.length && !path.isAbsolute(onSwitch[0])) console.log(yellow("  ⚠ Use an absolute path to the binary — the deployer runs it without a shell."));
         cfg.bluegreen = { blue_config: { port: bluePort }, green_config: { port: greenPort }, ...(onSwitch.length ? { on_switch: onSwitch } : {}) };
     }

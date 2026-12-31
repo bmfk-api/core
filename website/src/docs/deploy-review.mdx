@@ -40,23 +40,40 @@ the deployer says so at startup and refuses that project’s uploads until it is
 1. **`{{cli}} deploy`** uploads as usual. The archive passes every check and is held. The CLI prints
    `WAITING FOR REVIEW`; production is untouched.
 2. **Each reviewer gets an email** with a personal link, which opens a sign-in with login, password and 2FA.
-3. **The page shows the changes** against the last deployed version: versions, dependency changes and a
-   line-by-line diff of added, removed and changed files.
-4. **Accept** runs the normal deploy from the stored archive, after checking that its SHA-256 still matches what
-   the reviewers saw. **Decline** deletes the archive.
+3. **The page shows the changes** against the last deployed version: versions, dependency changes (`package.json` and
+   `package-lock.json`) and a line-by-line diff of added, removed and changed files.
+4. **Accept** runs the normal deploy from the stored archive. The project is busy from the decision to the end of the
+   deploy, and right before unpacking, the archive's SHA-256 has to be the one the reviewers accepted; otherwise
+   nothing is deployed (error 73). **Decline** deletes the archive.
 5. **A new upload** replaces the pending one; old links and open review sessions stop working.
 
 ## What the diff shows and hides
 
-The comparison uses the **raw archives**: the last successful deploy’s and the new one. Deployed folders are
-never read, because config values are substituted there. Files such as `.env*`, `*.pem` and `*.key` are listed,
-but their content is never shown.
+The uploader decides what is in the archive, and the reviewer relies on this page. So nothing may be missing from it
+without being named.
+
+| In the archive | On the page |
+|---|---|
+| code, whatever the file is called and whatever bytes are in it | line by line; a minified file is broken up, so its diff is the statements that change |
+| `package-lock.json` | package by package. Pointed out: the same version with other content, an address of another package, a registry none came from before, a download without TLS or a checksum |
+| invisible characters, words that mix Latin with look-alike letters | written out as `⟦U+200B⟧`; such words are listed |
+| `.env`, `.npmrc` | which settings change; a value is `<hidden 3fa9c1>`, and another code means another value |
+| `*.pem`, `*.key`, `.netrc`, `credentials.json` and the like | the name only |
+| binary files | the name and the sizes |
+
+- **What isn't shown in full** is listed right above the Accept button, and the button waits until the comparison has
+  loaded. The question before accepting says it once more.
+- **Limits:** 8 MB for a file, 500 KB for the diff of one, 8 MB for all diffs, 3000 changed files, 500 packages. An archive
+  over 200 MB or with more than 100 000 files can't be compared, and the page says so in the same place.
+- **The comparison uses the raw archives**: the last successful deploy’s and the new one. Deployed folders are never read,
+  because config values are substituted there. At the first reviewed deploy every file is shown as added.
 
 ## Security notes
 
 - **Personal links.** A link works only for its reviewer. The token is in the URL fragment, which never reaches server logs.
-- **Sessions** last 15 minutes idle and 1 hour at most, bound to one upload.
-- **Lockout:** 10 failures lock the login for 30 minutes from any address (PCI DSS 8.3.4), 50 from one address lock that address; a failed sign-in gets one answer, whatever was wrong.
+- **Sessions** last 15 minutes idle and 1 hour at most, bound to one upload. A new password, another 2FA or taking the
+  reviewer off the project ends them.
+- **Lockout:** 10 failed attempts lock the login for 30 minutes from any address (PCI DSS 8.3.4), 50 from one address lock that address; a failed sign-in gets one answer, whatever was wrong.
 - **Mail scanners** that “visit” links can’t approve anything: accept and decline need a signed-in click.
 
 <Callout kind="security" title="Separation of duties">
@@ -75,3 +92,4 @@ All review data lives in `<projects_path>/.review/`, with permissions `600`:
 | `<project>.pending.*` | the archive waiting for review and its state |
 | `<project>.last.tgz` | the last successful deploy’s archive, the “before” of the next diff |
 | `reviewers-2fa.json` | the 2FA enrollments of the deployer's users, shared by the review page and the [hub](/docs/hub); delete an entry to reset it |
+| `2fa.key` | the key the secrets in that file are [encrypted](/docs/authentication#2fa-secrets-on-the-disk) with |

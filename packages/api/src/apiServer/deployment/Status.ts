@@ -72,12 +72,14 @@ export async function Status(opt?: IDeployerConfig | string | null): Promise<str
         console.log(`  ${dim("mode:        ")} single slot ${dim("(no blue-green configured)")}`);
     } else if (!state) {
         console.log(`  ${dim("mode:        ")} blue-green`);
-        console.log(`  ${dim("state:       ")} ${yellow("never deployed")}`);
+        console.log(`  ${dim("state:       ")} ${entry.stateError ? red(String(entry.stateError)) : yellow("never deployed")}`);
     } else {
         console.log(`  ${dim("active:      ")} ${slotColor(state.active)}`);
         console.log(`  ${dim("lastDeployed:")} ${slotColor(state.lastDeployed)}`);
         if (entry.readyToSwitch)
             console.log(`  ${yellow("⚠ " + state.lastDeployed + " is deployed but NOT switched")} ${dim("→ bmfk activate")}`);
+        if (state.unfinished)
+            console.log(`  ${red("✗ the last deploy of " + state.unfinished + " did not finish")} ${dim("→ deploy it again, or bmfk restore")}`);
         const last = Array.isArray(state.history) && state.history.length ? state.history[state.history.length - 1] : null;
         if (last) {
             const d = new Date(last.at);

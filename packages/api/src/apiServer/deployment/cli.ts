@@ -31,8 +31,10 @@ import { Wizards } from "./Wizards";
 import { DeployKeyWizard, MicroserviceKey } from "./DeployKeyWizard";
 import { MigrateProject } from "./MigrateProject";
 import { DeployerInit } from "./DeployerInit";
+import { NginxInit } from "./NginxInit";
 import { Ps } from "./Ps";
 import { DataMove } from "./DataMove";
+import { Encrypt2fa } from "./Encrypt2fa";
 import { Agents } from "./Agents";
 import { ProjectInit } from "./ProjectInit";
 import { Check } from "./Check";
@@ -66,6 +68,8 @@ function usage(): never {
     console.error("  bmfk --as <user> <command> …             — any command as the deployer's user (sudo): bmfk --as bmfk ps list");
     console.error("  bmfk migrate [folder] [--write]           — move a project from the legacy server 6.x (shows the plan; --write applies it)");
     console.error("  bmfk deployer-init [folder]               — set up a deployer on this server: service (systemd or pm2), setup.json, nginx; with sudo also its user, folders, SSH keys");
+    console.error("  bmfk nginx-init                           — with sudo, where the deployer writes the nginx configs itself: they become root's");
+    console.error("  bmfk encrypt-2fa [file…] [--decrypt] [--yes] — encrypt the 2FA secrets of the monitors and the deployer enrolled before that was the default");
     console.error("  bmfk data move [--yes]                    — move the data folders from /var/bmfk (1.0/1.1) to ~/.bmfk");
     console.error("  bmfk ps [list|log|show|start|stop|restart|startup|boot-check] — processes run by the deployer under systemd (bmfk ps help)");
     console.error("");
@@ -250,6 +254,15 @@ async function main() {
             break;
         }
 
+        case "nginx-init": {
+            if (rest.length) {
+                console.error("nginx-init takes no arguments — everything is asked interactively.");
+                process.exit(1);
+            }
+            await NginxInit();
+            break;
+        }
+
         case "migrate": {
             if (rest.some(a => a.startsWith("-") && a !== "--write")) {
                 console.error("Usage: bmfk migrate [folder] [--write]");
@@ -295,6 +308,11 @@ async function main() {
                 process.exit(1);
             }
             await ProjectToken(rest.includes("--hash") ? "hash" : "generate");
+            break;
+        }
+
+        case "encrypt-2fa": {
+            process.exitCode = await Encrypt2fa(rest);
             break;
         }
 

@@ -13,6 +13,6 @@ export interface IDBAdapter{
     query(request:IDBQuery):Promise<IDBResult>
     bulk(request:IDBBulkQuery):Promise<IDBResult[]>
     poolStatus():IPoolStatus
-    escape(value:string):string
+    escape(value:unknown):string // an SQL literal, quotes included
     stat():Map<number,IDBStatFrame> // key is yyyymmddhhmm, value is stat frame for this minute
 }

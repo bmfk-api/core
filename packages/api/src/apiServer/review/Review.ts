@@ -9,6 +9,7 @@ import { DeployerService } from "../deployment/DeployerService";
 import { IPendingReview } from "../deployment/ReviewStore";
 import { ReviewAuth } from "./ReviewAuth";
 import { ReviewDiff } from "./ReviewDiff";
+import { shown } from "../helper/Shown";
 
 // Deploy review: the page a reviewer opens from the emailed link, and its API.
 //   <baseEndPoint>review/html        the page (one self-contained file)
@@ -111,7 +112,7 @@ export class Review extends BaseEndpoint {
         this.gate(req);
         const r = await this.auth.login(req.data.token, req.data.login, req.data.password, req.data.totp, req.ip);
         if (r.error) {
-            logWarn(`Review sign-in failed for "${String(req.data.login).slice(0, 64)}" from ${req.ip ?? "unknown"}: ${r.reason ?? r.error}`);
+            logWarn(`Review sign-in failed for ${shown(req.data.login)} from ${req.ip ?? "unknown"}: ${r.reason ?? r.error}`);
             throw { ...DefaultErrors.UNAUTHORIZED, details: r.error };
         }
         if (r.enrollment) return { data: { enrollmentRequired: true, ...r.enrollment } };

@@ -36,3 +36,10 @@ test("an IPv4-mapped IPv6 address matches its IPv4 entry", () => {
 test("an invalid entry is an error, not a silent allow", () => {
     assert.ok(IpAllowList.build(["not-an-ip"]).error);
 });
+
+test("an entry left empty is an error too: a placeholder nobody filled in must not open the door to everyone", () => {
+    for (const entries of [[""], [" "], ["", ""], ["203.0.113.7", ""], [null as any]])
+        assert.match(String(IpAllowList.build(entries).error), /empty/, JSON.stringify(entries));
+    for (const none of [undefined, null, []])
+        assert.deepEqual(IpAllowList.build(none), { list: null }, "no list — no restriction");
+});

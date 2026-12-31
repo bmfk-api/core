@@ -1,10 +1,12 @@
 ## What you get by default
 
 - **Credentials.** Monitor and deployer passwords are stored as salted scrypt hashes, and plain text in configs
-  is refused. Comparisons run in constant time. Deploys are signed with Ed25519 only: the deployer keeps public
-  keys, no secret that deploys.
+  is refused. 2FA secrets are [encrypted](/docs/authentication#2fa-secrets-on-the-disk) with AES-256-GCM. Comparisons run
+  in constant time. Deploys are signed with Ed25519 only: the deployer keeps public keys, no secret that deploys.
 - **Monitor access.** Mandatory TOTP 2FA (a passkey can stand in for the code), short sessions, lockout, roles,
   and the password asked again before a restart. A TV gets a dashboard-only token that an admin approves and revokes.
+- **Requests.** What a [validation model](/docs/validation) describes is checked to the last element of an array. Values in
+  SQL are always escaped, and a query is one statement. An unexpected error tells the client nothing but `500`.
 - **Deployer hub.** Users with `hub_access` sign in with a password and 2FA or a passkey, behind `hub_allowed_ips`. Opening a
   project's monitor uses a one-time ticket over the app's control socket, valid for 60 seconds and never in a
   server log. The hub writes nothing that runs: new projects and users are text to paste over SSH, or proposals
@@ -12,16 +14,19 @@
 - **Bounds.** `setup.json` lists where projects may go (`deploy_roots`), where nginx files and secrets files may
   be written, and which commands may run after a switch. Nothing else is allowed; `deploy_roots` is required
   (the deployer doesn't start without it). Symlinks are resolved first, and projects can't overlap each other or the deployer.
+  The nginx configs are root's, and the deployer changes them only [through a script of root's](/docs/deployer#nginx-and-root).
 - **Deploy journal.** Every deploy, switch, rollback, restore, review decision and project config change is
   recorded with user, address, outcome and archive hash, append-only, mode `600`. A project can limit who may
   deploy it (`deployers`; nobody when it names no one) and from where (`allowed_ips`).
 - **Data in logs.** Card data and secrets are redacted when logs are written and when they are viewed in the
-  monitor. Logged objects are never modified.
+  monitor. Logged objects are never modified. With `logLine()`, text from a request can't pass for another entry.
 - **Client IP.** Proxy headers are trusted only from `trustedProxies`, so clients can’t spoof their address.
 - **Deploys.** Archives are checked for path traversal and escaping symlinks, install scripts are disabled, and
   every deploy needs a user and the project token. Requests are signed with Ed25519, so the deployer keeps
   only public keys and requests can’t be replayed or altered.
 - **Service-to-service calls.** Per-caller keys, signed answers, per-caller permissions, no shared secret.
+- **Database connections.** With `ssl`, MySQL over TLS 1.2+ with the server's certificate checked, chain and name,
+  with no option to skip the check; a remote database without it is reported at start.
 - **Blue-green.** Applications get a read-only status token; deploy credentials never reach them.
 - **WebSocket.** Origin checks, authorization within a time limit, limits on message size, rate and connections.
 - **Built-in endpoints** are hidden from the API documentation. Their pages (monitor, documentation, review, hub) are sent
@@ -37,8 +42,10 @@ The framework implements no cryptographic primitives of its own. Everything goes
 | Password and token storage | scrypt (N = 16384, r = 8, p = 1), random salt |
 | Request and answer signatures | Ed25519 |
 | Second factor | TOTP (RFC 6238); passkeys (WebAuthn: ES256, EdDSA, RS256, user verification required) |
+| TOTP secrets on the disk | AES-256-GCM, a random 96-bit nonce for each, bound to its login; a 256-bit random key in a file of its own |
 | Session, device and sign-in tickets | 32 random bytes; stored as SHA-256 where kept |
 | Archive and payload digests | SHA-256 |
+| Connection to MySQL (`ssl`) | TLS 1.2 or 1.3; the server's certificate verified (chain and host name) |
 
 Post-quantum signatures (ML-DSA, FIPS 204) are planned as a second, versioned signature scheme next to Ed25519.
 For TLS, nginx with OpenSSL 3.5 or later can offer the hybrid key exchange `X25519MLKEM768`:
@@ -46,18 +53,25 @@ For TLS, nginx with OpenSSL 3.5 or later can offer the hybrid key exchange `X255
 
 ## Before going to production
 
-1. List your other front-end origins in `corsHostWhiteList` (the API’s own origin is always allowed; behind nginx pass the host: `proxy_set_header Host $host;`).
-2. Store all monitor and deployer passwords as hashes (`npx {{cli}} hash-password`).
-3. Point `monitorAuthDir` to a persistent directory outside the deploy folders, readable only by the service user.
-4. Run behind nginx on loopback with TLS, and keep `trustedProxies` at its default unless the proxy is on another host.
-5. If you use WebSockets, set `onAuthorize` (required unless `public: true`).
-6. Keep `deploy.json` / `deploy/` out of version control, and restrict permissions on `setup.json` and project configs.
-7. Give each person their own `setup.json` user with only the rights they need, and their own deploy key.
-8. Keep credentials in [secrets files](/docs/deployer#keeping-secrets-out-of-the-deployed-code), not in code.
-9. Set a meaningful `projectName`; it is shown in authenticator apps.
-10. On the deployer, set `allowed_ips` to the CI runners and `hub_allowed_ips` to the office or VPN, keep
+1. Set an [`interceptor`](/docs/interceptors): without one anyone may call every endpoint. The log at the start and
+   `npx {{cli}} check` name what is open.
+2. List your other front-end origins in `corsHostWhiteList` (the API’s own origin is always allowed; behind nginx pass the host: `proxy_set_header Host $host;`).
+3. Store all monitor and deployer passwords as hashes (`npx {{cli}} hash-password`).
+4. If you set `monitorAuthDir`, point it to a persistent directory outside the deploy folders, readable only by the
+   service user. Back up `2fa.key` apart from the 2FA stores.
+5. Run behind nginx on loopback with TLS, and keep `trustedProxies` at its default unless the proxy is on another host.
+6. If you use WebSockets, set `onAuthorize` (required unless `public: true`).
+7. Keep `deploy.json` / `deploy/` out of version control, and restrict permissions on `setup.json` and project configs.
+8. Give each person their own `setup.json` user with only the rights they need, and their own deploy key.
+9. Keep credentials in [secrets files](/docs/deployer#keeping-secrets-out-of-the-deployed-code), not in code. A
+   database on another host: set [`ssl`](/docs/database#tls) with its CA.
+10. Set a meaningful `projectName`; it is shown in authenticator apps.
+11. On the deployer, set `allowed_ips` to the CI runners and `hub_allowed_ips` to the office or VPN, keep
     `deploy_roots` as narrow as you can, give `can_approve` to people other than those with `can_admin`, and keep
     `.audit/` (the deploy journal) in your central log store.
+12. Where projects on one server shouldn't see each other, turn on [`systemd.isolate`](/docs/processes#isolation).
+13. A server set up before 1.7.1: run `sudo npx {{pkg}} nginx-init`, and `npx {{cli}} encrypt-2fa` once everything
+    runs 1.7.1 or later.
 
 ## What it doesn’t do
 

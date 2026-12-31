@@ -22,7 +22,8 @@ it into `"runner"`.
     "stop_timeout": 15,                          // seconds from SIGTERM to SIGKILL, 1–600; default 15
     "node_args": ["--max-old-space-size=768"],   // one "--flag" or "--flag=value" per entry
     "env": { "TZ": "UTC" },                      // extra environment; secrets go to config values, not here
-    "sandbox": true                              // default true, see below
+    "sandbox": true,                             // default true, see below
+    "isolate": true                              // default false: it can't see the other projects, see below
   }
 }
 ```
@@ -40,6 +41,28 @@ change of the `systemd` block applies with the next deploy.
 - **Same user.** The unit runs as the deployer's user, so it reads the [secrets file](/docs/deployer#keeping-secrets-out-of-the-deployed-code)
   the deployer wrote. No sudo is involved.
 - **Source maps.** A [bundled](/docs/deployer#bundling) project with a map is started with `--enable-source-maps`, as under pm2.
+- **Another data root.** When the deployer keeps its data elsewhere (`BMFK_DATA_DIR`, or `/var/bmfk` of 1.0), the unit
+  passes the same root to the app.
+
+### Isolation
+
+All projects of a deployer run as one user, so any of them could read the code, the data and the secrets of the others.
+`"isolate": true` ends that for a project: its process sees the system, its own code and its own data, and finds the rest
+empty.
+
+| It can use | It finds empty |
+|---|---|
+| the system folders, read-only | the deploy roots, except its own folder (its own slot) |
+| its deploy folder and its data folder, writable | the data folders of the other projects |
+| its own secrets file and `node`, read-only | the secrets folders, the deployer's configs and data |
+| the network | all home folders, `/run/user` |
+
+- **It is off by default:** try it with each project. One that reads a file of another place in those folders — a shared
+  folder, a certificate in the home folder — won't find it.
+- **What it doesn't cover:** the processes still belong to one user, so they can send signals to each other, read each
+  other's journal and reach each other's ports on localhost. Where that matters, use another user or another server.
+- **It needs the sandbox** (and so user namespaces), and the systemd runner: a project under pm2 can't be isolated.
+- `npx {{cli}} ps show <name>` says whether a process is isolated.
 
 ### Start at boot
 

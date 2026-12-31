@@ -1,5 +1,8 @@
 import { Signal, Req } from "../signal/Signal";
 import { BaseService } from "./BaseService";
+import { hideNamed } from "./helper/SecretText";
+import { isSensitive } from "./helper/SensitiveKeys";
+import { maskSql } from "./helper/SqlText";
 import { Trace } from "./helper/Trace";
 
 export enum LOG_LEVEL{
@@ -68,15 +71,24 @@ const JOURNAL_PRIORITY: Record<number, number> = {
     [LOG_LEVEL.WARN]: 4, [LOG_LEVEL.ERROR]: 3, [LOG_LEVEL.CRIT]: 2,
 };
 
+// Control characters (a terminal acts on them) and the marks that turn text around on the screen.
+const INVISIBLE = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
 /**
- * One log item as a line for stdout: "2026-11-27 10:00:00 WARN text". When stdout goes to the systemd
- * journal (systemd sets JOURNAL_STREAM), the line starts with the level for journald ("<4>"), so
+ * One log item as text for stdout: "2026-11-27 10:00:00 WARN text". When stdout goes to the systemd
+ * journal (systemd sets JOURNAL_STREAM), each line starts with the level for journald ("<4>"), so
  * `journalctl -p warning` and `bmfk ps log --errors` find warnings and errors.
  *   logOptions.output = item => console.log(logLine(item));
+ *
+ * The further lines of an item start with "  | ": what a request put into the text can't pass for an item of its own.
+ * Control characters are shown as \x1b.
  */
 export function logLine(item: ILogItem, env: NodeJS.ProcessEnv = process.env): string {
     const prefix = env.JOURNAL_STREAM ? `<${JOURNAL_PRIORITY[item.level] ?? 6}>` : "";
-    return `${prefix}${item.date} ${LOG_LEVEL[item.level] ?? item.level} ${item.text}`;
+    const text = item.text.replace(/\r\n/g, "\n")
+        .replace(INVISIBLE, c => c > "\xff" ? `\\u${c.charCodeAt(0).toString(16)}` : `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`)
+        .replace(/\n/g, `\n${prefix}  | `);
+    return `${prefix}${item.date} ${LOG_LEVEL[item.level] ?? item.level} ${text}`;
 }
 
 export const S_LOG=new Signal<{level:LOG_LEVEL,data:any[],traceId?:string}>()
@@ -93,10 +105,12 @@ export const REQ_LOG_UNIQUE_SERVICES=new Req<void,{name:string,count:number}[]>(
 export class LogService extends BaseService{
 
     static nextID=0;
+    /** Whether entries leave the process: a LogService with an `output` has started. */
+    static printing=false;
     log:ILogItem[]=[];
     options:ILogServiceOptions
     level:LOG_LEVEL=LOG_LEVEL.ALL
-    
+
     uniqueServices:Map<string,number>=new Map() // service name (name.js) & count of log requests
 
     constructor(opt?:ILogServiceOptions){
@@ -109,8 +123,8 @@ export class LogService extends BaseService{
     }
 
     async init(){
-        
-      
+        if(this.options.output)
+            LogService.printing=true;
 
         REQ_LOG_UNIQUE_SERVICES.listener = async ()=>{
             const arr=[];
@@ -290,11 +304,10 @@ export class LogService extends BaseService{
 
             if(`${data}`==="[object Map]" && "size" in data){
                 // try to parse map!
+                // as "name": value, so that a value is masked by its name
                 try{
-                    const arr=[];
-                    for(let i of data)
-                        arr.push({key:i[0],value:i[1]})
-                    res = "MAP (size:"+data.size+") \n"+JSON.stringify(arr,null,"\t");
+                    const entries=[...data].map(([k,v]:[any,any])=>JSON.stringify(typeof k==="string" ? k : JSON.stringify(k) ?? String(k))+": "+(JSON.stringify(v,null,"\t") ?? "undefined"));
+                    res = "MAP (size:"+data.size+") \n{\n"+entries.join(",\n")+"\n}";
                 }catch(e){}
             }
 
@@ -314,9 +327,8 @@ export class LogService extends BaseService{
     // ---- sanitization ----
     // Every rule is linear in the text: request bodies reach these, so a rule that backtracks over its input
     // (an unbounded run before a part that may never come) would let one request stall the process.
-    // Order matters: content-based rules (PEM/JWT/Bearer/Track) run first — they have
-    // near-zero false-positive rate. Structured (JSON-style key:value) rules run next.
-    // PAN masking with Luhn check is applied at the end (from within sanitize()).
+    // Order matters: these, by content (PEM/JWT/Bearer/Track), run first — they have near-zero false-positive
+    // rate. Then values by the name before them (helper/SecretText). PAN masking with Luhn check is the last.
     private static readonly SANITIZERS: ReadonlyArray<readonly [RegExp, string]> = [
         // JWT — three base64url segments separated by dots, first two start with "eyJ".
         [/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,8192}\.eyJ[A-Za-z0-9_-]{5,8192}\.[A-Za-z0-9_-]{1,8192}/g, "<REDACTED JWT>"],
@@ -325,30 +337,19 @@ export class LogService extends BaseService{
         [/(Bearer|Basic|Digest)\s{1,16}[A-Za-z0-9\-._~+\/=]{1,8192}/gi, "$1 <REDACTED>"],
 
         // Credentials inside connection strings: mysql://user:secret@host, postgres://…, amqp://…
-        // Database clients and migration tools print these verbatim on connection errors.
-        [/\b([a-z][a-z0-9+.-]{0,31}:\/\/[^\s:\/@]{1,256}:)[^\s@\/]{1,1024}@/gi, "$1<REDACTED>@"],
+        // Database clients and migration tools print these verbatim on connection errors. Up to the last @:
+        // a password may have one.
+        [/\b([a-z][a-z0-9+.-]{0,31}:\/\/[^\s:\/@]{0,256}:)[^\s\/"'<>]{1,1024}@/gi, "$1<REDACTED>@"],
+
+        // JSON.parse quotes the text around the mistake — of a config or a request body, whatever stands there:
+        // Unexpected token 'h', ..."assword": hunter2, ""... is not valid JSON
+        [/Unexpected token [^]{1,4}, [^]{1,64}? is not valid JSON/g, "Unexpected token in JSON"],
 
         // Magstripe track 1 / track 2 data — highly distinctive framing.
         // Track 1 is at most 79 characters, track 2 at most 40.
         [/%B\d{13,19}\^[^?^]{2,50}\^\d{4}[^?]{0,60}\?/g, "<REDACTED TRACK1>"],
         [/;\d{13,19}=\d{4}[^?]{0,30}\?/g, "<REDACTED TRACK2>"],
-
-        // JSON-style "sensitive-key": "value" — covers PCI SAD (CVV/CVC/PIN), CHD (exp,
-        // holder name), credentials (password/secret/apikey/token), sessions and auth headers.
-        [/("(?:password|passwd|pwd|secret|key|secret[_-]?key|hmac[_-]?key|shared[_-]?key|signing[_-]?key|api[_-]?key|api[_-]?secret|client[_-]?secret|access[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|authorization|cookie|set[_-]?cookie|session[_-]?id|sess[_-]?id|sid|cvv2?|cvc2?|cvn|cav2?|cid|security[_-]?code|card[_-]?verification[_-]?(?:value|code)?|pin|pin[_-]?block|encrypted[_-]?pin|iso[_-]?9564|exp|expiry|expiration|expiration[_-]?date|exp[_-]?date|exp[_-]?month|exp[_-]?year|cardholder[_-]?name|holder[_-]?name|card[_-]?holder|pan|dpan|primary[_-]?account[_-]?number|application[_-]?primary[_-]?account[_-]?number|card[_-]?number|card[_-]?no|account[_-]?number|application[_-]?expiration[_-]?date|online[_-]?payment[_-]?cryptogram|cryptogram|emv[_-]?data|track[12]?[_-]?data)"\s*:\s*)"[^"]*"/gi, '$1"<REDACTED>"'],
-
-        // Same-key JSON but with unquoted numeric values (CVV/PIN/expMonth often come as numbers).
-        [/("(?:cvv2?|cvc2?|pin|exp[_-]?month|exp[_-]?year|service[_-]?code|pan|dpan|primary[_-]?account[_-]?number|application[_-]?primary[_-]?account[_-]?number|card[_-]?number|account[_-]?number)"\s*:\s*)(-?\d+)/gi, '$1"<REDACTED>"'],
-
-        // Query-string / form-encoded secrets: ?token=…&password=… — the shape credentials take
-        // in URLs (outgoing request logs, nginx access logs, redirect targets).
-        [/([?&;](?:password|passwd|pwd|secret|token|access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|apikey|auth|authorization|session|session[_-]?id|sid|cvv2?|cvc2?|pin|pan|signature|sig)=)[^&\s"'<>;]*/gi, "$1<REDACTED>"],
     ];
-
-    // Property/header NAMES whose value must never be shown, whatever its shape. Used by
-    // sanitizeDeep for objects (headers, params, interceptor results), where the regex rules
-    // above — which look for "key":"value" in serialized text — don't apply.
-    private static readonly SENSITIVE_KEY_RE = /^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api[_-]?key|apikey|key|secret[_-]?key|hmac[_-]?key|shared[_-]?key|signing[_-]?key|password|passwd|pwd|secret|client[_-]?secret|access[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|session[_-]?id|sess[_-]?id|sid|cvv2?|cvc2?|cvn|cav2?|security[_-]?code|card[_-]?verification[_-]?(?:value|code)?|pin|pin[_-]?block|pan|card[_-]?number|exp|expiry|expiration|exp[_-]?date|exp[_-]?month|exp[_-]?year|cardholder[_-]?name|holder[_-]?name|card[_-]?holder|pan|dpan|primary[_-]?account[_-]?number|application[_-]?primary[_-]?account[_-]?number|card[_-]?number|card[_-]?no|account[_-]?number|application[_-]?expiration[_-]?date|online[_-]?payment[_-]?cryptogram|cryptogram|emv[_-]?data|track[12]?[_-]?data)$/i;
 
     static sanitize(text: string): string {
         if (!text || text.length < 3) return text;
@@ -356,6 +357,7 @@ export class LogService extends BaseService{
         try {
             for (const [re, repl] of LogService.SANITIZERS)
                 out = out.replace(re, repl);
+            out = hideNamed(out);
         } catch {
             // The regex engine ran out of stack on a huge input: hide it rather than show it unchecked.
             return `<REDACTED: ${text.length} characters, too long to check>`;
@@ -398,48 +400,17 @@ export class LogService extends BaseService{
         return s.slice(0, Math.max(0, Math.min(max, s.length - margin))) + `...(total ${text.length})`;
     }
 
-    // A SQL literal: a quoted string (backslash or doubled-quote escapes), a number, NULL, TRUE/FALSE.
-    private static readonly SQL_LITERAL = String.raw`(?:'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|-?\d+(?:\.\d+)?|NULL|TRUE|FALSE)`;
-    // A name starts where no other name character stands before it, and is at most 64 long (MySQL's limit): a long word
-    // inside a value (a token, hex, base64url) is not tried again from each of its characters.
-    private static readonly SQL_ASSIGN_RE = new RegExp(String.raw`(?<![\w\x60"-])([\x60"]?)([A-Za-z_][\w-]{0,63})\1(\s*(?:=|<=>|<>|!=|\bLIKE\b|\bIN\b)\s*\(?\s*)(${LogService.SQL_LITERAL})`, "gi");
-
     /**
-     * SQL text for statistics, error reports and logs: values of columns with a sensitive name (as
-     * in the log rules — password, token, cvv, pan, card_number, …) become '<REDACTED>', in
-     * `col = value` and in `(cols) VALUES (values)`; then the usual rules (PAN by Luhn, tokens, …).
+     * SQL text for error reports and logs: values of columns with a sensitive name (as in the log rules — password,
+     * token, cvv, pan, card_number, …) become '<REDACTED>', in `col = value`, `col IN (…)` and in `(cols) VALUES
+     * (values)`; then the usual rules (PAN by Luhn, tokens, …). At most `max` characters are kept.
      */
-    static sanitizeSql(sql: string): string {
+    static sanitizeSql(sql: string, max = LogService.LOG_TEXT_MAX): string {
         if (!sql) return sql;
-        const masked = "'<REDACTED>'";
-        let out = sql.replace(LogService.SQL_ASSIGN_RE, (whole, q, name, op, _lit) =>
-            LogService.SENSITIVE_KEY_RE.test(name) ? `${q}${name}${q}${op}${masked}` : whole);
-        out = out.replace(/\(([^()]*)\)\s*VALUES\s*((?:\((?:[^()'"]|'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|\([^()]*\))*\)\s*,?\s*)+)/gi, (whole, cols: string, rows: string) => {
-            const names = cols.split(",").map(c => c.trim().replace(/^[\x60"]|[\x60"]$/g, ""));
-            if (!names.some(n => LogService.SENSITIVE_KEY_RE.test(n))) return whole;
-            const maskedRows = rows.replace(/\((?:[^()'"]|'(?:[^'\\]|\\.|'')*'|"(?:[^"\\]|\\.|"")*"|\([^()]*\))*\)/g, row =>
-                "(" + LogService.splitSqlList(row.slice(1, -1)).map((v, i) => LogService.SENSITIVE_KEY_RE.test(names[i] ?? "") ? masked : v).join(",") + ")");
-            return whole.slice(0, whole.length - rows.length) + maskedRows;
-        });
-        return LogService.sanitize(out);
-    }
-
-    // Top-level comma split of a VALUES row: commas inside quotes or parentheses (NOW(), CONCAT(a, b)) don't count.
-    private static splitSqlList(s: string): string[] {
-        const out: string[] = [];
-        let depth = 0, quote = "", start = 0;
-        for (let i = 0; i < s.length; i++) {
-            const c = s[i];
-            if (quote) {
-                if (c === "\\") i++;
-                else if (c === quote) { if (s[i + 1] === quote) i++; else quote = ""; }
-            } else if (c === "'" || c === '"') quote = c;
-            else if (c === "(") depth++;
-            else if (c === ")") depth--;
-            else if (c === "," && depth === 0) { out.push(s.slice(start, i)); start = i + 1; }
-        }
-        out.push(s.slice(start));
-        return out;
+        const cut = sql.length > max + LogService.CLIP_MARGIN ? sql.slice(0, max + LogService.CLIP_MARGIN) : sql;
+        const s = LogService.sanitize(maskSql(cut, name => isSensitive(name)));
+        if (cut === sql && s.length <= max) return s;
+        return s.slice(0, cut === sql ? max : Math.max(0, Math.min(max, s.length - LogService.CLIP_MARGIN))) + `...(total ${sql.length})`;
     }
 
     // Any 13-19 digit run with optional single spaces or dashes as separators.
@@ -512,13 +483,18 @@ export class LogService extends BaseService{
         }
 
         if (t === "object") {
+            if (value instanceof Map) value = Object.fromEntries([...value.entries()].slice(0, 201).map(([k, v]) => [String(k), v]));
+            else if (value instanceof Set) return LogService.sanitizeDeep([...value], depth, maxString);
             const out: Record<string, any> = {};
+            // { name: "x-api-key", value: "…" }: the value belongs to that name.
+            const pair = "value" in value ? value.name ?? value.key ?? value.field ?? value.header ?? value.param : undefined;
             let n = 0;
             for (const k of Object.keys(value)) {
                 if (++n > 200) { out["…"] = `(${Object.keys(value).length} keys total)`; break; }
-                out[k] = LogService.SENSITIVE_KEY_RE.test(k)
-                    ? "<REDACTED>"
-                    : LogService.sanitizeDeep(value[k], depth + 1, maxString);
+                const v = value[k];
+                const secret = v !== undefined && (isSensitive(k, v) || (k === "value" && typeof pair === "string" && isSensitive(pair, v)));
+                // defineProperty: a key named __proto__ is data here, not the object's prototype.
+                Object.defineProperty(out, k, { value: secret ? "<REDACTED>" : LogService.sanitizeDeep(v, depth + 1, maxString), enumerable: true, writable: true, configurable: true });
             }
             return out;
         }

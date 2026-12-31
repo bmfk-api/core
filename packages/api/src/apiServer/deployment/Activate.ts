@@ -52,7 +52,7 @@ export async function Activate(opt?: IActivateParams | string | null, scheme?: "
     const startedAt = Date.now();
     const response = await Http.post(switchUrl, requestBody, {
         headers: deployerHeaders(opt, switchUrl, requestBody),
-        timeoutMs: 60 * 1000,               // switch is fast (nginx reload ~sub-sec) but be generous
+        timeoutMs: 120 * 1000,              // fast as a rule; the deployer waits up to 20 s for the slot to listen, nginx may take its time
         retry: { enabled: false },          // never retry a switch — state has been flipped by then
     });
     const elapsedMs = Date.now() - startedAt;
@@ -125,8 +125,8 @@ export async function Activate(opt?: IActivateParams | string | null, scheme?: "
     }
 
     // Stage 3 — success. Server payload: { active, previousActive, action, hookError }.
-    // Note: hookError !== null means state+symlink DID flip, only nginx reload failed —
-    // the switch happened, operator just needs to retry the reload manually. Yellow ⚠, not red ✗.
+    // Note: hookError !== null means the slot DID switch, but bluegreen.on_switch failed or nobody
+    // reloaded nginx — the text says which. Yellow ⚠, not red ✗.
     const info: any = body?.data ?? {};
     const action = info.action ?? "switch";
     const active = info.active ?? "?";
@@ -134,7 +134,7 @@ export async function Activate(opt?: IActivateParams | string | null, scheme?: "
     const hookError: string | null = info.hookError ?? null;
 
     if (hookError) {
-        console.log(yellow(bold("⚠ SLOT FLIPPED BUT nginx RELOAD FAILED")));
+        console.log(yellow(bold("⚠ SLOT SWITCHED — CHECK nginx")));
     } else if (action === "rollback") {
         console.log(green(bold("✓ ROLLBACK SUCCESSFUL")));
     } else {
@@ -150,7 +150,7 @@ export async function Activate(opt?: IActivateParams | string | null, scheme?: "
     console.log(`  ${dim("time:     ")} ${stamp}`);
     if (hookError) {
         console.log(`  ${dim("hookErr:  ")} ${yellow(hookError)}`);
-        console.log(dim(`  (state + symlink already committed; retry the reload manually: nginx -s reload)`));
+        console.log(dim(`  (the switch itself is done; if the traffic still goes to ${previous}, reload nginx on the server: sudo systemctl reload nginx)`));
     }
     console.log(line);
     console.log("");

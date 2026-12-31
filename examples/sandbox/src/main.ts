@@ -12,7 +12,7 @@ process.env.BMFK_DATA_DIR = path.join(DATA, "app");
 fs.mkdirSync(process.env.BMFK_DATA_DIR, { recursive: true });
 
 import {
-    APIService, Initializer, getDefaultOptions, LogService, getDefaultLogOptions, LOG_LEVEL,
+    APIService, Initializer, getDefaultOptions, LogService, getDefaultLogOptions, logLine,
     MicroserviceClient, InterceptorSignedAuth, S_WS_ON_MESSAGE,
 } from "@bmfk/api";
 import { Demo } from "./Demo";
@@ -34,7 +34,7 @@ process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
 
 const logOpt = getDefaultLogOptions();
-logOpt.output = item => process.stdout.write(`[app]    ${LOG_LEVEL[item.level]} ${item.text}\n`);
+logOpt.output = item => process.stdout.write(`[app]    ${logLine(item)}\n`);
 
 // As `bmfk access-config` does for a new user: each start opens the monitor's 2FA set-up for 30 minutes.
 const access = JSON.parse(fs.readFileSync(path.join(ROOT, "access.json"), "utf-8"));

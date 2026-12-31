@@ -10,7 +10,7 @@ import { Signal, Req } from "../signal/Signal";
 import { logCrit, logError, logAPI, logWarn, logInfo, LogService } from './LogService'
 import { Monitor } from './monitor/Monitor'
 
-import { discardBody, isMultipart, receiveUploads, removeTemp, uploadsFor } from "./helper/Uploads"
+import { discardBody, isMultipart, receiveUploads, removeTemp, sweepTemp, uploadsFor } from "./helper/Uploads"
 
 import { Liveness } from './routes/Liveness'
 import { Readiness } from './routes/Readiness'
@@ -34,6 +34,7 @@ import { BlockedIps } from './security/BlockedIps'
 import { MonitorAuth } from './monitor/MonitorAuth'
 import { clientIp, fromTrustedProxy, DEFAULT_TRUSTED_PROXIES } from './helper/ClientIp'
 import { IpAllowList } from './helper/IpAllowList'
+import { credentialStamp } from './helper/SignIn'
 import type { BlockList } from 'net'
 import { Trace, TRACE_HEADER } from './helper/Trace'
 import { ControlServer } from './control/ControlServer'
@@ -175,9 +176,10 @@ export interface APIServiceOptions<TInterceptor=unknown>{
 	/** Log files the monitor may tail. pm2's are found by themselves; nginx paths must be given. Read-only. */
 	logFiles?:ILogFilesOptions
 	/**
-	 * Where monitor 2FA enrollments are kept. Must be outside any deploy slot: a blue-green deploy recreates the slot
-	 * and would wipe them. `monitorAuthDir`: a folder (the file is `monitor-2fa.<projectName>.json`);
-	 * `monitorAuthFile`: an exact path, preferred. Neither: in memory only, lost on restart.
+	 * Where monitor 2FA enrollments are kept, default `monitor-2fa.json` in the project's data folder. Must be outside
+	 * any deploy slot: a blue-green deploy recreates the slot and would wipe them. `monitorAuthDir`: a folder (the file
+	 * is `monitor-2fa.<projectName>.json`); `monitorAuthFile`: an exact path. The secrets are encrypted with the key in
+	 * `2fa.key` beside the file, or in the file named by the environment variable BMFK_2FA_KEY_FILE.
 	 */
 	monitorAuthDir?:string
 	/** See `monitorAuthDir`. */
@@ -397,7 +399,7 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 	 * message (the cause is in the log under the same trace id); in development the cause too.
 	 */
 	private failure(e: unknown): IResponse {
-		if (ErrorUtils.isError(e)) return { error: e as IError };
+		if (ErrorUtils.isError(e)) return { error: ErrorUtils.plain(e) };
 		const dev = !this.options.isProductionEnvironment;
 		if (isError(e)) return { error: { ...DefaultErrors.DB_ERROR, ...(dev ? { details: e.message } : {}) } };
 		return { error: { ...DefaultErrors.INTERNAL_SERVER_ERROR, ...(dev ? { details: String(e) } : {}) }, httpStatus: 500 };
@@ -441,17 +443,14 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 		return fallback;
 	}
 
-	/**
-	 * How a browser Origin is treated: "same" — the API's own page (Origin host equals Host),
-	 * "listed" — in corsHostWhiteList, "any" — allowed only by "*", "denied" otherwise.
-	 */
-	/** The allowedIps of an endpoint and of each of its methods, built once; an invalid entry stops the start. */
+	/** The allowedIps of an endpoint and of each of its methods, built once; an invalid entry or an empty list stops the start. */
 	static endpointAllowLists(ep: string, j: { allowedIps?: string[], handler?: unknown }): { endpointIps: BlockList | null, methodIps: Map<string, BlockList | null> } {
 		const build = (entries: unknown, where: string) => {
 			if (entries === undefined) return null;
 			if (!Array.isArray(entries)) throw new Error(`${where}: allowedIps must be a list of IPs and subnets`);
 			const r = IpAllowList.build(entries);
 			if (r.error) throw new Error(`${where}: allowedIps — ${r.error}`);
+			if (!r.list) throw new Error(`${where}: allowedIps is empty — list the addresses, or remove it to allow any`);
 			return r.list;
 		};
 		const methodIps = new Map<string, BlockList | null>();
@@ -461,6 +460,10 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 		return { endpointIps: build(j.allowedIps, ep), methodIps };
 	}
 
+	/**
+	 * How a browser Origin is treated: "same" — the API's own page (Origin host equals Host),
+	 * "listed" — in corsHostWhiteList, "any" — allowed only by "*", "denied" otherwise.
+	 */
 	static originVerdict(origin: string, host: string | undefined, listed: Set<string>, any: boolean): "same" | "listed" | "any" | "denied" {
 		let o: URL;
 		try { o = new URL(origin); } catch { return "denied"; }
@@ -500,22 +503,23 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 		const accessDefault = this.options.access === "";
 		const accessSource = accessDefault ? APIService.defaultAccessFile() : this.options.access;
 		const access = new AccessStore(accessSource, (prev, next)=>{
-			// Sessions outlive a reload: whoever was removed or got a new password loses them now.
-			const now = new Map((next.monitor ?? []).map(u=>[u.login, u.password]));
+			// Sessions outlive a reload: whoever was removed or got a new password (or 2FA secret here) loses them now.
+			const stamp = (u:IMonitorUser)=>credentialStamp(u.password, u.totpSecret ?? null);
+			const now = new Map((next.monitor ?? []).map(u=>[u.login, stamp(u)]));
 			for(const u of prev.monitor ?? []){
-				if(now.get(u.login) === u.password) continue;
+				if(now.get(u.login) === stamp(u)) continue;
 				MonitorAuth.revokeAllFor(u.login);
-				logWarn(`Monitor: sessions of "${u.login}" revoked (${now.has(u.login) ? "password changed" : "removed from access"})`);
+				logWarn(`Monitor: sessions of "${u.login}" revoked (${now.has(u.login) ? "password or 2FA changed" : "removed from access"})`);
 			}
 			const plain = MonitorAuth.plaintextLogins(next.monitor ?? []);
 			if(plain.length)
 				logError(`Monitor: password stored as plain text for ${plain.map(l=>'"'+l+'"').join(", ")} — these logins are refused; store a hash instead: npx bmfk hash-password`);
 			// Documentation users the same way; their sessions live under "doc:<login>".
-			const nowDoc = new Map((next.documentation ?? []).map(u=>[u.login, u.password]));
+			const nowDoc = new Map((next.documentation ?? []).map(u=>[u.login, stamp(u)]));
 			for(const u of prev.documentation ?? []){
-				if(nowDoc.get(u.login) === u.password) continue;
+				if(nowDoc.get(u.login) === stamp(u)) continue;
 				MonitorAuth.revokeAllFor("doc:" + u.login);
-				logWarn(`Documentation: sessions of "${u.login}" revoked (${nowDoc.has(u.login) ? "password changed" : "removed from access"})`);
+				logWarn(`Documentation: sessions of "${u.login}" revoked (${nowDoc.has(u.login) ? "password or 2FA changed" : "removed from access"})`);
 			}
 			const plainDoc = MonitorAuth.plaintextLogins(next.documentation ?? []);
 			if(plainDoc.length)
@@ -692,13 +696,13 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 			let responseError=DefaultErrors.UNKNOWN_REQUEST;
 			if (typeof err === "object" && err.status === 400 && 'body' in err && err.type === 'entity.parse.failed') {
 				responseError = DefaultErrors.JSON_MALFORMED
-			}
-      
+			}else if(err?.type === 'entity.too.large')
+				responseError = {...DefaultErrors.FILE_TOO_LARGE, message:"Request body is too large"}
 
 			this.sendResponse(req.get("Referer")??"",resp,{
 				error:responseError,
 				data:null,
-				httpStatus:400
+				httpStatus:responseError.httpStatus ?? 400
 			},tme,"",{
 				endpoint: "",
 				headers: req.headers as unknown as any,
@@ -745,6 +749,8 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 		// registrate endpoints
 		BaseEndpoint.setEntryPoint(this.options.baseEndPoint)
 		
+		const open:string[] = [];	// what nobody guards
+		let takesFiles = false;
 		for(let i of this.options.endpoints){
 			await i.init();
 			if(!i.endpoints)
@@ -753,7 +759,14 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 				let ep = BaseEndpoint.getEntryPoint()+j.endpoint;
 				ep = ep.replaceAll("//","/")
 				const { endpointIps, methodIps } = APIService.endpointAllowLists(ep, j);
-				
+				const methods = j.handler && typeof j.handler === "object" ? Object.entries(j.handler as Record<string,any>) : [];
+				if(j.uploads || methods.some(([,h])=>h?.uploads))
+					takesFiles = true;
+				if(!this.options.interceptor && !j.ignoreInterceptor){
+					const unguarded = methods.filter(([,h])=>!h?.ignoreInterceptor).map(([m])=>m);
+					if(!methods.length || unguarded.length)
+						open.push(unguarded.length < methods.length ? `${ep} (${unguarded.join(", ")})` : ep);
+				}
 
 				// incoming request
 				app.all(ep,async (req,res)=>{
@@ -796,7 +809,13 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 							ignoreHttpLogging = i.ignoreHttpLogging ?? false;
 
 						const respond = (data: IResponse<any>) => {
-							data.ignoreHttpLogging = ignoreHttpLogging || data.ignoreHttpLogging || false;
+							if(!data || typeof data !== "object" || (data instanceof Error && !ErrorUtils.isError(data))){
+								logCrit(`${ep}: the handler returned ${data ? `${data} instead of a response` : `${data}: a response is missing`}`);
+								data = this.failure(data ?? new Error("the handler returned nothing"));
+							}else if(ErrorUtils.isError(data))
+								data = { error: ErrorUtils.plain(data) };
+							// A copy: a handler may return the same object to every request.
+							data = { ...data, ignoreHttpLogging: ignoreHttpLogging || data.ignoreHttpLogging || false };
 							return this.sendResponse(req.get("Referer")??"",res,data,tme,ep,httpRequest);
 						};
 
@@ -877,7 +896,8 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 									return;
 								}
 								const received = await receiveUploads(req, uploads, this.options.fileLimit, this.uploadDir());
-								res.on("close", () => removeTemp(received.temp));
+								if(res.closed || res.destroyed) removeTemp(received.temp);	// the client is gone already
+								else res.on("close", () => removeTemp(received.temp));
 								if(received.error){
 									respond({ error: received.error });
 									return;
@@ -932,13 +952,23 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 
 	
 
+		if(open.length){
+			const text = `No interceptor: anyone may call ${open.slice(0, 20).join(", ")}${open.length > 20 ? ` and ${open.length - 20} more` : ""}. Set \`interceptor\` in the options, or \`ignoreInterceptor: true\` on the endpoints that are meant to be public`;
+			logWarn(text);
+			// A new service often has no log output yet, and the entry above would stay in memory.
+			if(!LogService.printing) console.warn(text);
+		}
+		if(takesFiles)
+			sweepTemp(this.uploadDir());
+
 		// final handler
 		app.use((req, res, next) => {
 			const tme = +new Date()
 			this.sendResponse(req.get("Referer")??"",res,{
 				error:DefaultErrors.UNKNOWN_REQUEST,
 				data:null,
-				httpStatus:404
+				httpStatus:404,
+				endpoint:MonitorService.UNKNOWN_PATH	// for the statistics; the answer and the journal have the path
 			},tme,req.path,{
 				endpoint: req.path,
 				headers: req.headers as unknown as any,
@@ -951,6 +981,23 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 				files: undefined
 			});
 		})
+
+		// What nothing above has caught (a broken %-escape in the path, a bug): JSON like every answer, not Express's
+		// page with the stack.
+		app.use((err:any, req:express.Request, res:Response, next:unknown) => {
+			const refused = Number.isInteger(err?.status) && err.status >= 400 && err.status < 500;
+			if(refused) logWarn(`${req.method} ${req.path}: ${err.message}`);
+			else logCrit(`${req.method} ${req.path} failed`, err);
+			if(res.headersSent){
+				res.destroy();
+				return;
+			}
+			this.sendResponse("", res, {
+				...(refused ? { error:{ ...DefaultErrors.BAD_REQUEST, httpStatus:err.status } } : this.failure(err)),
+				data:null,
+				endpoint:MonitorService.UNKNOWN_PATH,
+			}, Date.now(), req.path);
+		});
 
 		// Graceful stop: no new connections, idle ones closed, requests in progress get up to
 		// shutdownTimeoutMs; then whatever is left is cut and the services finalize.
@@ -1036,7 +1083,13 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 	// no trailing slash ("/api/v1/" + "/ws/" → "/api/v1/ws").
 	static webSocketPath(baseEndPoint:string, endpoint?:string):string{
 		const joined = "/" + (baseEndPoint ?? "") + "/" + (endpoint || "ws");
-		return joined.replace(/\/{2,}/g, "/").replace(/\/+$/, "") || "/";
+		return APIService.withoutTrailingSlashes(joined.replace(/\/{2,}/g, "/"));
+	}
+	// Not /\/+$/: on a path of nothing but slashes and one letter it tries again from every slash.
+	private static withoutTrailingSlashes(p:string):string{
+		let end = p.length;
+		while(end > 1 && p[end - 1] === "/") end--;
+		return p.slice(0, end) || "/";
 	}
 
 	// Shares the HTTP server: upgrade requests on our path become WebSocket connections.
@@ -1068,7 +1121,7 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 			// A reset mid-handshake must not surface as an uncaught exception.
 			socket.on("error", ()=>{});
 			let pathname = "";
-			try{ pathname = new URL(req.url ?? "", "http://localhost").pathname.replace(/\/+$/, "") || "/"; }catch{}
+			try{ pathname = APIService.withoutTrailingSlashes(new URL(req.url ?? "", "http://localhost").pathname); }catch{}
 			if(pathname !== wsPath){
 				// Another upgrade listener (attached by the app via REQ_HTTP_SERVER) may own this
 				// path; only when we are the sole listener is the request ours to refuse.
@@ -1145,7 +1198,7 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 		}
 
 		if(ErrorUtils.isError(data))
-			data = {error:data as IError,data:null}
+			data = {error:ErrorUtils.plain(data as IError),data:null}
 		
         data.responseTime = (+new Date()) - requestTime;
 		// The current id, not the one from the start: a signed microservice call adopts its caller's.
@@ -1167,6 +1220,7 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 			if(!ignoreHttpLogging)
 				logAPI("Connection already closed, can't send response for: "+data.endpoint)
 		}else{
+			const handlerHeaders = Object.keys(data.headers ?? {});
 			try{
 				// The handler's headers go on every kind of answer: JSON, raw, a file (Content-Disposition),
 				// a redirect (Set-Cookie after a sign-in). They are HTTP headers only: never in the body, and
@@ -1196,6 +1250,7 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 						//TODO мы уже отдаем файл и ошбика может быть не отправлена
 
 						if(!res.headersSent && !res.writableEnded){
+							for(const name of handlerHeaders) res.removeHeader(name);
 							res.status(500).send({ error: DefaultErrors.CANT_SEND_FILE, data: null });
 							return;
 						}else{
@@ -1256,7 +1311,16 @@ export class APIService<TInterceptorResult=any,TInternalCallParams=any> extends 
 					}
 				}
 			}catch(e){
-				logError(e)
+				// A header with a line break in it, data that can't be JSON (a BigInt, a cycle): the client must still get
+				// an answer, and not hang until its own timeout.
+				logCrit(`${endpoint ?? "?"}: the response can't be sent`, e)
+				data = { error:{ ...DefaultErrors.INTERNAL_SERVER_ERROR }, data:null, httpStatus:500, traceId:data.traceId, endpoint:data.endpoint };
+				if(res.headersSent)
+					res.destroy();
+				else{
+					for(const name of handlerHeaders) res.removeHeader(name);
+					res.status(500).send(data);
+				}
 			}
 		}
 

@@ -101,8 +101,10 @@ extend the new ones) and are marked `@deprecated`, so editors strike them throug
 | `"*"` in `corsHostWhiteList` | any origin, **with** credentials | any origin, without credentials |
 | `isProductionEnvironment` | `false` | `true` unless `NODE_ENV=development` |
 | WebSocket without `onAuthorize` | public, a warning | does not start; `public: true` to allow |
+| API without an `interceptor` | open to everyone, without a word | open too, but the log names the endpoints at every start; `ignoreInterceptor: true` on those meant to be public (1.7.1) |
+| several statements in one MySQL query | always allowed | a syntax error; `multipleStatements: true` on the `DBService` allows them, one query each is better (1.7.1) |
+| `monitorAllowedIps: [""]` | no limit | an error: the monitor and the documentation stay closed until it is fixed (1.7.1) |
 | deployer password users | accepted | none: every deploy is signed with a key (`npx bmfk deploy-key`) |
-| `fileTempDir` | `/tmp` | `/var/bmfk/<project>/uploads` (0700) |
 | deployer address (`host` in `deploy.json`, `review_url`) | any | https; http only to localhost (SSH tunnel) |
 | `fileTempDir` | `/tmp` | `~/.bmfk/<project>/uploads` (0700) |
 | file uploads | any endpoint, files kept in the temp folder | only endpoints with `uploads: { maxFiles, maxSize, types }` (else `415`); temporary files removed after the response — `mv()` to keep; `bmfk migrate` lists the places that use `req.files` |
@@ -118,6 +120,9 @@ parts of the query), and an error's `stack`. In production (the default) 1.0 sen
 generic message: `INTERNAL_SERVER_ERROR` (code 14, was 10002) or `DB_ERROR`; the cause is logged under the
 same trace id. An `IError` you throw or return goes out as it is, minus `stack`. With
 `NODE_ENV=development` the details come back as before.
+
+An exception (an `Error`, also of a class of your own) counts as an `IError` only when it has an `httpStatus` beside
+its `code` (1.7.1). A `code` alone isn't enough: a failed command or a lost connection has one too.
 
 Logging: a thrown `IError` below 500 (bad input, refused) is no longer logged as ERROR + CRIT — the request
 journal has it. An unexpected exception is one CRIT line with its stack.
@@ -180,6 +185,43 @@ those in progress finish (up to `shutdownTimeoutMs`, 10 s) before the services c
 `GET /readiness` answered 200 always. It still does, unless the app adds checks
 (`APIService.addReadinessCheck`) — then 503 while one fails — and it answers 503 while the app is stopping.
 
+## nginx: the configs are root's
+
+The 6.x deployer wrote the projects' nginx configs itself. Since 1.7.1 their folder belongs to root, and the deployer
+changes it through a script of root's, which `sudo npx @bmfk/api deployer-init` installs. So while both deployers run on
+one server, **give the new one a folder of its own**, for example `/etc/nginx/bmfk-projects`: a 6.x deployer can't switch
+its projects any more once the folder is root's. `deployer-init` warns when it finds files of another user there.
+
+When a project moves, move its two files too, so that its site and TLS certificate stay as they are. Don't copy them:
+nginx refuses two upstreams with one name.
+
+```bash
+sudo mv /etc/nginx/node-projects/shop.server.conf /etc/nginx/node-projects/shop.upstream.conf /etc/nginx/bmfk-projects/
+sudo chown root:root /etc/nginx/bmfk-projects/shop.*.conf
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+Then set `nginx.config_dir` in the project's config to the new folder, and take the reload of nginx out of
+`bluegreen.on_switch`: the script reloads it. `/usr/sbin/nginx -s reload` works only for root, so with a deployer that runs
+as another user every switch would warn that it failed.
+
+## Blue-green: which slot is live
+
+A blue-green project that keeps its slot folders needs its `<project>_state_.json` in the new projects folder: with
+both slots there and no state the deployer refuses to deploy (error 45, since 1.7.1) and says what to write. 6.x took it
+for a first deploy and could overwrite the live slot. `bmfk activate` checks the slot now: its last deploy has to have
+succeeded (74), and something has to listen on its port (75).
+
+## Validation: every element of an array, strict numbers
+
+Since 1.7.1 (6.x in brackets):
+
+- Every element of an array is checked and converted (only as many as the model has samples, usually the first one).
+- A number given as text has to be a decimal number: `"12abc"` and `"0x10"` are refused (read as 12 and 16).
+- A whole number too long to be kept exactly is refused.
+
+A client that sent such requests gets `400` now; the log says which field.
+
 ## Validation: a number sample is no longer a bound
 
 6.x took a non-zero number in a model as a bound: `amount: 100` meant "at most 100", `amount: -5` "at least
@@ -220,6 +262,20 @@ anywhere, and `{ value: X }` inside `REQ_DB.request({ query, fields: { … } })`
 `@bmfk/api` import. Options built at run time (`f[name] = { value, system }` from a variable, a spread) need
 `dbField()` by hand; the error at the first query names the field. Nested `fields` (`@name` inside a value)
 now fill only a raw fragment (`system: true`) and take `0`, `""`, `false` and `null` too.
+
+`DBService.escape()` of an object is its JSON as a string (1.7.1). 6.x wrote `column = value` pairs, so an object in place
+of a password in a query made a condition that is true for every row.
+
+A placeholder between quotes (`WHERE id = '@id'`) is refused when the value is a text (1.7.1): the value closed the quotes,
+and the rest of it was SQL. Take the quotes away; for `LIKE` write `CONCAT('%', @q, '%')`. `npx bmfk check` lists them.
+
+A `Date` in `fields` is written in UTC and read back in the time zone of the process, as in 6.x. The new `timezone` option
+of `DBService` makes both one zone; a warning at the start says when they differ.
+
+## Logs: print entries with logLine()
+
+Where the `output` of your `logOpt` prints `item.text`, print `logLine(item)` (`import { logLine } from "@bmfk/api"`): it
+adds the levels the systemd journal reads, and a line break in a request can't pass for another entry.
 
 ## API documentation: real sign-in
 

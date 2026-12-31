@@ -717,7 +717,7 @@ async function show(d: IPsDeps, targets: IUnitInfo[], c: ReturnType<typeof palet
             ["disk i/o", s?.ioRead === null && s?.ioWrite === null || !s ? "—" : `read ${fmtBytes(s.ioRead)}, written ${fmtBytes(s.ioWrite)}`],
             ["last result", s?.result ? `${s.result}${s.exitStatus && s.exitStatus !== "0" ? ` (exit status ${s.exitStatus})` : ""}` : "—"],
             ["starts at boot", s?.enabled ? "yes" : "no"],
-            ["sandbox", /^ProtectSystem=strict$/m.test(text) ? "yes" : "no"],
+            ["sandbox", !/^ProtectSystem=strict$/m.test(text) ? "no" : /^ProtectHome=tmpfs$/m.test(text) ? "yes, isolated from the other projects" : "yes"],
         ];
         for (const [k, v] of rows) d.out(`  ${c.dim(k.padEnd(15))} ${v}`);
         for (const l of await insideLines(d, u, c)) d.out(l);

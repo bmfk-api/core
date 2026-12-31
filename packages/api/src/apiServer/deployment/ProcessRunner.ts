@@ -32,6 +32,10 @@ export interface IRunTarget {
     destination: string;
     // The merged config of this deploy (base + slot), for the port shown by `bmfk ps`.
     config?: Record<string, unknown> | null;
+    // For a project with systemd.isolate: the folders it must not see (the other projects, the deployer), and the files
+    // there it needs to read (its secrets).
+    hide?: string[];
+    readable?: string[];
 }
 
 export interface IProcessRunner {

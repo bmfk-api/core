@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mergeLines, prepSteps, prepared, showStep, sshKeyProblem, sudoersLine, userNameProblem, IServerPrep } from "../src/apiServer/deployment/ServerPrep";
+import { mergeLines, prepSteps, prepared, showStep, sshKeyProblem, userNameProblem, IServerPrep } from "../src/apiServer/deployment/ServerPrep";
 import { deployerSite, IDeployerInitAnswers } from "../src/apiServer/deployment/DeployerInit";
 import { JOURNALD_DEFAULTS, JOURNALD_DROPIN, journaldDropIn, journaldSettings, sizeProblem, spanProblem } from "../src/apiServer/deployment/JournalConf";
 
@@ -8,12 +8,12 @@ const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGx5bWZrZXhhbXBsZWtleWZvcnRlc3R
 
 const prep: IServerPrep = {
     user: "bmfk", home: "/home/bmfk", exists: false, deployRoots: ["/var/node"], sshKeys: [KEY],
-    nginx: { dir: "/etc/nginx/node-projects", include: "/etc/nginx/conf.d/bmfk-node-projects.conf", sudo: "/usr/bin/sudo", systemctl: "/usr/bin/systemctl" },
+    nginx: { dir: "/etc/nginx/node-projects", include: "/etc/nginx/conf.d/bmfk-node-projects.conf", sudo: "/usr/bin/sudo", systemctl: "/usr/bin/systemctl", nginx: "/usr/sbin/nginx" },
     journald: null,
     publicUrl: "https://deploy.example.com",
 };
 
-test("deployer-init with sudo: user without password or sudo, linger, roots, SSH keys, nginx folder and a reload-only rule", () => {
+test("deployer-init with sudo: user without password or sudo, linger, roots, SSH keys, an nginx folder of root's and its helper", () => {
     const steps = prepSteps(prep, { authorizedKeys: "", npmrc: "", profile: "# profile\n" });
     const shown = steps.map(showStep);
     assert.equal(shown[0], "$ useradd --create-home --shell /bin/bash --user-group bmfk");
@@ -26,10 +26,19 @@ test("deployer-init with sudo: user without password or sudo, linger, roots, SSH
     assert.equal(file("/home/bmfk/.npmrc").content, "prefix=/home/bmfk/.npm-global\n");
     assert.equal(file("/home/bmfk/.profile").content, '# profile\nexport PATH="$HOME/.npm-global/bin:$PATH"\n');
     assert.equal(file("/etc/nginx/conf.d/bmfk-node-projects.conf").content.split("\n")[1], "include /etc/nginx/node-projects/*.conf;");
+    assert.deepEqual(shown.slice(-7), [
+        "$ install -d -m 755 -o root -g root /etc/nginx/node-projects",
+        "$ chown -Rh root:root /etc/nginx/node-projects",
+        "$ chmod -R go-w /etc/nginx/node-projects",
+        "write /etc/nginx/conf.d/bmfk-node-projects.conf (644)",
+        "$ /usr/sbin/nginx -t",
+        "write /usr/local/sbin/bmfk-nginx-bmfk (755)",
+        "write /etc/sudoers.d/bmfk-bmfk-nginx (440, once visudo -cf accepts it)",
+    ]);
+    assert.ok(!shown.some(s => /bmfk:bmfk.*nginx|-o bmfk.*nginx/.test(s)), "nothing of nginx is the deployer's");
     const rule = file("/etc/sudoers.d/bmfk-bmfk-nginx");
-    assert.equal(rule.content, "bmfk ALL=(root) NOPASSWD: /usr/bin/systemctl reload nginx\n");
+    assert.equal(rule.content.split("\n")[1], "bmfk ALL=(root) NOPASSWD: /usr/local/sbin/bmfk-nginx-bmfk, /usr/bin/systemctl reload nginx");
     assert.equal(rule.mode, 0o440);
-    assert.deepEqual(shown.slice(-2), ["$ visudo -cf /etc/sudoers.d/bmfk-bmfk-nginx", "$ nginx -t"]);
 
     // Again on the same server: no new user, no duplicate lines.
     const again = prepSteps({ ...prep, exists: true, nginx: null }, { authorizedKeys: KEY + "\n", npmrc: "prefix=/home/bmfk/.npm-global\n", profile: "" });
@@ -38,7 +47,6 @@ test("deployer-init with sudo: user without password or sudo, linger, roots, SSH
 
     assert.deepEqual(prepared(prep), { deploy_roots: ["/var/node"], nginx_dirs: ["/etc/nginx/node-projects"],
         switch_commands: ["/usr/bin/sudo -n /usr/bin/systemctl reload nginx"], publicUrl: "https://deploy.example.com" });
-    assert.equal(sudoersLine("bmfk", "/bin/systemctl"), "bmfk ALL=(root) NOPASSWD: /bin/systemctl reload nginx\n");
 });
 
 test("deployer-init with sudo: the journal kept on disk, rotated by size and day, bounded in total and age", () => {

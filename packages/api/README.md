@@ -58,8 +58,12 @@ npm install && npm run dev
 By hand:
 
 ```ts
-import { APIService, Initializer, getDefaultOptions } from "@bmfk/api";
+import { APIService, Initializer, LogService, getDefaultLogOptions, getDefaultOptions, logLine } from "@bmfk/api";
+import { SessionInterceptor } from "./SessionInterceptor";
 import { Users } from "./endpoints/Users";
+
+const logs = getDefaultLogOptions();
+logs.output = item => console.log(logLine(item));   // to stdout: without an output the log stays in memory
 
 const api = new APIService(getDefaultOptions({
   port: 8080,
@@ -67,11 +71,14 @@ const api = new APIService(getDefaultOptions({
   projectName: "my-service",
   isProductionEnvironment: true,
   corsHostWhiteList: ["https://app.example.com"],
+  interceptor: new SessionInterceptor(),   // who may call: see "Interceptors"
   endpoints: [new Users()],
 }));
 
-Initializer([api]);
+Initializer([new LogService(logs), api]);
 ```
+
+Without an `interceptor` anyone may call every endpoint; the log says which ones at the start.
 
 Every response has the same envelope:
 
@@ -154,7 +161,8 @@ Per-endpoint flags:
 `allowedIps: ["203.0.113.7", "10.8.0.0/24", "2001:db8::/48"]` checks `req.ip` — `X-Real-IP` from a proxy in
 `trustedProxies`, the connection's address otherwise, so a client can't fake it. Others get `403` before the
 interceptor and the handler, logged with the address. With a list on the endpoint and on a method
-(`POST: { controller, allowedIps }`), both must allow the address. An invalid entry stops the start.
+(`POST: { controller, allowedIps }`), both must allow the address. An invalid or empty entry and an empty list stop
+the start: an address nobody filled in must not mean "everyone".
 
 **Files** reach only an endpoint (or a method) with `uploads`:
 `uploads: { maxFiles: 3, maxSize: "20mb", types: ["image/*", "application/pdf"], fields: ["doc"] }`. Elsewhere a
@@ -162,10 +170,14 @@ multipart request gets `415` before anything is read. They are read after the in
 nothing), into `<data folder>/uploads` (700, random names), and removed after the response: `await req.files.doc.mv(to)`
 to keep one. Over a limit: `413`; a type or field not accepted: `415`. A file has `name` (the client's, never a
 path), `size`, `mimetype` (as declared), `tempFilePath`, `md5`, `sha256`, `mv(to)`. `uploads.before(req)` runs after the
-interceptor and before a byte is read: an `IError` it returns refuses the request.
+interceptor and before a byte is read: an `IError` it returns refuses the request. The form around the files may have
+200 fields of 1 MB; more is `413`, never cut. An upload that breaks off leaves nothing behind, and what a killed process
+left is removed at the start.
 
 A handler can return an error with `throw { ...DefaultErrors.NOT_FOUND, details: "…" }` or
-`return { error: { code, message, httpStatus } }`.
+`return { error: { code, message, httpStatus } }`. An exception (`Error`) reaches the client only with an `httpStatus`
+of its own; any other is `500` with a general message, and what happened is in the log under the trace id. So is a
+handler that returns nothing, or data that can't be sent as JSON.
 
 ---
 
@@ -202,6 +214,13 @@ For a field `X`, options live in `$__X` (an object, or a string used as the desc
 `$__X_optional`, `$__X_values`, `$__X_ignore_in_documentation` and similar keys. Supported options:
 `optional`, `default`, `values`, `min`, `max`, `regex`, `type` (`email`, `phone`, `date`…) and `details`.
 
+- **Arrays:** every element is checked against the sample, `[{ id: 0, qty: 1 }]`. With several samples each place has
+  its own, and the elements past the last one follow it.
+- **Numbers and booleans may come as text** (a query string, a form) and reach the handler converted. A number is a
+  decimal number, `"12"`, `"-0.5"`, `"1e-7"`; `"12abc"`, `"0x10"` and a whole number too long to be kept exactly are
+  refused.
+- **`null`, `{}` or `[]` as the sample** takes anything: check it yourself.
+
 The `ValidationModel<typeof model>` type turns a model into a TypeScript type, optional and enum fields
 included. `Validator.validateStructure(model, object)` can be used on its own, outside endpoints.
 
@@ -234,7 +253,8 @@ getDefaultOptions({ interceptor: new SessionInterceptor(), … });
 ```
 
 Two ready-made interceptors handle signed server-to-server requests. Both use a timestamp window and
-nonce replay protection:
+nonce replay protection: a used nonce is remembered until its request is too old to pass. Up to a million of them for
+one key and two million in all; a key that sends more within the window gets `429` until its oldest ones expire.
 
 - **`InterceptorPayAuth`** uses an HMAC-SHA256 signature with a shared key. A key is hex, at least
   16 bytes (`crypto.randomBytes(32).toString("hex")`); anything else fails at startup. Version 2
@@ -311,22 +331,48 @@ const r = await REQ_DB.request({ query: "SELECT id, email FROM users WHERE id = 
 | `maxQueryTimeout` | none | how long a query may run; then `TIME_OUT`, `KILL QUERY` on the server, the connection dropped |
 | `maxTransactionWaitTime` | 2 min | a transaction left open longer is rolled back |
 | `transactionFailReportDir` | — | a folder for reports of failed transactions |
+| `ssl` | none | TLS to the server: `true` (Node's built-in CAs) or `{ ca, cert, key, minVersion }` |
+| `timezone` | — | the zone of dates in the database: `"Z"` (UTC), `"+03:00"` or `"local"` |
+| `multipleStatements` | `false` | several statements separated by `;` in one query |
 | `debug` | `false` | log every query (masked) |
 
 **Set `maxQueryTimeout`** (30–60 s for most APIs): without it, a query on a connection whose network is gone
 waits until the OS gives up on the socket — about 15 minutes on Linux — and holds its connection.
 
+**TLS:** `ssl: { ca: "/etc/ssl/db-ca.pem" }` for a database on another host. The server's certificate is always
+checked, its chain and its name (`host` must be the name in the certificate, not an IP address); there is no
+option to turn that off. `ca`, `cert`, `key` take PEM text or an absolute file path (read again with every new
+pool, so a renewed certificate needs no restart); `cert` + `key` for a server that requires a client certificate;
+`minVersion` `"TLSv1.2"` by default. A server without TLS is refused, the server's own `Ssl_version` /
+`Ssl_cipher` must show the connection encrypted (logged, and in `poolStatus().tls`), and a setting that can't work
+stops the start. A database on another host without `ssl` gets a warning at start.
+
+**Dates:** set `timezone: "Z"` for a new database. A `Date` in `fields` is then written in UTC, read back in UTC, and
+`NOW()` agrees. Without it a `Date` is written in UTC but read back in the process's zone — the same only when the process
+runs in UTC (`TZ=UTC`); there is a warning at the start when it doesn't.
+
 - **Values are always escaped.** `@name` becomes `fields.name` quoted for MySQL, in one pass; an object or array
   is stored as JSON. Raw SQL only from code: `dbField("NOW()", { system: true })`; a plain
-  `{ value, system: true }` from request data is refused.
+  `{ value, system: true }` from request data is refused. For SQL built by hand, `DBService.escape("main", value)` gives
+  a quoted literal (an array as the list for `IN (…)`).
+- **No quotes around `@name`:** a value brings its own, so a text in `'@id'` is refused with an error — it would close
+  your quotes. For `LIKE`: `name LIKE CONCAT('%', @q, '%')`.
+- **One statement per query:** an injection, should there ever be one, can't add statements of its own.
+  `multipleStatements: true` allows several — better on a `DBService` of its own, for migrations.
 - **Macros:** `@insert` → `(col, …) VALUES (val, …)`, `@fields` / `@values`, `@onupdate` → `col = val , …`
   (fields without `ignoreInUpdate`), `@onduplicate` (fields with `useInReplace`). Column names are always quoted.
 - **`SELECT` without `LIMIT` gets `LIMIT 100`**; `@NOLIMIT` reads everything.
 - **`throwable: true`** throws `DB_ERROR` / `DB_DUPLICATE_ERROR`; the database's message goes to the log, never to
   the client. `calculateCount: true` adds `total`; `dbid` picks one of several databases.
 - **Transactions:** `REQ_DB_TBEGIN` (`data.transactionId`), then queries with `transactionID`, then
-  `REQ_DB_TCOMMIT` or `REQ_DB_TROLLBACK` with `trxid`. A failing query with `throwable` or `rollbackOnFail`
-  rolls back itself.
+  `REQ_DB_TCOMMIT` or `REQ_DB_TROLLBACK` with `trxid`. Give every step `throwable: true`, the begin and the
+  commit too: then a lost commit throws, and reaching the next line means the changes are written (without it
+  `REQ_DB_TCOMMIT` returns the failure in `error`). A query with `throwable` throws whenever it didn't run — the
+  database refused it, no connection, or its transaction is gone — and a failing one with `throwable` or
+  `rollbackOnFail` rolls the transaction back. A transaction open longer than `maxTransactionWaitTime` is rolled
+  back by a timer: its later queries and commit fail with `NO_TRX`; one already committing is left to finish.
+  After a deadlock MySQL has rolled everything back: the transaction is over, and its other queries get `NO_TRX` too.
+  `SELECT … FOR UPDATE` gets the default `LIMIT 100` before `FOR UPDATE`.
 - **When the database goes away,** broken connections are replaced on the next query and queries work again
   when it is back, without a restart. A connection failure makes a new pool at most once per 5 s; it serves at
   once while the old one closes in the background (connections still hanging after 5 s are destroyed).
@@ -439,23 +485,28 @@ logInfo("Order created", { orderId, amount });
 Every message is **redacted when it is written**. The objects you pass are never modified. What gets masked:
 
 - **Card data.** PANs in any text are masked to the last 4 digits, checked with Luhn and known card
-  prefixes. The same applies to fields such as `pan`, `cardNumber`, `primaryAccountNumber` (DPAN) and
-  `track2`. CVV/CVC, PIN, expiry and cardholder-name fields are replaced with `<REDACTED>`.
-- **Secrets.** Fields such as `password`, `token`, `authorization`, `cookie`, `apiKey` and `clientSecret`,
-  secrets in query strings (`?token=…`), and passwords inside connection strings (`mysql://user:***@host`).
+  prefixes. Fields such as `pan`, `cardNumber`, `primaryAccountNumber` (DPAN) and `track2`, and those of CVV/CVC, PIN,
+  expiry and the cardholder's name are replaced with `<REDACTED>`.
+- **Secrets, by the name before them.** `password`, `token`, `authorization`, `cookie`, `apiKey`, `clientSecret` — and
+  any name with such a word in it: `newPassword`, `x-auth-token`, `webhook_secret`. In objects and `Map`s, JSON (also
+  inside a JSON string), forms and URLs (`?token=…`), headers and XML. A name that only describes a secret stays
+  readable: `passwordChangedAt`, `maxTokens`.
+- **Secrets by their form**: PEM blocks, JWTs, `Bearer …`, passwords inside connection strings
+  (`mysql://user:***@host`), and what `JSON.parse` quotes from a broken text.
 
 The incoming and outgoing request logs shown in the monitor go through the same redaction.
-SQL kept for diagnostics — the longest queries in the monitor's database panel, transaction failure
-reports, `debug` query logs — is masked too: values of columns with a sensitive name (`password`, `token`,
-`cvv`, `pan`, `card_number`, `exp`, …) in `col = value` and `(cols) VALUES (…)`, and card numbers anywhere.
+SQL in transaction failure reports and `debug` query logs is masked too: values of columns with a sensitive name
+(`password`, `token`, `cvv`, `pan`, `card_number`, `exp`, …) in `col = value`, `col IN (…)` and `(cols) VALUES (…)`, and
+card numbers anywhere. The monitor's database panel keeps queries without any values.
 `LogService.sanitize(text)`, `LogService.sanitizeDeep(value)`, `LogService.sanitizeSql(sql)` and
 `LogService.sanitizeClip(text, max)` (masked, then at most `max` characters) are available for your own output.
 The rules take time in proportion to the text, so a request body built to make them backtrack costs nothing extra;
 a text much longer than what is kept is cut first, with a 64 KB margin dropped again after masking. INFO lines are
 kept up to `textLimit`, other levels up to 64 KB.
 
-Under systemd, `logLine(item)` gives a log line with its level for the journal, so `journalctl -p warning`
-and `bmfk ps log --errors` find warnings and errors:
+The log needs a `LogService` with an `output`: without one only the last 100 entries are kept, in memory. Under systemd,
+`logLine(item)` gives a log line with its level for the journal, so `journalctl -p warning` and `bmfk ps log --errors`
+find warnings and errors:
 
 ```ts
 import { getDefaultLogOptions, logLine } from "@bmfk/api";
@@ -463,6 +514,9 @@ import { getDefaultLogOptions, logLine } from "@bmfk/api";
 const logOpt = getDefaultLogOptions();
 logOpt.output = item => console.log(logLine(item));   // "<4>2026-11-27 10:00:00 WARN …" under systemd
 ```
+
+It also puts `  | ` before the further lines of an entry and writes control characters out (`\x1b`), so text from a
+request can't pass for an entry of its own. `item.text` is the text as it came: print `logLine(item)` instead.
 
 > Redaction is a safety net, not a policy. Don't log card data on purpose: masking patterns can't
 > recognize every format.
@@ -521,7 +575,7 @@ A web console for operations: `<baseEndPoint>sm/html`, plus a JSON API used by t
   and pm2 identity.
 - System: CPU, RAM, disks, network and load.
 - Metrics: request rate, errors and latency, by hour, day or week; 10 weeks of history kept on disk
-  (see [Data folder](#data-folder)).
+  (see [Data folder](#data-folder)). Requests to paths that don't exist are one line, `(unknown path)`.
 - Outgoing HTTP: per-host p50/p95/p99 and active connections.
 - Logs: the application log, incoming and outgoing request logs, the process's own output (its systemd
   journal, or pm2's log files) and nginx log files.
@@ -551,8 +605,9 @@ monitorAuthDir: "/var/lib/my-service",   // where 2FA enrollments are kept
 - **2FA (TOTP) is mandatory.** At first login the console shows a QR code to scan with any
   authenticator app — only within the set-up window an administrator opens for the user (`enroll_until`, written
   by `npx bmfk access-config`: 30 minutes by default, at most a day; PCI DSS 8.3.3). The person makes their
-  password hash themselves (`npx bmfk hash-password`) and sends only the hash. Re-enrolling through the API is deliberately impossible: to reset 2FA, remove
-  the user's record from the 2FA file on the server.
+  password hash themselves (`npx bmfk hash-password`) and sends only the hash. Re-enrolling through the API is
+  deliberately impossible: to reset 2FA, remove the user's record from the 2FA file on the server. The secrets in that
+  file are encrypted (see [2FA secrets on the disk](#4-2fa-secrets-on-the-disk)).
 - **Roles:**
 
   | Role | Can do |
@@ -561,7 +616,7 @@ monitorAuthDir: "/var/lib/my-service",   // where 2FA enrollments are kept
   | `it` | dashboard and logs |
   | `analytic` | dashboard only |
 
-- **Sessions** expire after 15 minutes idle and 8 hours at most. 10 failed logins lock the account
+- **Sessions** expire after 15 minutes idle and 8 hours at most. 10 failed attempts lock the login
   for 30 minutes.
 - **Change access without a restart.** By default (`access: ""`) the service reads
   `~/.bmfk/<project>/access.json` (see [Data folder](#data-folder)); while the file doesn't exist, the monitor and the documentation are
@@ -577,10 +632,10 @@ monitorAuthDir: "/var/lib/my-service",   // where 2FA enrollments are kept
     "documentation": [ { "login": "partner", "password": "…" } ] }
   ```
 
-  - **Revocation.** Removing a user or changing their password ends their open sessions immediately.
-    A role change applies to the next request.
-  - **Bad edits are ignored.** If the file is invalid (broken JSON, unknown role, duplicate login), the
-    change is ignored and the previous access stays in force. The reason is logged.
+  - **Revocation.** Removing a user or changing their password or `totpSecret` ends their open sessions
+    immediately. A role change applies to the next request.
+  - **Bad edits are ignored.** If the file is invalid (broken JSON, unknown role, duplicate login, an empty address in
+    `monitorAllowedIps`), the change is ignored and the previous access stays in force. The reason is logged.
   - **Location and permissions.** Keep the file outside the deploy folders and `chmod 600` it. A warning
     is logged if other users can read it.
 - **Restrict by address.** `monitorAllowedIps` in `access` (inline or in `access.json`) limits every
@@ -748,7 +803,7 @@ The library protects four things, each in its own way:
 |---|---|---|
 | Your API endpoints | your users and clients | your [interceptor](#interceptors-authentication) |
 | Monitor (`sm/*`) | your operations team | password + mandatory TOTP 2FA (or a passkey in its place), then a session token; a paired TV gets a dashboard-only token |
-| Documentation (`doc/*`) | developers and partners | login and password (a static token) |
+| Documentation (`doc/*`) | developers and partners | password + mandatory TOTP 2FA, then a session token |
 | Deployer (`pckg/*`) | CI and developers | Ed25519 signature of a `setup.json` user with `can_deploy` + project token |
 | Deploy review (`review/*`) | `setup.json` users with `can_review` | personal emailed link + login, password and TOTP 2FA |
 | Deployer hub (`hub/*`) | `setup.json` users with `hub_access` | login, password and TOTP 2FA (the same enrollment as the review page) or a passkey |
@@ -850,10 +905,15 @@ Authorization: Bearer <token>
 
 - **Lifetime.** A session ends after 15 minutes without requests, or after 8 hours in any case.
   `POST sm/logout` ends it at once.
-- **Lockout.** 10 failed logins lock the account for 30 minutes, from any address (PCI DSS 8.3.4), and 50 from one
-  address lock that address. Anyone who reaches the sign-in can lock an account, so keep it behind
-  `monitorAllowedIps`. A failed sign-in gets one answer, whatever was wrong; the log says what.
-- **Revocation.** Removing a user from `access`, or changing their password, ends their sessions
+- **Lockout.** 10 failed attempts lock the login for 30 minutes, from any address (PCI DSS 8.3.4), and 50 from one
+  address (an IPv6 /64) lock that address. An attempt counts before its password is checked, so many at once get no
+  more tries than one after another. Anyone who reaches the sign-in can lock a login, so keep it behind
+  `monitorAllowedIps`. A failed sign-in gets one answer, after the same time, whatever was wrong and whether the login
+  exists; the log says what.
+- **Codes inside a session** (a new passkey, a restart) count the same way, and the last wrong one ends the session.
+- **A flood of sign-ins** can't hold up the service: two passwords are checked at a time and 50 wait; the rest are told
+  to try again in a few seconds, and that attempt doesn't count.
+- **Revocation.** Removing a user from `access`, or changing their password or 2FA secret, ends their sessions
   immediately.
 - **Restart.** `sm/restart` asks for the password and the TOTP code again, even within a valid session.
 - **Errors.** `401` means sign in again; `403` means the role doesn't allow this section.
@@ -878,9 +938,23 @@ stay in force.
 > at the same time.
 
 Alternatively, set a known base32 secret directly in the config with `totpSecret`. It takes
-precedence over the stored enrollment.
+precedence over the stored enrollment, but it is plain text in that file: better leave it out.
 
-### 4. Documentation
+### 4. 2FA secrets on the disk
+
+The server needs each TOTP secret itself, not a hash of it, so the stores hold them encrypted (PCI DSS 8.3.2):
+AES-256-GCM, each bound to its login. This covers the monitor, the documentation, the hub and the review page.
+
+- **The key** is `2fa.key` next to the store (`~/.bmfk/<project>/` for an app, `.review/` in the projects folder for the
+  deployer), made at the first enrollment with `0600`. To keep it elsewhere, name a file in `BMFK_2FA_KEY_FILE` (for a
+  project: `systemd.env` in its config): 32 random bytes in base64, `openssl rand -base64 32`.
+- **Back it up, but not together with the store:** whoever has both has the secrets. Without the key nobody signs in with
+  2FA. That is said in the log and never taken for "no 2FA yet", so losing it doesn't let anyone enroll.
+- **Secrets from before 1.7.1** stay as they are, with a warning at every start, because an older version in the other slot
+  can't read encrypted ones. Once every app and the deployer run 1.7.1 or later: `npx bmfk encrypt-2fa`. Nobody enrolls
+  again and nobody is signed out; `--decrypt` is the way back.
+
+### 5. Documentation
 
 Users in `access.documentation` sign in on `<baseEndPoint>doc/html` the way monitor users do: the
 password is stored as a hash (`npx bmfk access-config` or `hash-password`), a second factor is set up at
@@ -892,7 +966,7 @@ Documentation sessions and monitor sessions are separate: one never opens the ot
 documentation users are kept in the same file as the monitor's, under `doc:<login>` — to reset a
 partner's 2FA, remove `doc:<login>` from it (see above).
 
-### 5. Deployer
+### 6. Deployer
 
 - **Server.** `setup.json` has one entry per person: `public_key` and `can_deploy` to deploy, a password hash
   for the review page and the hub. It holds no secret that deploys. Each project's `deployers` names who may
@@ -1002,9 +1076,9 @@ With sudo it does first what only root can, shows it as commands and asks before
 - **its SSH keys:** copied from the admin's `authorized_keys` or pasted. The key pair is made on your
   computer (`ssh-keygen -t ed25519`), never on the server;
 - **npm's global folder in its home** (`~/.npm-global`), so it installs and updates without sudo;
-- **nginx**, when installed: a folder the deployer writes configs to (`/etc/nginx/node-projects`, included
-  from `conf.d`) and a sudoers rule that allows it only `systemctl reload nginx` (checked with `visudo`). Blue-green
-  switches need it;
+- **nginx**, when installed: a folder of root's for the projects' configs (`/etc/nginx/node-projects`, included from
+  `conf.d`), the script the deployer changes it with, and a sudoers rule for that script and `systemctl reload nginx`
+  (checked with `visudo`). Blue-green switches need it; see [nginx and root](#nginx-and-root);
 - **the journal's rotation**: kept on disk, a file at most 100 MB and one a day, 2 GB and 90 days in all (asked;
   `/etc/systemd/journald.conf.d/50-bmfk.conf`). Shipping the logs off the server: [the deployer guide](https://bmfk.net/docs/deployer-guide).
 
@@ -1077,9 +1151,9 @@ it: `npx bmfk migrate-configs <folder>`.
   "allowed_ips": ["203.0.113.7", "10.8.0.0/24"],  // who may deploy; IPs and CIDR subnets, IPv4/IPv6
   "hub_allowed_ips": ["10.8.0.0/24"],             // optional: who may open the hub
   "deploy_roots": ["/var/node", "/var/www"],      // where projects may go; required — the deployer doesn't start without it
-  "nginx_dirs": ["/etc/nginx/node-projects"],     // where project nginx files may be written
+  "nginx_dirs": ["/etc/nginx/node-projects"],     // the folder of the projects' nginx files: root's, see below
   "secrets_roots": ["/etc/node-secrets"],         // where secrets files may go besides the data folder
-  "switch_commands": ["/usr/sbin/nginx -s reload"],  // what may run after a blue-green switch
+  "switch_commands": ["/usr/bin/sudo -n /usr/bin/systemctl reload nginx"],  // what may run after a blue-green switch
   "watchdog": true,                               // crash, readiness and health alerts of the projects
   "review_url": "https://deployer.example.com/api/review/html"  // optional, for deploy review: https only
 }
@@ -1159,6 +1233,23 @@ state, backup, unit and secrets file names. So it is restricted: lowercase lette
 starting with a letter or digit, up to 100 characters — for example `api.gateway.example.com`. A
 project config with any other name is ignored, with an error in the deployer's log;
 `bmfk migrate-configs` lists such configs too.
+
+The deployer reads every `*.json` in the folder that has a `name`; not `shop.json.bak`, nor files that start with a dot. A
+file that can't be read (a typo, a half-written save) leaves its project with the config it had and doesn't touch the
+others. When two files have the same `name`, `<name>.json` counts, or neither. All of it is in the log.
+
+#### nginx and root
+
+nginx reads its configs as root: whoever can write one and have it loaded can become root, and every project runs as the
+deployer's user. So the folder in `nginx_dirs` is root's, and the deployer changes it only through a script of root's,
+`/usr/local/sbin/bmfk-nginx-<user>`: a site for a domain, the local port its traffic goes to, `nginx -t`, a reload. When
+nginx refuses, everything is put back as it was. A site that is there is never changed: edit it with sudo, then
+`sudo nginx -t && sudo systemctl reload nginx`.
+
+On a server set up before 1.7.1 the folder still belongs to the deployer's user. Run **`sudo npx @bmfk/api nginx-init`**
+there once: it lists the files root didn't write, shows every command and asks first. Until then the deployer works as
+before and warns about it at its start. Do two deployers share the folder? Run it for the user of each: once the folder is
+root's, a deployer without the script can't switch its projects.
 
 #### Deploy journal
 
@@ -1265,8 +1356,10 @@ entry file is still `bin/`. `./bin` itself is not changed.
 |---|---|
 | `bmfk wizards` | list every interactive wizard below with what it does, and run one |
 | `bmfk deployer-init [folder]` | set up a deployer on this server: service, systemd unit or pm2 file, `setup.json`, nginx block; with sudo also its user, roots, SSH keys, nginx folder and reload rule |
+| `sudo npx @bmfk/api nginx-init` | a deployer set up before 1.7.1: its nginx configs become root's, see [nginx and root](#nginx-and-root) |
 | `bmfk ps …` | the processes under systemd: list, logs, restart, start at boot — see [`bmfk ps`](#bmfk-ps) |
 | `bmfk data move [--yes]` | move the data folders from `/var/bmfk` (1.0/1.1) to `~/.bmfk`, see [Data folder](#data-folder) |
+| `bmfk encrypt-2fa [file…] [--decrypt] [--yes]` | encrypt the 2FA secrets enrolled before 1.7.1, see [2FA secrets on the disk](#4-2fa-secrets-on-the-disk) |
 | `bmfk deploy [config]` | build and upload the project |
 | `bmfk activate [config] [blue\|green]` | switch traffic to a slot (blue-green) |
 | `bmfk status [config]` | active and last deployed slot, recent history |
@@ -1282,7 +1375,7 @@ entry file is still `bin/`. `./bin` itself is not changed.
 | `bmfk approve [folder]` | approve or decline projects and users proposed in the hub (`can_approve` + 2FA) |
 | `bmfk deploy-key [deploy.json]` | generate a signing key: private key into `deploy.json`, public key for `setup.json` |
 | `bmfk project init [folder] [--name n] [--port p] [--db mysql]` | a new service from the template: `src/Main.ts` wired up, `Config.ts`, an interceptor, an endpoint, `.env`, `tsconfig.json`, `AGENTS.md`; never overwrites a file |
-| `bmfk check [folder] [--json] [--strict]` | what goes against the framework in the sources: SQL from request data, secrets, open CORS, public endpoints without a reason; exit code 1 on errors |
+| `bmfk check [folder] [--json] [--strict]` | what goes against the framework in the sources: SQL from request data, secrets, open CORS, an API without an interceptor, public endpoints without a reason; exit code 1 on errors |
 | `bmfk mcp [folder]` | an MCP server on stdio for AI assistants: docs of the installed version, the project's endpoints, `check`, validation models; read-only |
 | `bmfk agents [folder]` | `AGENTS.md`, `CLAUDE.md` and `.mcp.json` telling AI assistants how to use `@bmfk/api` in the project |
 | `bmfk --version` | this `bmfk`'s version, where it is installed (global, project, npx cache), and Node's |
@@ -1307,8 +1400,10 @@ To pass a config path through npm, use `--`: `npm run deploy -- deploy/prod.json
 - Every deploy, switch and restore needs a deployer user and the project token. Both are stored on
   the server only as hashes.
 - `allowed_ips` limits which addresses can reach the deployer at all.
+- The deployer's user can't write nginx configs: a script of root's does, see [nginx and root](#nginx-and-root).
 - With [deploy review](#deploy-review), uploads wait for approval by reviewers who sign in with a
   password and 2FA.
+- With [`systemd.isolate`](#processes-systemd-or-pm2), a project can't read the other projects.
 
 ---
 
@@ -1337,7 +1432,8 @@ The deployer starts each project after a deploy or a restore. A project config s
     "stop_timeout": 15,                          // seconds from SIGTERM to SIGKILL, 1–600; default 15
     "node_args": ["--max-old-space-size=768"],   // one "--flag" or "--flag=value" per entry
     "env": { "TZ": "UTC" },                      // extra environment; secrets go to config values, not here
-    "sandbox": true                              // default true, see below
+    "sandbox": true,                             // default true, see below
+    "isolate": true                              // default false: it can't see the other projects, see below
   }
 }
 ```
@@ -1354,6 +1450,14 @@ later fails the deploy. The unit is written again on every deploy and restore, s
   warns when AppArmor restricts them. Turn it off (`"sandbox": false`) only where the kernel forbids them.
 - **Same user.** The unit runs as the deployer's user, so it reads the
   [secrets file](#keeping-secrets-out-of-the-deployed-code) the deployer wrote. No sudo is involved.
+- **Isolation (`"isolate": true`).** All projects run as that one user, so any of them could read the code, the data and
+  the secrets of the others. An isolated one can't: the deploy roots, the secrets, the deployer's configs and the home
+  folder are empty for it, except its own code, its own data and its own secrets file. It still shares the network
+  (ports on localhost), the journal and the right to send signals to the other processes of the user; for a boundary there too, use
+  another user or another server. Try it with each project: one that reads a file of another place in those folders
+  won't find it. `bmfk ps show` says whether a process is isolated.
+- **Another data root.** When the deployer keeps its data elsewhere (`BMFK_DATA_DIR`, or `/var/bmfk` of 1.0), the unit
+  passes the same root to the app.
 - **Source maps.** A bundled project with a map is started with `--enable-source-maps`, as under pm2.
 
 **Start at boot.** User units start at boot only when the user has *linger*. Once per server, as an
@@ -1460,11 +1564,16 @@ systemd unit or a pm2 process) on its own port. nginx sends traffic to **one** s
 
 1. **`deploy`** puts the new version into the **inactive** slot and starts it. Production is not touched,
    and you can test the new slot directly on its port.
-2. **`activate`** points nginx to that slot and reloads nginx. The switch is instant.
+2. **`activate`** checks that the slot is ready, points nginx to it and reloads nginx. The switch is instant.
 3. **Rollback** is `activate` back to the other slot. The previous version is still running, so a
    rollback takes seconds.
 
 The very first deploy creates `blue` and makes it active right away.
+
+**What `activate` checks.** A slot that was never deployed, or whose last deploy failed half-way, can't be made live
+(error 74): deploy it again or restore a backup of it. Neither can a slot nobody listens for on its port (75); one that
+is still starting gets up to 20 seconds. nginx is switched first and the state is written after it, so when nginx refuses,
+nothing is switched. The port is checked only when the deployer writes the nginx config (`nginx.config_dir`).
 
 ### Configuring a project
 
@@ -1480,8 +1589,7 @@ Add `bluegreen` and `nginx` blocks to the project config on the deployer:
 
   "bluegreen": {
     "blue_config":  { "port": "8055" },        // per-slot values; the ports must differ
-    "green_config": { "port": "8056" },
-    "on_switch": ["/usr/sbin/nginx", "-s", "reload"]   // runs after each switch (absolute path)
+    "green_config": { "port": "8056" }
   },
 
   "nginx": {
@@ -1495,8 +1603,20 @@ The deployer manages two nginx files per project:
 
 - **`<name>.upstream.conf`** holds only the active port. The deployer rewrites it on every switch.
 - **`<name>.server.conf`** is the server block. The deployer creates it once, and after that it belongs
-  to you: add SSL with `certbot --nginx -d <domain>`, extra locations and so on. The deployer never
+  to you: add SSL with `sudo certbot --nginx -d <domain>`, extra locations and so on. The deployer never
   overwrites it. The generated block already passes `X-Real-IP` and the WebSocket upgrade headers.
+
+The folder is root's; the deployer writes there through a script of root's, which also reloads nginx, see
+[nginx and root](#nginx-and-root).
+
+`bluegreen.on_switch` (optional) is a command to run after each switch: the program as an absolute path and its arguments,
+without a shell, one of `switch_commands` in `setup.json`. A deployer that writes the nginx files itself (set up before
+1.7.1, no `nginx-init` yet) has to reload nginx with it: `["/usr/bin/sudo", "-n", "/usr/bin/systemctl", "reload", "nginx"]`.
+When nobody reloaded nginx, or the command failed, `activate` says so.
+
+**Which slot is live** is kept in `<projects_path>/<name>_state_.json`. When that file is damaged or gone, deploys,
+switches and restores stop with error 45 instead of guessing, and nothing changes. See in `<name>.upstream.conf` which port
+gets the traffic and write the file again with that slot: `{"active":"green","lastDeployed":"green"}`.
 
 ### Workflow
 
@@ -1630,10 +1750,11 @@ notifier), the deployer says so at startup and refuses that project's uploads un
 2. **Each reviewer gets an email** with a personal link. The link alone is not enough: it opens a
    sign-in with login, password and a 2FA code.
 3. **The page shows the changes** compared with the last deployed version: version before and
-   after, dependency changes in `package.json`, and added, removed and changed files with a
+   after, dependency changes in `package.json` and `package-lock.json`, and added, removed and changed files with a
    line-by-line diff.
-4. **Accept** runs the normal deploy (backup, migrations, start, nginx) from the stored archive, after
-   checking that its SHA-256 still matches what the reviewers saw. For blue-green, the new version
+4. **Accept** runs the normal deploy (backup, migrations, start, nginx) from the stored archive. The project is busy from
+   the decision to the end of the deploy, and right before unpacking the archive's SHA-256 has to be the one the
+   reviewers accepted (error 73 otherwise, nothing is deployed). For blue-green, the new version
    lands in the inactive slot, and `bmfk activate` still switches traffic. **Decline** deletes the
    archive.
 5. **A new upload** replaces the pending one. Every old link and every open review session stop
@@ -1644,18 +1765,29 @@ Undecided uploads expire after `ttl_hours`, and their archive is removed.
 ### What the diff shows and hides
 
 The comparison uses the **raw archives**: the stored archive of the last successful deploy and the
-new one. Deployed folders are never read, because config values (passwords) are substituted there.
-Files such as `.env*`, `*.pem` and `*.key` are listed, but their content is never shown. Binary and
-very large files are listed with their sizes. The first reviewed deploy of a project has nothing to
-compare with, so every file is shown as added.
+new one. Deployed folders are never read, because config values (passwords) are substituted there. The first reviewed
+deploy of a project has nothing to compare with, so every file is shown as added.
+
+- **Code is shown** whatever its file is called and whatever bytes are in it. A minified file is broken up into lines, so
+  its diff is the statements that change.
+- **`package-lock.json`** is compared package by package. Pointed out: the same version with other content, an address of
+  another package, a registry none came from before, a download without TLS or without a checksum.
+- **Tricks with characters** are visible: invisible ones are written as `⟦U+200B⟧`, and words that mix Latin with
+  look-alike letters are listed.
+- **Settings without values.** `.env` and `.npmrc` show which names change; a value is `<hidden 3fa9c1>`, and another code
+  means another value.
+- **Keys and credentials** (`*.pem`, `*.key`, `.netrc`, `credentials.json`…) are only listed; so are binary files and what
+  is over the limits: 8 MB for a file, 500 KB for its diff, 8 MB for all diffs, 3000 files, 500 packages.
+- **What isn't shown is listed** right above the Accept button, and the button waits until the comparison has loaded. An
+  archive over 200 MB or with more than 100 000 files can't be compared; then that is what stands there.
 
 ### Security notes
 
 - **Personal links.** A link works only for the reviewer it was sent to. The token is in the URL
   fragment (`#…`), which never reaches the server logs, and the page removes it from the address bar.
 - **Sessions.** A session lasts 15 minutes without activity and 1 hour at most. It is bound to one
-  upload: a new upload ends it.
-- **Lockout.** 10 failed sign-ins lock the reviewer for 30 minutes.
+  upload: a new upload ends it. So does a new password or another 2FA, and taking the reviewer off the project.
+- **Lockout.** 10 failed attempts lock the reviewer for 30 minutes, 50 from one address that address.
 - **Mail scanners.** Opening the link changes nothing. Accept and decline need a signed-in click, so
   a mail scanner that "visits" links can't approve anything.
 - **Separation of duties.** Give the review to someone other than the person who deploys. That's
@@ -1671,7 +1803,8 @@ All review data lives in `<projects_path>/.review/`, with permissions `600`:
 | `<project>.history.jsonl` | every upload, decision and result, with IP addresses and the archive SHA-256 |
 | `<project>.pending.*` | the archive waiting for review and its state |
 | `<project>.last.tgz` | the raw archive of the last successful deploy, the "before" of the next diff |
-| `reviewers-2fa.json` | the 2FA enrollments of the deployer's users, shared by the review page and the hub |
+| `reviewers-2fa.json` | the 2FA enrollments of the deployer's users, shared by the review page and the hub; the secrets are encrypted |
+| `2fa.key` | the key of those secrets, see [2FA secrets on the disk](#4-2fa-secrets-on-the-disk) |
 
 To reset a reviewer's 2FA, delete their entry from `reviewers-2fa.json`. It is read at every sign-in,
 so no restart is needed.
@@ -1699,13 +1832,13 @@ monitor **as admin**, so give it only to people who may manage every project.
   administrator opens (`enroll_until`: `bmfk setup-config` → `1` or `t`, `bmfk approve`), or from a review link;
   each set-up goes to Telegram and the person's email. The review page uses the
   same password and the same 2FA (`.review/reviewers-2fa.json`). Lockout after 10 failures; sessions end after
-  15 min idle or 8 h; a user who loses `hub_access` is signed out at once.
+  15 min idle or 8 h. A user who loses `hub_access`, or whose password or 2FA changes, is signed out at once.
 - **Face ID / Touch ID:** add a passkey in the hub with a fresh code; then login + password + passkey instead of
   the code. Needs https (or localhost). Kept in `<projects_path>/.hub/passkeys.json`.
 - **Open monitor:** the deployer asks the app over its control socket for a one-time ticket (60 s) and opens
   `<monitor>#sso=<ticket>`. The fragment never reaches a server log; the monitor takes it out of the address
-  bar and opens a session `deployer:<login>` as admin, for at most 1 hour. Signing out of the
-  hub ends these sessions.
+  bar and opens a session `deployer:<login>` as admin, for at most 1 hour. Signing out of the hub ends these
+  sessions; so does a hub session that ends because of lost access, a new password or another 2FA.
 - **Where the monitor is:** `monitor_url` in the project config (https only), else `https://<nginx.domain>`
   with the app's monitor path.
 
@@ -1737,7 +1870,8 @@ What has to survive restarts and deploys lives in one folder per project, outsid
   threats.json        what the threat monitor has seen (addresses, user agents, URLs — never bodies)
   blocked-ips.json
   access.json         monitor and documentation users (option `access: ""`, the default)
-  monitor-2fa.json    monitor 2FA enrollments
+  monitor-2fa.json    monitor 2FA enrollments, the secrets encrypted
+  2fa.key             the key of those secrets (or the file named in BMFK_2FA_KEY_FILE); back it up apart from them
   monitor-2fa-used/   the TOTP steps already used, so a code works once in every process
   monitor-passkeys.json  monitor passkeys (public keys)
   monitor-devices.json   paired displays (token hashes)
@@ -1778,7 +1912,7 @@ What has to survive restarts and deploys lives in one folder per project, outsid
 | `endpoints` | `[]` | your `BaseEndpoint` instances |
 | `corsHostWhiteList` | `[]` | browser origins allowed besides the API's own; `"*"` allows any, without credentials |
 | `isProductionEnvironment` | `true` unless `NODE_ENV=development` | production mode |
-| `interceptor` | — | authentication for your endpoints |
+| `interceptor` | — | authentication for your endpoints; without it anyone may call them, with a warning at the start |
 | `preproducer` / `postproducer` | — | hooks before the handler / before the response is sent |
 | `access` | `""` → `~/.bmfk/<project>/access.json` | a path to a JSON file reloaded on change, or `{ monitor, documentation, monitorAllowedIps }` |
 | `monitorAuthDir` / `monitorAuthFile` | `~/.bmfk/<project>/monitor-2fa.json` | where 2FA enrollments are stored |
@@ -1804,8 +1938,8 @@ What has to survive restarts and deploys lives in one folder per project, outsid
 ### What you get by default
 
 - **Credentials.** Monitor and deployer passwords are stored as salted scrypt hashes, and plain text in
-  configs is refused. Comparisons run in constant time. Deploys are signed with Ed25519 only: the deployer
-  keeps public keys, no secret that deploys.
+  configs is refused; 2FA secrets are encrypted with AES-256-GCM. Comparisons run in constant time. Deploys are signed
+  with Ed25519 only: the deployer keeps public keys, no secret that deploys.
 - **Monitor access.** Mandatory TOTP 2FA (a passkey can stand in for the code), short-lived sessions,
   account lockout, roles, and the password asked again before a restart. A TV gets a dashboard-only token
   that an admin approves and revokes.
@@ -1814,18 +1948,23 @@ What has to survive restarts and deploys lives in one folder per project, outsid
   log). The hub writes nothing that runs: new projects and users are text to paste over SSH, or proposals that
   someone else with `can_approve` approves on the server with their 2FA (`bmfk approve`).
 - **Bounds.** `setup.json` lists where projects may go (`deploy_roots`), where nginx and secrets files may be
-  written, and which commands may run after a switch; `deploy_roots` is required.
+  written, and which commands may run after a switch; `deploy_roots` is required. The nginx configs are root's, and the
+  deployer changes them only through a small script of root's.
 - **Deploy journal.** Every deploy, switch, rollback, restore, review decision and project config change is
   recorded with user, address, outcome and archive hash (append-only, `600`). A project names who may
   deploy it (`deployers`; nobody when it names no one) and from where (`allowed_ips`).
+- **Requests.** What a validation model describes is checked to the last element of an array, SQL values are always
+  escaped and a query is one statement, and an unexpected error tells the client nothing but `500`.
 - **Data in logs.** Card data and secrets are redacted when logs are written and when they are viewed
-  through the monitor. Logged objects are never modified.
+  through the monitor. Logged objects are never modified, and text from a request can't pass for another entry.
 - **Client IP.** Proxy headers are trusted only from `trustedProxies`, so clients can't spoof their
   address.
 - **Deploys.** Archives are checked for path traversal and escaping symlinks, package install scripts
   are disabled, and every deploy needs a user and the project token. Requests are signed with Ed25519
   (the deployer keeps only public keys), so they can't be replayed or altered.
 - **Blue-green.** Applications get a read-only status token; deploy credentials never reach them.
+- **Database connections.** With `ssl`, MySQL over TLS 1.2+ with the server's certificate checked (chain and
+  name, no option to skip it); a remote database without it is reported at start.
 - **WebSocket.** Origin checks, authorization within a time limit, and limits on message size, message
   rate and connections. A malformed frame can't crash the process.
 - **Built-in endpoints.** The monitor, hub and deployer endpoints are hidden from the API documentation.
@@ -1835,19 +1974,23 @@ What has to survive restarts and deploys lives in one folder per project, outsid
 For an assessment: https://bmfk.net/docs/pci-dss maps each PCI DSS requirement to how it works and where to
 look in the code, the configs and the logs, with the procedure for adding a person to the monitor or the hub.
 
-1. List your other front-end origins in `corsHostWhiteList` (the API's own origin is always allowed;
+1. Set an `interceptor`: without one anyone may call every endpoint. The log and `npx bmfk check` name what is open.
+2. List your other front-end origins in `corsHostWhiteList` (the API's own origin is always allowed;
    behind nginx pass the host: `proxy_set_header Host $host;`).
-2. Store all monitor and deployer passwords as hashes (`npx bmfk hash-password`).
-3. Point `monitorAuthDir` to a persistent directory outside the deploy folders, readable only by the
-   service user.
-4. Run behind nginx (or another proxy) on loopback with TLS, and keep `trustedProxies` at its default
+3. Store all monitor and deployer passwords as hashes (`npx bmfk hash-password`).
+4. If you set `monitorAuthDir`, point it to a persistent directory outside the deploy folders, readable only by the
+   service user. Back up `2fa.key` apart from the 2FA stores.
+5. Run behind nginx (or another proxy) on loopback with TLS, and keep `trustedProxies` at its default
    unless the proxy runs on another host.
-5. If you use WebSockets, set `onAuthorize` (required unless `public: true`).
-6. Keep `deploy.json` / `deploy/` out of version control, and restrict permissions on `setup.json` and
+6. If you use WebSockets, set `onAuthorize` (required unless `public: true`).
+7. Keep `deploy.json` / `deploy/` out of version control, and restrict permissions on `setup.json` and
    the project configs on the server.
-7. Set a meaningful `projectName`, which is shown in authenticator apps.
-8. On the deployer, set `allowed_ips` to the CI runners and `hub_allowed_ips` to the office or VPN, and
-   ship `.audit/` (the deploy journal) to your central log store.
+8. Set a meaningful `projectName`, which is shown in authenticator apps.
+9. A database on another host: set `ssl` with its CA (see [Database](#database)).
+10. On the deployer, set `allowed_ips` to the CI runners and `hub_allowed_ips` to the office or VPN, and
+    ship `.audit/` (the deploy journal) to your central log store. Where projects shouldn't see each other, turn on
+    [`systemd.isolate`](#systemd).
+11. A server set up before 1.7.1: `sudo npx @bmfk/api nginx-init`, and `npx bmfk encrypt-2fa` once everything runs 1.7.1.
 
 ### What this library does not do
 

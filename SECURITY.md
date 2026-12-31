@@ -30,4 +30,6 @@ Every fix is listed in `CHANGELOG.md` under **Security**, with its advisory once
 - CI runs type checks, the test suite and `npm audit` on every push to `main` and every pull request.
 - Packages are published only from CI, after a manual approval, with npm provenance, so each release can be
   traced to its commit and workflow run. Dependencies are installed there without running their install
-  scripts. An SBOM (CycloneDX) is attached to every GitHub release.
+  scripts. The job that builds and tests a release can't publish anything; the one that publishes installs
+  nothing and publishes the file that was tested, checked by its SHA-256. An SBOM (CycloneDX) is attached to
+  every GitHub release.

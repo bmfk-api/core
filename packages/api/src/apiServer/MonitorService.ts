@@ -5,8 +5,10 @@ import { YYYYMMDDHH } from "./helper/YYYYMMDDHH";
 import { logWarn, logInfo } from "./LogService";
 import os from "os";
 import fs from "fs/promises";
+import { createReadStream } from "fs";
 import path from "path";
 import { AppData, appDataPath, APP_DATA_ROOT_ENV, onWriterChange } from "./helper/AppDataPath";
+import { normalizeSql } from "./helper/SqlText";
 
 export interface ICustomEvent {
 	event: string;
@@ -270,14 +272,9 @@ export class MonitorService extends BaseService {
 		const yyyymmdd = parseInt(YYYYMMDDHH(date, "yyyymmdd"));
 		const yyyymmddhhmm = parseInt(YYYYMMDDHH(date, "yyyymmddhhmm"));
 
-		const ep = data.endpoint || "unknown";
 		// get or create slot for current day
 		const slot = this.getSlot(yyyymmddhhmm);
-
-		if(!data.error)
-			slot.successEp[ep] = (slot.successEp[ep] || 0) + 1;
-		else
-			slot.failEp[ep] = (slot.failEp[ep] || 0) + 1;
+		this.bumpCappedKey(data.error ? slot.failEp : slot.successEp, data.endpoint || "unknown", MonitorService.MAX_SLOT_ENDPOINTS);
 	}
 
 
@@ -321,18 +318,13 @@ export class MonitorService extends BaseService {
 	// Максимум уникальных ключей в любом из Record<string,number> внутри слота.
 	// При переполнении новые ключи сваливаются в "__other__".
 	private static MAX_SLOT_KEYS = 100;
+	private static MAX_SLOT_ENDPOINTS = 1000;
+	/** One counter for all requests to paths where nothing is: the paths themselves are up to whoever asks. */
+	static UNKNOWN_PATH = "(unknown path)";
 
 	/** SQL → плейсхолдеры: строковые литералы, числа, IN(...) сворачиваются в '?'. Чтобы кардинальность ключей не зависела от подставленных значений. */
 	static normalizeQuery(query: string): string {
-		const normalized = query
-			.replace(/'(?:\\.|''|[^'])*'/g, "?")      // single-quoted strings (mysql escapes ' as \' or '')
-			.replace(/"(?:\\.|""|[^"])*"/g, "?")      // double-quoted strings
-			.replace(/\b0x[0-9a-f]+\b/gi, "?")        // hex literals
-			.replace(/\b\d+(?:\.\d+)?\b/g, "?")       // numeric literals
-			.replace(/\(\s*\?(?:\s*,\s*\?)+\s*\)/g, "(?)") // IN (?,?,?) → IN (?)
-			.replace(/\s+/g, " ")
-			.trim();
-		return normalized.length > 300 ? normalized.substring(0, 300) : normalized;
+		return normalizeSql(query);
 	}
 
 	/** URL → только path: query-string и fragment отрезаются. */
@@ -347,12 +339,12 @@ export class MonitorService extends BaseService {
 	}
 
 	/** Инкрементить счётчик ключа в Record с лимитом кардинальности. Новые ключи поверх лимита идут в "__other__". */
-	private bumpCappedKey(record: Record<string, number>, key: string) {
-		if (key in record) {
+	private bumpCappedKey(record: Record<string, number>, key: string, max = MonitorService.MAX_SLOT_KEYS) {
+		if (Object.hasOwn(record, key)) {
 			record[key]++;
 			return;
 		}
-		if (Object.keys(record).length >= MonitorService.MAX_SLOT_KEYS) {
+		if (Object.keys(record).length >= max) {
 			record["__other__"] = (record["__other__"] || 0) + 1;
 			return;
 		}
@@ -482,7 +474,8 @@ export class MonitorService extends BaseService {
 	// firewall: a slot written by a different (older or newer) build might miss fields, carry extra
 	// ones, or have wrong types — we fill defaults, drop unknown extras, and reject only genuinely
 	// unusable rows (no numeric timestamp). Result: reading foreign-format files never throws.
-	private normalizeSlot(raw: any): IMonitorSlot | null {
+	// `names`: the counters' names seen in this file so far.
+	private normalizeSlot(raw: any, names: Set<string>): IMonitorSlot | null {
 		if (!raw || typeof raw !== "object") return null;
 		const key = Number(raw.yyyymmddhhii);
 		if (!Number.isFinite(key)) return null;   // without a timestamp the slot is useless — skip
@@ -490,8 +483,12 @@ export class MonitorService extends BaseService {
 		const rec = (v: any): Record<string, number> => {
 			const out: Record<string, number> = {};
 			if (v && typeof v === "object" && !Array.isArray(v))
-				for (const [k, val] of Object.entries(v))
-					if (typeof val === "number" && Number.isFinite(val)) out[k] = val;
+				for (const [k, val] of Object.entries(v)) {
+					if (typeof val !== "number" || !Number.isFinite(val)) continue;
+					if (names.size < MonitorService.MAX_FILE_NAMES) names.add(k);
+					if (names.has(k)) out[k] = val;
+					else out["__other__"] = (out["__other__"] || 0) + val;
+				}
 			return out;
 		};
 		const m = raw.memory && typeof raw.memory === "object" ? raw.memory : {};
@@ -505,19 +502,44 @@ export class MonitorService extends BaseService {
 		};
 	}
 
-	// Tolerant JSONL reader: skips blank/corrupt lines (e.g. a truncated last line after a crash)
-	// and normalizes every parsed slot to the current schema (see normalizeSlot).
+	// What a file may bring into memory, however large it is: a process that can't read its own history must still start.
+	// In older files every path asked for has its own counter, also the ones that never existed.
+	private static MAX_LINE_BYTES = 2 * 1024 * 1024;
+	private static MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
+	private static MAX_FILE_NAMES = 5000;
+
+	// Tolerant JSONL reader, line by line: skips blank, corrupt (e.g. a truncated last line after a crash) and
+	// oversized lines, and normalizes every parsed slot to the current schema (see normalizeSlot).
 	private async readJsonl(file: string): Promise<IMonitorSlot[]> {
-		const txt = await fs.readFile(file, "utf-8");
 		const out: IMonitorSlot[] = [];
-		for (const line of txt.split("\n")) {
-			const t = line.trim();
-			if (!t) continue;
-			try {
-				const s = this.normalizeSlot(JSON.parse(t));
-				if (s) out.push(s);
-			} catch { /* tolerate truncated/corrupt line */ }
+		const names = new Set<string>();
+		let line: Buffer[] = [], size = 0, oversized = 0;
+		const add = (part: Buffer) => {
+			size += part.length;
+			if (size <= MonitorService.MAX_LINE_BYTES) line.push(part);
+			else line = [];
+		};
+		const end = () => {
+			if (size > MonitorService.MAX_LINE_BYTES) oversized++;
+			else if (size) {
+				try {
+					const s = this.normalizeSlot(JSON.parse(Buffer.concat(line).toString("utf-8")), names);
+					if (s) out.push(s);
+				} catch { /* tolerate truncated/corrupt line */ }
+			}
+			line = [];
+			size = 0;
+		};
+		for await (const chunk of createReadStream(file) as AsyncIterable<Buffer>) {
+			let from = 0;
+			for (let nl; (nl = chunk.indexOf(10, from)) >= 0; from = nl + 1) {
+				add(chunk.subarray(from, nl));
+				end();
+			}
+			add(chunk.subarray(from));
 		}
+		end();
+		if (oversized) logWarn(`metrics: ${file}: ${oversized} minute(s) skipped, longer than ${MonitorService.MAX_LINE_BYTES} bytes`);
 		return out;
 	}
 
@@ -713,10 +735,15 @@ export class MonitorService extends BaseService {
 			// Prefer the live (minute-resolution) file; fall back to the hourly archive.
 			try { slots = await this.readJsonl(this.liveFile(weekKey)); }
 			catch {
-				const txt = await fs.readFile(this.archiveFile(weekKey), "utf-8");
-				const rawSlots = JSON.parse(txt)?.slots;
+				const archive = this.archiveFile(weekKey);
+				if ((await fs.stat(archive)).size > MonitorService.MAX_ARCHIVE_BYTES) {
+					logWarn(`metrics: ${archive} is not shown: larger than ${MonitorService.MAX_ARCHIVE_BYTES} bytes`);
+					return [];
+				}
+				const rawSlots = JSON.parse(await fs.readFile(archive, "utf-8"))?.slots;
+				const names = new Set<string>();
 				slots = Array.isArray(rawSlots)
-					? rawSlots.map((r: any) => this.normalizeSlot(r)).filter((s): s is IMonitorSlot => s !== null)
+					? rawSlots.map((r: any) => this.normalizeSlot(r, names)).filter((s): s is IMonitorSlot => s !== null)
 					: [];
 			}
 		} catch { return []; }

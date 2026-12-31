@@ -1,4 +1,4 @@
-import { Pool, PoolClient } from 'pg';
+import { Pool, PoolClient, escapeLiteral } from 'pg';
 import { DBAdapterOptions, IDBQuery, IDBResult, IDBBulkQuery, IPoolStatus, IDBStatFrame } from '../DBService';
 import { IDBAdapter } from './IDBAdapter';
 import { logError } from '../LogService';
@@ -37,8 +37,21 @@ export class PostgresAdapter implements IDBAdapter{
         return this.statFrames
     }
 
-    escape(value: string): string {
-        return value;
+    escape(value: unknown): string {
+        return PostgresAdapter.escapeValue(value);
+    }
+
+    /** A value as a Postgres literal: the rules of `MysqlAdapter.escapeValue`, in Postgres's own quoting. */
+    static escapeValue(value: unknown): string {
+        if (value === null || value === undefined) return "NULL";
+        if (value instanceof Set) value = [...value];
+        if (Array.isArray(value))
+            return value.map(v => Array.isArray(v) || v instanceof Set ? `(${PostgresAdapter.escapeValue(v)})` : PostgresAdapter.escapeValue(v)).join(", ");
+        if (typeof value === "boolean" || typeof value === "bigint") return String(value);
+        if (typeof value === "number") return Number.isFinite(value) ? String(value) : `'${value}'`;   // 'NaN', 'Infinity'
+        if (value instanceof Date) return escapeLiteral(value.toISOString());
+        if (value instanceof Uint8Array) return `'\\x${Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString("hex")}'`;
+        return escapeLiteral(typeof value === "object" ? JSON.stringify(value) ?? "null" : String(value));
     }
     tBegin?(): Promise<IDBResult> {
         throw new Error('Method not implemented.');

@@ -38,6 +38,9 @@ export function realPath(p: string): string {
     }
 }
 
+/** A folder the system needs (/, /etc, /var…), as it is written or once links are resolved. */
+export const isSystemFolder = (p: string) => SYSTEM.includes(path.resolve(p)) || SYSTEM.includes(realPath(p));
+
 const inside = (child: string, parent: string) => {
     const r = path.relative(parent, child);
     return r !== "" && !r.startsWith("..") && !path.isAbsolute(r);
@@ -48,7 +51,7 @@ const list = (v: unknown): string[] => Array.isArray(v) ? v.filter((x): x is str
 function rootProblem(what: string, p: string, below: string[]): string | null {
     if (!path.isAbsolute(p)) return `${what} "${p}" must be an absolute path`;
     const r = path.resolve(p), real = realPath(p);
-    if (SYSTEM.includes(r) || SYSTEM.includes(real)) return `${what} "${p}" is a system folder — use a folder of its own, e.g. /var/node`;
+    if (isSystemFolder(p)) return `${what} "${p}" is a system folder — use a folder of its own, e.g. /var/node`;
     const under = below.find(s => inside(r, s) || inside(real, s));
     return under ? `${what} "${p}" is inside ${under}` : null;
 }

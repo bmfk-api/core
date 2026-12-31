@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { startApi, exitWhenDone } from "./helpers";
+import { startApi, exitWhenDone, waitFor } from "./helpers";
 import { PasswordHash } from "../src/apiServer/helper/PasswordHash";
 import { MonitorAuth } from "../src/apiServer/monitor/MonitorAuth";
 import { Hub } from "../src/apiServer/hub/Hub";
@@ -222,6 +222,15 @@ test("hub: Face ID / Touch ID instead of the code — with the password, for its
     const hints = await call("project/hints", {}, token);
     assert.equal(hints.body.data.uploadUrl, `${ORIGIN}/api/pckg/add`);
     assert.deepEqual([hints.body.data.deployers, hints.body.data.reviewers], [["ci"], ["igor", "lead"]]);
+    // The command after a switch: the reload that setup.json allows, unless the folder is root's — its script reloads nginx.
+    const nginxDirs = deployer.setup.nginx_dirs, nginx = fs.mkdtempSync(path.join(os.tmpdir(), "hub-nginx-"));
+    deployer.setup.nginx_dirs = [nginx];
+    assert.equal((await call("project/hints", {}, token)).body.data.onSwitch, "/usr/sbin/nginx -s reload");
+    if (process.getuid?.() !== 0) {
+        fs.chmodSync(nginx, 0o555);
+        assert.equal((await call("project/hints", {}, token)).body.data.onSwitch, "");
+    }
+    deployer.setup.nginx_dirs = nginxDirs;
 
     // Users and secrets: entries with hashes, nothing stored.
     const pw = "a long generated password";
@@ -279,4 +288,34 @@ test("hub: proposals — only with can_admin, kept in .pending until bmfk approv
     assert.equal((await call("project/propose", { project: { name: "shop3", deployers: ["ci"] }, login: "ci" }, token)).status, 403);
     assert.equal((await call("user/propose", { login: "x", can_deploy: true, public_key: key }, token)).status, 403);
     igor.can_admin = true;
+});
+
+test("hub: another password, or ten wrong codes inside a session, ends it together with the monitors opened from it", async () => {
+    await ready;
+    const igor = deployer.setup.users.find((u: any) => u.login === "igor");
+    const signIn = async () => {
+        const ch = await call("passkey/challenge");
+        return call("login", { login: "igor", password, passkey: igorKey.get(ch.body.data.challenge, ORIGIN, "localhost") });
+    };
+    const ended = () => calls.filter(c => c.op === "sso-end" && c.args.login === "igor").length;
+
+    const first = (await signIn()).body.data.token;
+    calls.length = 0;
+    const old = igor.password;
+    igor.password = await PasswordHash.hash("another long password");
+    assert.match((await call("projects", {}, first)).body.error.details, /changed/);
+    await waitFor(() => ended() === 3);
+    igor.password = old;
+    assert.equal((await call("projects", {}, first)).status, 401);
+
+    const second = (await signIn()).body.data.token;
+    calls.length = 0;
+    const add = () => call("passkey/register", { credential: { id: "x", attestationObject: "x", clientDataJSON: "x" }, totp: "000000" }, second);
+    for (let i = 0; i < 9; i++) assert.equal((await add()).status, 401);
+    assert.equal((await call("me", {}, second)).status, 200);
+    assert.equal(ended(), 0);
+    assert.equal((await add()).status, 401);
+    assert.equal(ended(), 3);
+    assert.equal((await call("me", {}, second)).status, 401);
+    assert.match((await signIn()).body.error.details, /locked/);
 });
