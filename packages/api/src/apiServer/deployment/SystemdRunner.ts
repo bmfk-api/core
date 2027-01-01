@@ -36,6 +36,8 @@ export const realSystemctl: Systemctl = async (args) => {
     return String(r.stdout);
 };
 
+const SANDBOX_EXIT: Record<string, string | undefined> = { "217": "217/USER", "226": "226/NAMESPACE" };
+
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 // A deployed project as a systemd user unit (see SystemdUnit.ts): written on every deploy, enabled
@@ -108,7 +110,7 @@ export class SystemdRunner implements IProcessRunner {
         const settle = this.opts.settleMs ?? 3000;
         if (settle > 0) {
             const probe = async () => {
-                const out = await systemctl(["show", unit, "--property=ActiveState", "--property=SubState", "--property=MainPID"]).catch(() => "");
+                const out = await systemctl(["show", unit, "--property=ActiveState", "--property=SubState", "--property=MainPID", "--property=ExecMainStatus"]).catch(() => "");
                 const v: Record<string, string> = {};
                 for (const l of out.split("\n")) { const i = l.indexOf("="); if (i > 0) v[l.slice(0, i)] = l.slice(i + 1).trim(); }
                 return v;
@@ -118,7 +120,10 @@ export class SystemdRunner implements IProcessRunner {
             const last = await probe();
             if (last.ActiveState !== "active" || last.SubState !== "running" || !last.MainPID || last.MainPID === "0" || last.MainPID !== first.MainPID)
                 return fail(`${unit} doesn't stay up after the deploy.`,
-                    `state ${last.ActiveState || "?"}/${last.SubState || "?"}, pid ${first.MainPID || "?"} → ${last.MainPID || "?"} — see: bmfk ps log ${target.name}`);
+                    `state ${last.ActiveState || "?"}/${last.SubState || "?"}, pid ${first.MainPID || "?"} → ${last.MainPID || "?"}` +
+                    // systemd's own exit codes, before node is started: the app's log has nothing about them.
+                    (SANDBOX_EXIT[last.ExecMainStatus] ? `; exit ${SANDBOX_EXIT[last.ExecMainStatus]}: systemd couldn't set up the sandbox, the app was not started — check: bmfk ps startup` : "") +
+                    ` — see: bmfk ps log ${target.name}`);
         }
         logInfo(`"${target.name}" runs as systemd user unit ${unit}`);
         return null;

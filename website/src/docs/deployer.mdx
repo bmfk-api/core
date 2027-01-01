@@ -219,7 +219,8 @@ Pass the real client address: `proxy_set_header X-Real-IP $remote_addr;`. Never 
 `npx bmfk project-config` asks for everything, generates the token, takes config values as hidden input,
 checks the result against the deployer’s schema and saves both the project config and a matching
 `deploy.json` with permissions `600`. Run in the deployer's folder, it lists the users of `setup.json` who may
-deploy and review, to pick by number, and takes the upload address from `review_url`. The [config generator](/configure) makes the same files in the browser.
+deploy and review, to pick by number, and takes the upload address from `review_url`. On the server, the same questions are a form in
+[`bmfk ps monit`](/docs/processes#a-new-project-in-the-console) (Projects, `F7`), and `F4` there [changes a project](/docs/processes#changing-a-project-in-the-console) that exists. The [config generator](/configure) makes the same files in the browser.
 
 ```jsonc
 {
@@ -282,8 +283,10 @@ DB_PASSWORD: (function(k){ … reads /etc/node-secrets/my-blue.json … })("db_p
 - **A missing key** fails the start with a clear error instead of running with a placeholder.
 - **Same user.** The file is readable only by the deployer’s user, which runs the app — as a systemd user unit
   or through pm2. A project whose pm2 flags switch the user is refused before anything changes.
-- **Fallback.** Values are still written into `.json`, `.env`, unquoted placeholders, templates and ES-module
-  files. Each deploy logs which files still hold values.
+- **What can't read the file stops the deploy.** A value is never written into the code instead: a placeholder in a
+  `.json` or `.env` file, without quotes, or in a template with `${…}` ends the deploy with code 68 and the file's name;
+  an ES-module project (`"type": "module"`) with code 67. The app is not started then.
+- **A new value** goes into the project's config on the deployer, and to the app with the next deploy.
 
 ## In your project
 

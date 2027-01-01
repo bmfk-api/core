@@ -84,7 +84,7 @@ sudo -iu bmfk                   # or on the server, from your admin account
 ```bash
 bmfk --version               # which version, installed where
 bmfk ps list                 # the machine, the deployer and every project: state, cpu, memory, version
-bmfk ps monit                # the console, like mc: processes, deploys, alerts, backups; keys and mouse, F10 quits
+bmfk ps monit                # the console, like mc: processes, deploys, alerts, backups, projects (F4: change, F7: a new one); F10 quits
 bmfk ps log <name>           # like tail -f: the last 100 lines, then new ones (Ctrl+C); --errors, --since 1h, -n 200
 bmfk ps show <name>          # unit, paths, last exit, recent log
 bmfk ps restart <name>       # <name>: the name in ps list (deployer, shop), shop-blue, an id, or all
@@ -134,8 +134,9 @@ bmfk ps startup              # what's missing for everything to start after a re
   hash; you check it came from them, then `bmfk setup-config` → `1` with the hash (and an email for review). They
   sign in to `https://<deployer>/api/hub/html` and set up 2FA within the window you open (30 minutes by default;
   later: `t`). Lost phone: [PCI DSS → Adding a person](/docs/pci-dss#adding-a-person).
-- **A project**: `bmfk project-config` on the server: its folder inside the deploy roots, its deployers, its
+- **A project**: `bmfk ps monit` → `5` → `F7`, a form, or `bmfk project-config`, question by question; on the server: its folder inside the deploy roots, its deployers, its
   config values. Copy the `deploy.json` it prints to the project, add the `privateKey`, then `npm run deploy`.
+- **A change to a project**: `bmfk ps monit` → `5`, choose it, `F4`; then deploy it.
 - **From the hub**: users with `can_admin` send projects and users for approval; `bmfk approve` on the server.
 
 ## 8. When something goes wrong

@@ -12,10 +12,12 @@ import { realSystemctl } from "./SystemdRunner";
 // then this user's deployers restarted onto it. `bmfk --as <user> …` — any command as the deployer's user.
 
 /** The command that runs `bmfk <args>` as `user`, with its own PATH and its systemd user manager. */
-export function asUserCommand(user: string, uid: number, home: string, args: string[]): string[] {
+export function asUserCommand(user: string, uid: number, home: string, args: string[], by = ""): string[] {
     return ["sudo", "-u", user, "env", "-i",
         `HOME=${home}`, `USER=${user}`, `LOGNAME=${user}`, `TERM=${process.env.TERM ?? "xterm"}`, `LANG=${process.env.LANG ?? "C.UTF-8"}`,
         ...(process.env.NO_COLOR ? [`NO_COLOR=${process.env.NO_COLOR}`] : []),
+        // Who is behind it, for the deploy journal (ProjectFiles.operatorName): env -i drops sudo's own SUDO_USER.
+        ...(by ? [`BMFK_AS_BY=${by}`] : []),
         `PATH=${path.join(home, ".npm-global", "bin")}:/usr/local/bin:/usr/bin:/bin`,
         `XDG_RUNTIME_DIR=/run/user/${uid}`, `DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${uid}/bus`,
         "bash", "-c", 'cd ~ && exec bmfk "$@"', "bmfk", ...args];
@@ -28,7 +30,7 @@ export function RunAs(user: string | undefined, args: string[]): number {
     let pw: string[];
     try { pw = execFileSync("getent", ["passwd", user], { encoding: "utf-8" }).trim().split(":"); }
     catch { console.error(red(`✗ no user "${user}" here`)); return 1; }
-    const cmd = asUserCommand(user, Number(pw[2]), pw[5], args);
+    const cmd = asUserCommand(user, Number(pw[2]), pw[5], args, process.env.SUDO_USER || os.userInfo().username);
     console.error(dim(`  as ${user} (sudo): bmfk ${args.join(" ")}`));
     return spawnSync(cmd[0], cmd.slice(1), { stdio: "inherit" }).status ?? 1;
 }

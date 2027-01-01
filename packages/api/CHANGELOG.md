@@ -1,5 +1,60 @@
 # Changelog
 
+## 1.8.0 — 2027-01-02
+
+A form in the server's console to make and change projects, and a sandbox that works on older systemd. Read *On the
+server* if you run projects under systemd.
+
+### Added
+
+- **`bmfk ps monit`: a Projects screen, and `F7` for a new project.** The form has the questions of the hub's *New
+  project*, checks them as they are typed by the rules the deployer applies, and warns about a port that is taken. The
+  config values are typed right there, hidden. The config is written for the deployer (`600`, never over a file that is
+  there), then `deploy.json` with the project's token is shown once, as plain text outside the full screen.
+- **`F4` on a project: change it in the same form.** Only what you change in the form is changed in the file; the token,
+  settings the form doesn't know and values of several lines stay as they are. Before saving it lists what changes, without
+  the values, and what the deployer won't do for you, such as stopping the process of the old runner. Who may deploy and
+  review counts at once, the rest with the next deploy.
+- The form takes the values of each blue-green slot, not only its port.
+- The deploy journal names who made or changed a project with the console, or made one with `bmfk project-config`, also
+  behind `sudo` and `bmfk --as <user>`. Before, it only said that a project was added, or what was changed in its file.
+- `bmfk project-config` asks for the memory limits and the readiness URL.
+
+### Security
+
+- **On systemd older than 254, projects ran without their sandbox, and nothing said so.** This is about projects with
+  `"runner": "systemd"` on, for example, Debian 12 (252) and Ubuntu 22.04 (249); `systemctl --version` prints yours. A
+  user's systemd can set up a sandbox only inside a user namespace. From 254 on it makes one by itself; before, it has to
+  be asked to, and without it starts the process with nothing read-only and no private `/tmp`. The units say
+  `PrivateUsers=yes` now.
+- With `"isolate": true` the same servers did not start the project at all: the deploy failed with code 67 and the journal
+  had `226/NAMESPACE`. It starts now.
+
+### Changed
+
+- The hub, the console and `bmfk project-config` check a new project with the same code. So `project-config` now refuses
+  emails, phones and a `chmod` the hub refused (three octal digits: no setuid bit), and needs the login `deploy.json`
+  signs in with; the hub takes several names in the nginx domain, as the deployer does.
+- Where the kernel doesn't allow user namespaces, a project with the sandbox (the default) doesn't start, on every version
+  of systemd; before, it could run without the sandbox. `bmfk ps startup` says what to change.
+- In the sandbox, files of other users, root's too, are shown as owned by `nobody`. What the project may read is the same.
+  systemd 254 and newer did this before.
+- `bmfk ps show` compares the running process with the unit: `sandbox` says "NOT in effect" when the process has none.
+- A deploy that fails because systemd couldn't set up the sandbox says so, instead of pointing at the app's log only.
+
+### Fixed
+
+- A new project whose only config values were those of its blue-green slots got no secrets file, though the hub's form said
+  it would: the values went into the deployed code. Its slots' ports alone still don't make one.
+- The docs said that with `secrets` a value is still written into `.json` and `.env` files, unquoted placeholders and ES
+  modules. It isn't: such a deploy stops, with code 68 or 67, and the app is not started.
+
+### On the server
+
+Update the deployer, then deploy each project with `"runner": "systemd"` again: a unit is written only by a deploy. On
+systemd older than 254 the sandbox starts to work with that deploy, so a project that writes outside its deploy folder and
+its data folder gets `EROFS` there. Find such places first, or try it on a test server.
+
 ## 1.7.1 — 2026-12-31
 
 A review of the whole framework, a template for a new service (`bmfk project init`) and a check of your own sources

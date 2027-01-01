@@ -416,6 +416,8 @@ export interface IPsDeps {
     ask: <T>(socket: string, op: ControlOp, args?: Record<string, unknown>) => Promise<T>;
     // Every process in a bmfk-* unit on the machine (/proc), for the ones this list doesn't manage.
     procs?: () => IProc[];
+    // The mount namespace of a process (this one without a pid); null: unknown.
+    mountNs?: (pid?: number) => string | null;
     uid?: number;
     userOf?: (uid: number) => string;
     sys?: () => ISysInfo;
@@ -452,6 +454,7 @@ export function defaultDeps(): IPsDeps {
         read: (p) => { try { return fs.readFileSync(p, "utf-8"); } catch { return null; } },
         ask: (socket, op, args) => controlCall(socket, op, args, 1500),
         procs: realProcs,
+        mountNs: (pid) => { try { return fs.readlinkSync(`/proc/${pid ?? "self"}/ns/mnt`); } catch { return null; } },
         uid: process.getuid?.(),
         sys: sysInfo,
         width: process.stdout.isTTY ? process.stdout.columns : undefined,
@@ -469,7 +472,7 @@ const USAGE = [
     "Usage:",
     "  bmfk ps [list]                                      — every process: state, pid, uptime, restarts, memory, cpu, port, boot",
     "  bmfk ps watch [-i 2]                                — the list, live (cpu between frames), until Ctrl+C",
-    "  bmfk ps monit                                       — the console, like mc: processes (live, log, restart/stop/start), deploys, alerts, backups; keys and mouse",
+    "  bmfk ps monit                                       — the console, like mc: processes (live, log, restart/stop/start), deploys, alerts, backups, projects (F4: change, F7: a new one); keys and mouse",
     "  bmfk ps log <id|name|all> [-n 100] [--no-follow] [--errors] [--since 1h] — like tail -f: the last 100 lines, then new ones",
     "  bmfk ps show <id|name>                              — unit, paths, state, last exit, recent log",
     "  bmfk ps start|stop|restart <id|name|all>            — stop also keeps it from starting at boot; start undoes that",
@@ -699,6 +702,16 @@ async function log(d: IPsDeps, units: IUnitInfo[], args: string[], c: ReturnType
     return code === 0 || o.follow ? 0 : code;
 }
 
+// What the unit asks for, and whether the running process has it: systemd before 254 starts a user's unit without its
+// sandbox, and says nothing, when the unit has no PrivateUsers= (units written before 1.8.0).
+function sandboxText(d: IPsDeps, unit: string, pid: number | null | undefined, c: ReturnType<typeof palette>): string {
+    if (!/^ProtectSystem=strict$/m.test(unit)) return "no";
+    const ns = pid ? d.mountNs?.(pid) : null;
+    if (ns && ns === d.mountNs?.()) return c.red("NOT in effect: the process sees the same files as this command") +
+        (/^PrivateUsers=yes$/m.test(unit) ? " — check: bmfk ps startup" : " — deploy it again, with the deployer on 1.8.0 or newer");
+    return /^ProtectHome=tmpfs$/m.test(unit) ? "yes, isolated from the other projects" : "yes";
+}
+
 async function show(d: IPsDeps, targets: IUnitInfo[], c: ReturnType<typeof palette>): Promise<number> {
     const st = await states(d, targets);
     for (const u of targets) {
@@ -717,7 +730,7 @@ async function show(d: IPsDeps, targets: IUnitInfo[], c: ReturnType<typeof palet
             ["disk i/o", s?.ioRead === null && s?.ioWrite === null || !s ? "—" : `read ${fmtBytes(s.ioRead)}, written ${fmtBytes(s.ioWrite)}`],
             ["last result", s?.result ? `${s.result}${s.exitStatus && s.exitStatus !== "0" ? ` (exit status ${s.exitStatus})` : ""}` : "—"],
             ["starts at boot", s?.enabled ? "yes" : "no"],
-            ["sandbox", !/^ProtectSystem=strict$/m.test(text) ? "no" : /^ProtectHome=tmpfs$/m.test(text) ? "yes, isolated from the other projects" : "yes"],
+            ["sandbox", sandboxText(d, text, s?.pid, c)],
         ];
         for (const [k, v] of rows) d.out(`  ${c.dim(k.padEnd(15))} ${v}`);
         for (const l of await insideLines(d, u, c)) d.out(l);
@@ -826,7 +839,7 @@ async function bootReport(d: IPsDeps, units: IUnitInfo[], c: ReturnType<typeof p
         bad("user namespaces off — units with the sandbox (the default) won't start",
             `sudo sysctl -w kernel.unprivileged_userns_clone=1 (and the same in /etc/sysctl.d/), or "systemd": { "sandbox": false } in the project config`);
     else if (sysctl("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") === "1")
-        d.out(`  ${c.yellow("!")} AppArmor restricts user namespaces — if a unit fails at start with a "namespace" error, set "systemd": { "sandbox": false } for that project`);
+        d.out(`  ${c.yellow("!")} AppArmor restricts user namespaces — if a unit fails at start with 217/USER or 226/NAMESPACE, set "systemd": { "sandbox": false } for that project. \`bmfk ps show <name>\` says whether the sandbox is in effect`);
     else ok("user namespaces available — the projects' sandbox can work");
 
     const jc = journaldSettings(d.read, d.list ?? realList);

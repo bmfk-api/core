@@ -13,7 +13,8 @@ import vm from "vm";
 //
 // The expression returns String(value), exactly what the substituted literal used to be, reads
 // the file once per process, and stops the start with a clear error when the key is missing.
-// Anything it can't rewrite safely falls back to plain value substitution, reported by the caller.
+// A placeholder that can't be rewritten (unquoted, in a .json or an .env) is left as it is: the caller stops the deploy
+// (code 68) rather than write the value into the code.
 
 const PLACEHOLDER = /_\{\{([A-Za-z0-9_]+)\}\}_/g;
 

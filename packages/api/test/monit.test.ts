@@ -11,6 +11,7 @@ import { BACKUP_META } from "../src/apiServer/deployment/BackupManager";
 import { Screen, textWidth } from "../src/apiServer/deployment/tui/Screen";
 import { CLASSIC, MONO } from "../src/apiServer/deployment/tui/Widgets";
 import { TInputEvent } from "../src/apiServer/deployment/tui/Input";
+import { serverContext } from "../src/apiServer/deployment/ProjectFiles";
 
 const plain = MONO.ink;
 
@@ -94,6 +95,12 @@ function fake() {
         backups: async () => [{ project: "shop", bluegreen: true, active: "blue", root: "/var/node/shop", enabled: true,
             backups: [{ version: 1, project: "shop", slot: "green", createdAt: Date.UTC(2026, 11, 1), user: "ci", reason: "deploy", appVersion: "2.4.0", name: "2026-12-01_00-00-00-shop-green", sizeKb: null }] },
             { project: "ledger", bluegreen: false, active: null, root: "/var/node", enabled: false, backups: [] }],
+        projects: () => [
+            { file: "shop.json", project: "shop", description: "The shop\x1b[2J", destination: "/var/node/shop", runner: "systemd", bluegreen: true, active: "blue", domain: "shop.example.com", deployers: ["ci"], reviewers: ["lead"] },
+            { file: "old.json", project: "old.json", description: "", destination: "", runner: "", bluegreen: false, active: null, domain: "", deployers: [], reviewers: [], problem: "it has no \"deployers\"" },
+        ],
+        newProject: () => "no deployer here",
+        editProject: () => "no deployer here",
     };
     return { src, calls };
 }
@@ -113,7 +120,7 @@ async function setup(cols = 120, rows = 32) {
 test("monit app: the processes screen — menu, the list, the chosen one, its log, the F keys; every size", async () => {
     const { app, s, show } = await setup();
     const text = show();
-    assert.match(s.text()[0], /Processes +Deploys +Alerts +Backups/);
+    assert.match(s.text()[0], /Processes +Deploys +Alerts +Backups +Projects/);
     assert.match(text, /srv1/);
     assert.match(text, /● shop blue +2\.4\.1/);
     assert.match(text, /✖ ledger +1\.1\.0/);
@@ -239,4 +246,85 @@ test("monit backups: read from the deployer's projects folder — only names, fo
     assert.deepEqual(list.map(p => [p.project, p.root, p.bluegreen, p.backups.map(x => x.name)]), [["shop", node, false, ["2026-12-01_10-00-00-shop"]]]);
     assert.ok(!JSON.stringify(list).includes("secret"));
     assert.match(String(await readBackups(path.join(root, "missing"))), /Can't read .*missing/);
+});
+
+test("monit app: projects — what runs, what isn't used and why; without a deployer F7 says so", async () => {
+    const { app, s, show } = await setup(140, 32);
+    app.handle(key("5", { ch: "5" }));
+    await app.refresh();
+    const text = show();
+    assert.match(text, /shop +online +systemd +blue +ci +\/var\/node\/shop/);
+    assert.match(text, /old\.json +✗ not used/);
+    assert.match(text, /approved by lead/);
+    assert.match(s.text().at(-1)!, /7New/);
+    assert.ok(!s.flush().includes("\x1b[2J"));
+    app.handle(key("down"));
+    assert.match(show(), /it has no "deployers"/);
+    app.handle(key("f7"));
+    assert.equal(app.form, null);
+    assert.match(show(), /no deployer here/);
+});
+
+test("monit app: a new project from F7 to its deploy.json, which is shown once, outside the screen", async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "monit-new-"))), projects = path.join(root, "projects"), setupPath = path.join(root, "setup");
+    for (const d of [projects, setupPath]) fs.mkdirSync(d);
+    fs.writeFileSync(path.join(setupPath, "setup.json"), JSON.stringify({ deploy_roots: [path.join(root, "node")], review_url: "https://deployer.example.com/", users: [{ login: "ci", can_deploy: true }] }));
+    const { src } = fake(), shown: string[] = [];
+    src.newProject = () => ({ context: () => serverContext({ projectsPath: projects, setupPath, baseEndPoint: "/api/" }, root), portFree: async () => true, onSwitch: "" });
+    let fail = false;
+    const app = new MonitApp(src, CLASSIC, () => { }, async (text) => { shown.push(text); if (fail) throw new Error("gone"); });
+    const s = new Screen(100, 30), show = () => { app.draw(s); return s.text().join("\n"); };
+    const type = (text: string) => { for (const ch of text) app.handle(key(ch, { ch })); };
+    const settled = async () => { for (let i = 0; i < 200 && app.form; i++) await new Promise(r => setTimeout(r, 10)); };
+    await app.refresh();
+    app.handle(key("5", { ch: "5" }));
+    app.handle(key("f7"));
+    assert.match(show(), /New project/);
+
+    // The console's own keys are letters here.
+    type("q1shop?");
+    assert.equal(app.quit, false);
+    assert.equal(app.screen, 4);
+    assert.match(show(), /q1shop\?/);
+    app.handle(key("f2"));
+    assert.equal(fs.readdirSync(projects).length, 0);
+    assert.match(show(), /✗ /);
+    app.handle(key("u", { ctrl: true }));
+    type("shop");
+
+    app.handle(key("escape"));
+    assert.match(show(), /Leave without creating/);
+    app.handle(key("enter"));
+    assert.ok(app.form, "Stay is the default");
+
+    app.handle(key("f2"));
+    assert.match(show(), /shop → .*node\/shop/);
+    app.handle(key("escape"));
+    assert.equal(fs.readdirSync(projects).length, 0, "nothing is written before the confirmation");
+    app.handle(key("f2"));
+    app.handle(key("enter"));
+    await settled();
+    assert.equal(app.form, null);
+    assert.equal(shown.length, 1);
+    const token = /"token": "([0-9a-f]{64})"/.exec(shown[0])![1];
+    assert.ok(!fs.readFileSync(path.join(projects, "shop.json"), "utf-8").includes(token));
+    await new Promise(r => setTimeout(r, 20));
+    assert.match(show(), /✓ shop is made/);
+    assert.ok(!show().includes(token));
+
+    // The terminal went away while it was shown: the project is there, and how to get a token is said.
+    fail = true;
+    app.handle(key("f7"));
+    type("blog");
+    app.handle(key("f2"));
+    app.handle(key("enter"));
+    await settled();
+    await new Promise(r => setTimeout(r, 20));
+    assert.ok(fs.existsSync(path.join(projects, "blog.json")));
+    assert.match(show(), /blog is made, but its deploy\.json couldn't be shown/);
+
+    app.handle(key("f7"));
+    app.handle(key("f10"));
+    assert.equal(app.form, null, "nothing typed: it just closes");
+    assert.equal(app.quit, false);
 });

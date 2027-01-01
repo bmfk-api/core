@@ -55,13 +55,16 @@ test("unit: ids, sandbox, restart and boot; paths that need quoting are refused"
         "WorkingDirectory=/var/node/shop/blue",
         "ExecStart=/usr/bin/node --enable-source-maps /var/node/shop/blue/bin/Main.js",
         "Environment=BMFK_UNIT=bmfk-shop-blue.service", 'Environment="TZ=UTC"',
-        "Restart=always", "MemoryHigh=768M", "MemoryMax=1G", "IOAccounting=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=read-only",
+        "Restart=always", "MemoryHigh=768M", "MemoryMax=1G", "IOAccounting=yes", "NoNewPrivileges=yes", "PrivateUsers=yes", "ProtectSystem=strict", "ProtectHome=read-only",
         "ReadWritePaths=-/var/node/shop/blue -/home/deploy/.bmfk/shop",
         "WantedBy=default.target",
     ]) assert.ok(text!.split("\n").includes(line), line);
 
     const open = renderUnit(spec({ settings: { sandbox: false }, sourceMaps: false })).text!;
     assert.ok(!open.includes("ProtectSystem"));
+    assert.ok(!open.includes("PrivateUsers"));
+    // The deployer's own unit: in a user namespace its sudo (nginx) wouldn't work.
+    assert.ok(!renderUnit(spec({ deployer: true })).text!.includes("PrivateUsers"));
     assert.ok(open.includes("NoNewPrivileges=yes"));
     assert.ok(open.includes("ExecStart=/usr/bin/node /var/node/shop/blue/bin/Main.js"));
 
@@ -70,7 +73,7 @@ test("unit: ids, sandbox, restart and boot; paths that need quoting are refused"
     assert.ok(renderUnit(spec({ workingDirectory: "relative/dir" })).problems);
 });
 
-const SANDBOX = /^(NoNewPrivileges|PrivateTmp|ProtectSystem|ProtectHome|TemporaryFileSystem|BindPaths|BindReadOnlyPaths|ReadWritePaths)=/;
+const SANDBOX = /^(NoNewPrivileges|PrivateUsers|PrivateTmp|ProtectSystem|ProtectHome|TemporaryFileSystem|BindPaths|BindReadOnlyPaths|ReadWritePaths)=/;
 const sandboxOf = (text: string) => text.split("\n").filter(l => SANDBOX.test(l));
 
 test("unit with isolate: the process has its own code and data, everything else of the user's is empty", () => {
@@ -78,7 +81,7 @@ test("unit with isolate: the process has its own code and data, everything else 
     const hide = ["/var/node", "/var/node/private", "/etc/node-secrets", "/home/deploy/.bmfk/deployer/projects", "/home/deploy", "/", "/var/node/shop/blue"];
     const readable = ["/etc/node-secrets/shop-blue.json", "/home/deploy/.bmfk/shop/secrets-blue.json", "/srv/public.json"];
     assert.deepEqual(sandboxOf(renderUnit(spec({ settings: { isolate: true }, hide, readable })).text!), [
-        "NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectSystem=strict",
+        "NoNewPrivileges=yes", "PrivateUsers=yes", "PrivateTmp=yes", "ProtectSystem=strict",
         "ProtectHome=tmpfs",                       // /home, /root and /run/user, with the user's systemd and D-Bus sockets
         "TemporaryFileSystem=/var/node:ro",
         "TemporaryFileSystem=/etc/node-secrets:ro",
@@ -88,7 +91,7 @@ test("unit with isolate: the process has its own code and data, everything else 
 
     // A home folder that isn't in /home, and a node installed in it.
     const node = "/var/lib/deploy/.nvm/versions/node/v24.1.0/bin/node";
-    assert.deepEqual(sandboxOf(renderUnit(spec({ settings: { isolate: true }, node, dataDir: "/var/lib/deploy/.bmfk/shop", hide: ["/var/node", "/var/lib/deploy/.bmfk", "/var/lib/deploy"] })).text!).slice(3), [
+    assert.deepEqual(sandboxOf(renderUnit(spec({ settings: { isolate: true }, node, dataDir: "/var/lib/deploy/.bmfk/shop", hide: ["/var/node", "/var/lib/deploy/.bmfk", "/var/lib/deploy"] })).text!).slice(4), [
         "ProtectHome=tmpfs", "TemporaryFileSystem=/var/node:ro", "TemporaryFileSystem=/var/lib/deploy:ro",
         "BindPaths=-/var/node/shop/blue -/var/lib/deploy/.bmfk/shop", `BindReadOnlyPaths=-${node}`,
     ]);
@@ -161,6 +164,15 @@ test("SystemdRunner: a process that crashes right after the restart fails the de
     const steady = new SystemdRunner({ unitDir, node: "/usr/bin/node", settleMs: 5, platform: "linux",
         systemctl: async (args) => args[0] === "show" ? "ActiveState=active\nSubState=running\nMainPID=42\n" : "" });
     assert.equal(await steady.start({ name: "shop" } as any, { name: "shop", project: "shop", slot: null, destination: fakeProject() }), null);
+});
+
+test("SystemdRunner: a sandbox that systemd can't set up is named in the deploy's answer", async () => {
+    const start = async (status: number) => (await new SystemdRunner({ unitDir: fs.mkdtempSync(path.join(os.tmpdir(), "units-")), node: "/usr/bin/node", settleMs: 5, platform: "linux",
+        systemctl: async (args) => args[0] === "show" ? `ActiveState=activating\nSubState=auto-restart\nMainPID=0\nExecMainStatus=${status}\n` : "" })
+        .start({ name: "shop" } as any, { name: "shop", project: "shop", slot: null, destination: fakeProject() }))!.details!;
+    assert.match(String(await start(226)), /226\/NAMESPACE: systemd couldn't set up the sandbox.*bmfk ps startup.*bmfk ps log shop/);
+    assert.match(String(await start(217)), /217\/USER/);
+    assert.doesNotMatch(String(await start(1)), /sandbox/);
 });
 
 test("SystemdRunner: refused off Linux and with bad settings, before anything is written", async () => {

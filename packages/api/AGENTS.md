@@ -79,6 +79,9 @@ Initializer([new LogService(logs), new APIService(getDefaultOptions({
 - `npx bmfk wizards` — every interactive wizard (project config, access file, deployer setup).
 - `npx bmfk deploy` — build and upload the project (reads `deploy.json`); `npx bmfk deploy-key deploy.json` makes
   its signing key.
+- `bmfk ps monit` — the server's console for a person (a full-screen terminal UI, not for scripts: use `bmfk ps list`);
+  its Projects screen has a form for a new project and for changing one. Don't ask for the config values or the token
+  typed there.
 - `npx bmfk project init [--db mysql]` — a new service: `src/Main.ts` wired up (logs, API, interceptor, database),
   `src/Config.ts` with deployer placeholders, an example endpoint, `.env`. Use it instead of writing the setup by hand;
   it never overwrites a file.

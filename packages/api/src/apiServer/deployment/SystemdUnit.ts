@@ -151,6 +151,10 @@ export function renderUnit(spec: IUnitSpec): { text?: string; problems?: string[
         "IOAccounting=yes",
         ...(spec.deployer ? [] : ["NoNewPrivileges=yes"]),
         ...(sandboxed(spec) ? [
+            // A user's systemd may mount nothing without a user namespace. From 254 on it makes one by itself; before, it
+            // silently starts the process without the sandbox, or not at all (226/NAMESPACE) when folders are hidden.
+            // Written out, it also fails the start where the kernel has no user namespaces, on every version.
+            "PrivateUsers=yes",
             "PrivateTmp=yes",
             "ProtectSystem=strict",
             // "-": a missing folder doesn't stop the start.

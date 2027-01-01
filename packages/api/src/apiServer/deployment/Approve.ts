@@ -11,6 +11,7 @@ import { projectBoundsProblems } from "./DeployBounds";
 import { DeployLog } from "./DeployLog";
 import { IProposal, Proposals } from "./Proposals";
 import { findDeployer } from "./DeployerInit";
+import { deployerDirs } from "./ProjectFiles";
 import { askHidden, askEnrollMinutes } from "./HashPassword";
 import { enrollUntil } from "../helper/EnrollWindow";
 import { palette, fmtDate } from "./cliCommon";
@@ -65,7 +66,7 @@ export async function Approve(folder?: string): Promise<void> {
         process.exit(1);
     }
     const setupFile = path.join(deployer.setupPath, "setup.json");
-    const deployerDirs = [deployer.projectsPath, deployer.setupPath, path.resolve(folder ?? ".")];
+    const ownDirs = deployerDirs(deployer, path.resolve(folder ?? "."));
     const proposals = new Proposals(path.join(deployer.projectsPath, ".pending"));
     const journal = new DeployLog(path.join(deployer.projectsPath, ".audit"));
 
@@ -123,7 +124,7 @@ export async function Approve(folder?: string): Promise<void> {
                 console.log(`    ${k.padEnd(12)} ${current ? `${was} → ` : ""}${shown}`);
             }
         }
-        const problems = await proposalProblems(p, setup, deployer.projectsPath, deployerDirs);
+        const problems = await proposalProblems(p, setup, deployer.projectsPath, ownDirs);
         for (const x of problems) console.log(red(`  ✗ ${x}`));
         const own = p.by === login;
         if (own) console.log(yellow("  ! your own proposal — someone else with can_approve has to decide on it"));

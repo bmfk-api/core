@@ -7,6 +7,8 @@
 //   Deploys    the deployer's journal: who deployed, switched, rolled back or restored what, and when.
 //   Alerts     open alerts of every running app, and the recent ones.
 //   Backups    each project's deploy backups (to look at; a restore goes through the deployer: signed and logged).
+//   Projects   the deployer's projects; F7 — a form for a new one (NewProject.ts), F4 — the chosen one in the same form
+//              (EditProject.ts).
 //
 // systemd processes of this user only; no network port, no dependencies (a small renderer of its own in ./tui).
 
@@ -18,9 +20,14 @@ import { userManagerEnv } from "./SystemdRunner";
 import { IControlMetrics, IControlPing, IControlReady, LOG_LEVEL_NAMES } from "../control/Control";
 import type { IAlert, IAlertFeed } from "../alerts/Alerts";
 import { DeployLog, IDeployEvent } from "./DeployLog";
-import { findDeployer } from "./DeployerInit";
+import { findDeployer, portFree } from "./DeployerInit";
+import { NewProject } from "./NewProject";
+import { EditProject, IEditServer } from "./EditProject";
+import { IProjectServer } from "./ProjectForm";
+import { cannotAddProjects, openProject, projectConfigs, serverContext } from "./ProjectFiles";
+import { NginxHelper } from "./NginxHelper";
 import { BackupManager, IBackupInfo, MAX_BACKUPS } from "./BackupManager";
-import { projectNameProblem } from "./ConfigRules";
+import { oldProjectFormat, projectNameProblem } from "./ConfigRules";
 import { fmtDate, fmtMs, fmtSize } from "./cliCommon";
 import {
     IPsDeps, IPsRow, ISysInfo, IUnitState, buildRows, cpuPercent, fmtBytes, formatJournalLine, journalArgs, metricsCells,
@@ -33,6 +40,7 @@ import {
     CLASSIC, MONO, IDialog, IRect, ITheme, ListState, LogState, columns, dialogKey, dialogMouse, drawDialog, drawFrame,
     drawKeyBar, drawList, drawMenu, innerOf, inside,
 } from "./tui/Widgets";
+import { wrap } from "./tui/Form";
 
 type Ink = ITheme["ink"];
 
@@ -83,7 +91,21 @@ const resultText = (r: string, c: Ink) => r === "ok" || r === "accepted" ? c.gre
 
 export interface IBackupProject { project: string; bluegreen: boolean; active: string | null; root: string; enabled: boolean; backups: IBackupInfo[] }
 
+/** A project as its config has it. No values, no token. `problem`: why the deployer doesn't use the file. */
+export interface IProjectRow {
+    /** The config's name in the projects folder. */
+    file: string;
+    project: string; description: string; destination: string; runner: string; bluegreen: boolean; active: string | null;
+    domain: string; deployers: string[]; reviewers: string[]; problem?: string;
+}
+
 export interface IMonitSource {
+    /** The deployer's projects — or why there are none to show. */
+    projects(): IProjectRow[] | string;
+    /** What the form for a new project needs — or why there can't be one here. */
+    newProject(): IProjectServer | string;
+    /** The same for changing one that exists, by the name of its file. */
+    editProject(file: string): IEditServer | string;
     units(): IUnitInfo[];
     states(units: IUnitInfo[]): Promise<Map<string, IUnitState>>;
     ask: IPsDeps["ask"];
@@ -124,10 +146,41 @@ export async function readBackups(projectsPath: string, sizes?: string): Promise
     return out;
 }
 
+/** The projects in a deployer's projects folder, as their configs have them: no values, no tokens. */
+export function readProjects(projectsPath: string): IProjectRow[] | string {
+    let configs: ReturnType<typeof projectConfigs>;
+    try { configs = projectConfigs(projectsPath); }
+    catch (e: any) { return `Can't read ${projectsPath} (${e?.code ?? e?.message}). ${NO_DEPLOYER}`; }
+    const s = (v: unknown) => typeof v === "string" ? v : "";
+    const logins = (v: unknown) => Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+    return configs.map(({ file, cfg }) => {
+        const bluegreen = !!(cfg?.bluegreen?.blue_config && cfg?.bluegreen?.green_config), name = projectNameProblem(cfg?.name);
+        let active: string | null = null;
+        if (bluegreen && !name) try { active = JSON.parse(fs.readFileSync(path.join(projectsPath, cfg.name + "_state_.json"), "utf-8"))?.active || null; } catch { }
+        const problem = !cfg ? "the file can't be read: not valid JSON, or no access" : name ?? oldProjectFormat(cfg);
+        return { file, project: s(cfg?.name) || file, description: s(cfg?.description), destination: s(cfg?.destination), runner: s(cfg?.runner), bluegreen, active,
+            domain: s(cfg?.nginx?.domain), deployers: logins(cfg?.deployers), reviewers: logins(cfg?.reviewers), ...(problem ? { problem } : {}) };
+    });
+}
+
 export function monitSource(d: IPsDeps): IMonitSource {
     const deployer = findDeployer(process.cwd());
     const auditDir = deployer ? path.join(deployer.projectsPath, ".audit") : null;
     const journal = auditDir ? new DeployLog(auditDir) : null;
+    // What a form for a project needs; `file`: the project that is being changed.
+    const projectServer = (file?: string): IProjectServer | string => {
+        if (!deployer) return NO_DEPLOYER;
+        const no = cannotAddProjects(deployer.projectsPath);
+        if (no) return no;
+        const { setup, setupFile } = serverContext(deployer);
+        if (!setup) return `Can't read ${setupFile}: projects are checked against it. Make or fix it: npx bmfk setup-config`;
+        const nginx = setup.nginx_dirs?.[0];
+        return {
+            context: () => serverContext(deployer, process.cwd(), file), portFree,
+            // As in the hub: root's helper reloads nginx itself.
+            onSwitch: (!nginx || NginxHelper.writable(nginx)) && setup.switch_commands?.[0] || "",
+        };
+    };
     return {
         units: () => listUnits(d.unitDir),
         states: (units) => unitStates(d.systemctl, units),
@@ -157,28 +210,49 @@ export function monitSource(d: IPsDeps): IMonitSource {
             return journal.list({ limit: 500 }).events;
         },
         backups: async (sizes) => deployer ? readBackups(deployer.projectsPath, sizes) : NO_DEPLOYER,
+        projects: () => deployer ? readProjects(deployer.projectsPath) : NO_DEPLOYER,
+        newProject: () => projectServer(),
+        editProject: (file) => {
+            const server = projectServer(file);
+            return typeof server === "string" ? server : { ...server, project: openProject(deployer!.projectsPath, file) };
+        },
     };
 }
 
 // ---- the application --------------------------------------------------------------------------
 
-const SCREENS = ["~P~rocesses", "~D~eploys", "~A~lerts", "~B~ackups"];
-const HOT = ["p", "d", "a", "b"];
+const SCREENS = ["~P~rocesses", "~D~eploys", "~A~lerts", "~B~ackups", "Pro~j~ects"];
+const HOT = ["p", "d", "a", "b", "j"];
+const PROJECTS = 4;
 
 interface IAlertRow { name: string; alert: IAlert; open: boolean }
 interface IBackupRow { p: IBackupProject; b: IBackupInfo | null }
 
 const HELP = [
     "F1 or ?         this help",
-    "1–4, Alt+letter  the screens (or a click on the menu line); F9 the next one",
+    "1–5, Alt+letter  the screens (or a click on the menu line); F9 the next one",
     "↑↓ PgUp PgDn    move; Home/End to the first/last; the wheel scrolls what it is over",
     "Tab             processes: the list ⇄ the log (End: follow the log again)",
     "F2 log level · F3 log only · F4 errors only · F5 restart · F6 stop/start",
-    "F5 reload the deploys, alerts or backups · F3 backup sizes",
+    "F5 reload the deploys, alerts, backups or projects · F3 backup sizes",
+    "F4 or Enter projects: change the chosen one, in a form · F7 a new one",
     "F10 or q        quit",
     "",
     "Esc then a digit is an F key, for terminals that keep them (macOS Terminal).",
     "Shift+drag selects text while the mouse is on.",
+];
+
+const FORM_HELP = [
+    "Tab, Enter, ↑↓   the next or previous field",
+    "PgUp PgDn        the pages (or a click on them)",
+    "Space            tick, or the next option; ←→ the options",
+    "F2               create or save: what is wrong is said at its field",
+    "F4               show or hide the values",
+    "F8               remove the line of NAME = value",
+    "Esc or F10       leave the form",
+    "",
+    "Paste works as usual (Ctrl+Shift+V or Cmd+V). Ctrl+U clears the text before the cursor.",
+    "Nothing is written until you confirm after F2.",
 ];
 
 export class MonitApp {
@@ -192,7 +266,12 @@ export class MonitApp {
     units: IUnitInfo[] = [];
     readonly procs = new ListState();
     readonly log = new LogState(LOG_LINES);
-    readonly tables = [new ListState(), new ListState(), new ListState()];   // deploys, alerts, backups
+    readonly tables = [new ListState(), new ListState(), new ListState(), new ListState()];   // deploys, alerts, backups, projects
+    /** The form for a project, a new one or the one being changed, while it is open. */
+    form: NewProject | EditProject | null = null;
+    private writing = false;
+    private size = { cols: 80, rows: 24 };
+    private projects: IProjectRow[] | string | null = null;
     private reading = { at: 0, states: new Map<string, IUnitState>() };
     private cpu = new Map<string, number>();
     private hist = new Map<string, { cpu: number[], mem: number[] }>();
@@ -207,7 +286,8 @@ export class MonitApp {
     private again = false;
     private at: { menu: IRect[], keys: IRect[], list?: IRect, log?: IRect, table?: IRect } = { menu: [], keys: [] };
 
-    constructor(private src: IMonitSource, private t: ITheme, private changed: () => void) { }
+    /** `show`: prints a text on the plain terminal, to be copied, and comes back when it was read. */
+    constructor(private src: IMonitSource, private t: ITheme, private changed: () => void, private show: (text: string) => Promise<void> = async () => { }) { }
 
     current(): IUnitInfo | undefined { return this.units[Math.min(this.procs.selected, Math.max(0, this.units.length - 1))]; }
     private label(u: IUnitInfo) { return u.slot ? `${u.project} ${u.slot}` : u.name; }
@@ -278,6 +358,7 @@ export class MonitApp {
         }
         if (this.screen === 2 && (!this.alerts || now - this.alerts.at > 5_000)) this.alerts = { at: now, rows: await this.loadAlerts() };
         if (this.screen === 3 && (!this.backups || now - this.backups.at > 30_000)) this.backups = { at: now, data: await this.src.backups(this.sizesFor) };
+        if (this.screen === PROJECTS) this.projects = this.src.projects();
         this.follow();
     }
 
@@ -301,6 +382,7 @@ export class MonitApp {
 
     draw(s: Screen) {
         const t = this.t, ink = t.ink;
+        this.size = { cols: s.cols, rows: s.rows };
         s.fill(0, 0, s.cols, s.rows, t.panel);
         const rows = buildRows(this.units, this.reading.states, this.src.uptime(), this.cpu);
         const sys = this.src.sys();
@@ -311,7 +393,11 @@ export class MonitApp {
         if (this.screen === 0) this.drawProcesses(s, body, rows);
         else if (this.screen === 1) this.drawDeploys(s, body);
         else if (this.screen === 2) this.drawAlerts(s, body);
-        else this.drawBackups(s, body);
+        else if (this.screen === 3) this.drawBackups(s, body);
+        else if (this.form) {
+            drawFrame(s, body, this.formTitle(), t, true);
+            this.form.form.draw(s, innerOf(body), t);
+        } else this.drawProjects(s, body);
         s.fill(0, s.rows - 2, s.cols, 1, t.status);
         s.put(1, s.rows - 2, this.message || ink.dim(this.hint()), t.status, s.cols - 2);
         this.at.keys = drawKeyBar(s, s.rows - 1, this.keyLabels(), t);
@@ -319,13 +405,16 @@ export class MonitApp {
     }
 
     private hint(): string {
+        if (this.form) return `Tab: the next field · PgDn: the next page · F2: ${this.form instanceof EditProject ? "save" : "create"} · Esc: leave`;
         if (this.screen === 0) return this.units.length ? "Tab: list ⇄ log · F1 help" : "";
         return "↑↓ to choose · F1 help";
     }
 
     private keyLabels(): string[] {
+        if (this.form) return ["Help", this.form instanceof EditProject ? "Save" : "Create", "", "Values", "", "", "", "DelRow", "", "Leave"];
         const run = this.reading.states.get(this.current()?.unit ?? "")?.activeState === "active";
         switch (this.screen) {
+            case PROJECTS: return ["Help", "", "", this.rowCount() ? "Edit" : "", "Reload", "", "New", "", "Next", "Quit"];
             case 0: return ["Help", "Level", this.logOnly ? "Panels" : "Log", this.errorsOnly ? "AllLog" : "Errors", "Restrt", run ? "Stop" : "Start", "", "", "Next", "Quit"];
             case 3: return ["Help", "", "Sizes", "", "Reload", "", "", "", "Next", "Quit"];
             default: return ["Help", "", "", "", "Reload", "", "", "", "Next", "Quit"];
@@ -464,24 +553,122 @@ export class MonitApp {
             }, typeof data === "string" ? data : data ? "No projects." : "Reading the backups…");
     }
 
+    private drawProjects(s: Screen, b: IRect) {
+        const ink = this.t.ink, rows = Array.isArray(this.projects) ? this.projects : [];
+        // What runs is known of systemd's processes only.
+        const state = (p: IProjectRow): string => {
+            if (p.problem) return ink.red("✗ not used");
+            if (p.runner !== "systemd") return ink.dim("—");
+            const units = this.units.filter(u => u.project === p.project);
+            if (!units.length) return ink.dim("not deployed");
+            const up = units.filter(u => this.reading.states.get(u.unit)?.activeState === "active").length;
+            return up ? ink.green(units.length > 1 ? `online ${up}/${units.length}` : "online") : ink.red("stopped");
+        };
+        const clean = (v: string) => sanitizeTerminal(v) || "—";
+        this.drawTable(s, b, "Projects", ["project", "state", "runner", "live", "deployers", "folder"], [20, 12, 8, 6, 18, -1], [], [3, 4, 2],
+            rows.map(p => [clean(p.project), state(p), clean(p.runner), p.bluegreen ? p.active ?? "—" : "", clean(p.deployers.join(", ")), clean(p.destination)]),
+            this.tables[3], (i) => {
+                const p = rows[i];
+                if (!p) return [];
+                return [
+                    ...(p.problem ? [ink.red(`✗ ${sanitizeTerminal(p.problem)}`)] : []),
+                    `${clean(p.project)}${p.description && p.description !== p.project ? " · " + clean(p.description) : ""}${p.domain ? " · " + clean(p.domain) : ""}`,
+                    `${p.bluegreen ? `blue-green, live: ${p.active ?? "—"}` : "one folder"} · ${clean(p.destination)}`,
+                    `deployed by ${p.deployers.length ? clean(p.deployers.join(", ")) : ink.yellow("nobody: no deployers listed")}${p.reviewers.length ? ` · approved by ${clean(p.reviewers.join(", "))}` : ""}`,
+                ];
+            }, typeof this.projects === "string" ? this.projects : this.projects ? "No projects yet. F7: a new one." : "Reading the projects…");
+    }
+
+    // ---- a project in the form: a new one, or one that exists ----
+
+    private openForm(file?: string) {
+        const no = (text: string) => { this.message = this.t.ink.red(sanitizeTerminal(text)); };
+        try {
+            if (file === undefined) {
+                const server = this.src.newProject();
+                if (typeof server === "string") return no(server);
+                this.form = new NewProject(server, this.changed);
+            } else {
+                const server = this.src.editProject(file);
+                if (typeof server === "string") return no(server);
+                this.form = new EditProject(server, this.changed);
+            }
+        } catch (e: any) { no(String(e?.message ?? e)); }
+    }
+
+    private formTitle() { return this.form instanceof EditProject ? `Project ${sanitizeTerminal(this.form.name)}` : "New project"; }
+
+    private formKey(e: TInputEvent) {
+        const p = this.form!, edit = p instanceof EditProject, title = this.formTitle();
+        if (this.writing) return;
+        const what = p.form.handle(e);
+        if (what === "help") this.dialog = { title, lines: FORM_HELP, buttons: ["OK"], focus: 0, done: () => { this.dialog = null; } };
+        else if (what === "cancel") {
+            if (!p.form.changed) { this.form = null; return; }
+            this.dialog = { title: "Leave the form", lines: [edit ? "Leave without saving the changes?" : "Leave without creating the project?", "What you typed is not kept."], buttons: ["Leave", "Stay"], focus: 1, danger: true,
+                done: (b) => { this.dialog = null; if (b === 0) this.form = null; } };
+        } else if (what === "submit") {
+            try { if (!p.ready()) return; }
+            catch (err: any) { p.form.message = String(err?.message ?? err); return; }
+            const fit = (l: string) => wrap(sanitizeTerminal(l), Math.max(20, this.size.cols - 10)).map((x, i) => i ? "  " + x : x);
+            const after = fit(edit ? "Who may deploy and review counts at once, the rest with the next deploy." : "Then deploy.json is shown, once: it has the project's token.");
+            // The buttons stay on the screen, however much there is to say.
+            const all = p.summary().flatMap(fit), room = Math.max(1, this.size.rows - 8 - after.length);
+            const lines = all.length > room ? [...all.slice(0, room - 1), `… and ${all.length - room + 1} more lines: a larger terminal shows them`] : all;
+            this.dialog = { title, lines: [...lines, "", ...after], buttons: [edit ? "Save" : "Create", "Back"], focus: 0,
+                done: (b) => { this.dialog = null; if (b === 0) void this.write(p); } };
+        }
+    }
+
+    private async write(p: NewProject | EditProject) {
+        const ink = this.t.ink, why = (e: any) => sanitizeTerminal(String(e?.message ?? e)), name = p.form.str("name");
+        this.writing = true;
+        try {
+            if (p instanceof EditProject) {
+                await p.save();
+                this.form = null;
+                this.message = ink.green(`✓ ${name} is changed`) + " — deploy it for the rest to count";
+            } else {
+                const text = await p.create();
+                this.form = null;
+                try { await this.show(text); this.message = ink.green(`✓ ${name} is made`); }
+                catch (e: any) { this.message = ink.red(`${name} is made, but its deploy.json couldn't be shown (${why(e)}): npx bmfk project-token makes a new token`); }
+            }
+        } catch (e: any) { p.form.message = why(e); }
+        this.writing = false;
+        await this.refresh(); this.changed();
+    }
+
     // ---- input ----
 
     handle(e: TInputEvent): void {
         if (this.dialog) {
-            if (e.type === "key") dialogKey(this.dialog, e); else dialogMouse(this.dialog, e);
+            if (e.type === "key") dialogKey(this.dialog, e); else if (e.type === "mouse") dialogMouse(this.dialog, e);
             return;
         }
+        if (this.form) {
+            // The bar of F keys is the console's; the rest is the form's, letters and digits too.
+            const k = e.type === "mouse" && e.action === "down" && e.button === 0 ? this.at.keys.findIndex(r => inside(r, e.x, e.y)) : -1;
+            return this.formKey(k >= 0 ? { type: "key", name: `f${k + 1}` } : e);
+        }
+        if (e.type === "paste") return;
         if (e.type === "mouse") return this.mouse(e);
         this.message = "";
         if (e.ctrl && e.name === "c" || e.name === "f10" || e.name === "q" && !e.alt) { this.quit = true; return; }
         if (e.name === "f1" || e.ch === "?") return this.help();
         if (e.name === "f9") return this.go((this.screen + 1) % SCREENS.length);
         if (e.alt && HOT.includes(e.name)) return this.go(HOT.indexOf(e.name));
-        if (!e.alt && /^[1-4]$/.test(e.ch ?? "")) return this.go(Number(e.ch) - 1);
+        if (!e.alt && /^[1-5]$/.test(e.ch ?? "")) return this.go(Number(e.ch) - 1);
         if (this.screen === 0) return this.processKey(e);
         const st = this.tables[this.screen - 1];
         if (st.key(e, this.rowCount(), this.at.table?.h ?? 10)) return;
         if (e.name === "f5") { this.reload(); return; }
+        if (this.screen === PROJECTS && e.name === "f7") return this.openForm();
+        if (this.screen === PROJECTS && (e.name === "f4" || e.name === "enter")) {
+            const p = Array.isArray(this.projects) ? this.projects[st.selected] : undefined;
+            if (p) this.openForm(p.file);
+            return;
+        }
         if (this.screen === 3 && e.name === "f3") {
             const r = this.backupRows()[st.selected];
             if (r?.b) { this.sizesFor = r.p.project; this.message = this.t.ink.dim(`counting the sizes of ${r.p.project}…`); this.reload(); }
@@ -492,6 +679,7 @@ export class MonitApp {
         if (this.screen === 1) return Array.isArray(this.deploys?.events) ? this.deploys!.events.length : 0;
         if (this.screen === 2) return this.alerts?.rows.length ?? 0;
         if (this.screen === 3) return this.backupRows().length;
+        if (this.screen === PROJECTS) return Array.isArray(this.projects) ? this.projects.length : 0;
         return this.units.length;
     }
 
@@ -619,7 +807,22 @@ export async function Monit(d: IPsDeps): Promise<number> {
     };
     // Log lines come in bursts: one frame for a burst.
     const soon = () => { if (!timer) timer = setTimeout(draw, 30); };
-    const app = new MonitApp(monitSource(d), theme, soon);
+    const app = new MonitApp(monitSource(d), theme, soon, async (text) => {
+        // Out of the full screen: there text is selected and copied as in any shell, without frames in it.
+        term.stop();
+        try {
+            process.stdout.write(`\n${text}\nCopy it, then press Enter to go back to the console. `);
+            await new Promise<void>(res => {
+                const input = process.stdin;
+                const back = () => { input.off("data", back); input.off("end", back); input.pause(); res(); };
+                input.on("data", back); input.on("end", back);
+                input.resume();
+            });
+        } finally {
+            term.start();
+            screen.resize(term.cols, term.rows);
+        }
+    });
     const term = new Terminal(process.stdout, process.stdin, {
         event: (e) => {
             app.handle(e);

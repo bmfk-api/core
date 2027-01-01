@@ -1,16 +1,13 @@
 import fs from "fs";
 import path from "path";
-import crypto from "crypto";
 import { stdin as input } from "process";
-import { PasswordHash } from "../helper/PasswordHash";
-import { Validator } from "../helper/Validator";
-import { PROJECT_CONFIG_MODEL, projectNameProblem } from "./ConfigService";
 import { askHidden } from "./HashPassword";
 import { palette } from "./cliCommon";
 import { ask, askValid, yes, list, tokens } from "./cliPrompt";
 import { findDeployer } from "./DeployerInit";
-import { defaultDestination, monitorUrlProblem, pickLogins } from "./ConfigRules";
-import { projectBoundsProblems } from "./DeployBounds";
+import { defaultDestination, deployUrlProblem, monitorUrlProblem, pickLogins, projectNameProblem, settingsProblems } from "./ConfigRules";
+import { IDraftContext, IDraftInput, checkDraft, chmodProblem, destinationProblem, emailsProblem, finishDraft, phonesProblem, withValues } from "./ProjectDraft";
+import { journalNewProject, serverContext } from "./ProjectFiles";
 import { IpAllowList } from "../helper/IpAllowList";
 
 /**
@@ -58,19 +55,14 @@ export async function ProjectConfigWizard(): Promise<void> {
         v => v === "service" || v === "static" ? null : "service or static") as "service" | "static";
     const service = kind === "service";
     const destination = await askValid("Destination folder on the server", defaultDestination(name, kind, setupDoc?.deploy_roots),
-        v => !path.isAbsolute(v) ? "must be an absolute path" : /^\/(var|etc|home|usr|opt|srv|tmp|root)?\/?$/.test(v) ? "pick a folder of its own, not a system folder" : null);
+        destinationProblem);
 
     section("Project token");
-    let plainToken: string | null = null;
-    let tokenHash: string;
-    if (await yes("Generate a new random token?", true)) {
-        plainToken = crypto.randomBytes(32).toString("hex");
-        tokenHash = await PasswordHash.hash(plainToken);
-    } else {
-        const existing = (await askHidden("Existing token (hidden): ")).trim();
-        if (!existing) { console.error(red("✗ A token is required.")); process.exit(1); }
-        if (existing.length < 32) console.log(yellow(`  ⚠ Short token (${existing.length} chars) — a generated one is safer.`));
-        tokenHash = await PasswordHash.hash(existing);
+    let existingToken: string | null = null;
+    if (!(await yes("Generate a new random token?", true))) {
+        existingToken = (await askHidden("Existing token (hidden): ")).trim();
+        if (!existingToken) { console.error(red("✗ A token is required.")); process.exit(1); }
+        if (existingToken.length < 32) console.log(yellow(`  ⚠ Short token (${existingToken.length} chars) — a generated one is safer.`));
     }
 
     section("Deploy steps");
@@ -83,16 +75,20 @@ export async function ProjectConfigWizard(): Promise<void> {
     const runner = !service ? "none"
         : await askValid("Run it with systemd (recommended) or pm2", "systemd", v => ["systemd", "pm2"].includes(v) ? null : "systemd or pm2");
     const isolate = runner === "systemd" && await yes("Isolate it (it can't read the other projects, the deployer or the home folder)", false);
+    const size = (k: "memory_max" | "memory_high", more = {}) => (v: string) => !v ? null : settingsProblems({ ...more, [k]: v })[0]?.replace(/^systemd\./, "") ?? null;
+    const memoryMax = runner === "systemd" ? await askValid("Memory limit, e.g. 1G: killed and restarted above it (empty = none)", "", size("memory_max")) : "";
+    const memoryHigh = runner === "systemd" ? await askValid("Soft memory limit, e.g. 800M: slowed down above it (empty = none)", "", size("memory_high", memoryMax ? { memory_max: memoryMax } : {})) : "";
     const pm2 = runner === "pm2";
     const pm2Attributes = pm2 ? tokens(await ask(`pm2 flags (quote values with spaces: --cron-restart "10 0 * * *")`, "")) : [];
-    const chmodRaw = await askValid("chmod for deployed files (empty = leave as unpacked)", "", v => !v || /^[0-7]{3,4}$/.test(v) ? null : "octal like 750");
-    const chmod = chmodRaw ? Number(chmodRaw) : 0;
-    if (chmodRaw && Number(chmodRaw.slice(-1)) & 4) console.log(yellow(`  ⚠ ${chmodRaw} lets every user on the server read the files.`));
+    const chmod = await askValid("chmod for deployed files (empty = leave as unpacked)", "", chmodProblem);
+    if (chmod && Number(chmod.slice(-1)) & 4) console.log(yellow(`  ⚠ ${chmod} lets every user on the server read the files.`));
 
     section("Notifications");
-    const email = list(await ask("Emails, comma-separated", ""));
-    const phone = list(await ask("Phones for SMS, comma-separated", ""));
-    const liveness = await askValid("Liveness URL checked after deploy (empty = none)", "", v => !v || /^https?:\/\/\S+$/.test(v) ? null : "must be an http(s) URL");
+    const email = list(await askValid("Emails, comma-separated", "", v => emailsProblem(list(v))));
+    const phone = list(await askValid("Phones for SMS, comma-separated", "", v => phonesProblem(list(v))));
+    const url = (v: string) => !v || /^https?:\/\/\S+$/.test(v) ? null : "must be an http(s) URL";
+    const liveness = await askValid("Liveness URL checked after deploy (empty = none)", "", url);
+    const readiness = runner === "none" ? "" : await askValid("Readiness URL (empty = none)", "", url);
     const monitorUrl = runner === "none" ? "" : await askValid("Monitor page the hub opens (e.g. https://api.example.com/api/sm/html; empty = none)", "", v => !v ? null : monitorUrlProblem(v));
 
     section("Config values — replace _{{key}}_ in the shipped files");
@@ -104,20 +100,8 @@ export async function ProjectConfigWizard(): Promise<void> {
         config[key] = await askHidden(`  value of ${key} (hidden): `);
     }
 
-    const cfg: Record<string, any> = {
-        name, destination, description, token: tokenHash,
-        unpack, ignoreDirectoryClean, backup, install, migrate, runner,
-        ...(omitDev ? { omitDev } : {}),
-        ...(isolate ? { systemd: { isolate } } : {}),
-        ...(pm2Attributes.length ? { pm2_attributes: pm2Attributes } : {}),
-        ...(chmod ? { chmod } : {}),
-        ...(email.length ? { email } : {}),
-        ...(phone.length ? { phone } : {}),
-        ...(liveness ? { liveness } : {}),
-        ...(monitorUrl ? { monitor_url: monitorUrl } : {}),
-        config,
-    };
-
+    let bluegreen: IDraftInput["bluegreen"] = null, nginx: IDraftInput["nginx"] = null, secrets: IDraftInput["secrets"] = { mode: "off" };
+    const slots = { blue: {} as Record<string, string>, green: {} as Record<string, string> };
     if (service) section("Blue-green");
     if (service && await yes("Deploy as two slots (blue/green) with zero-downtime switching?", false)) {
         const bluePort = await askValid("  blue slot port", "", v => /^\d{2,5}$/.test(v) ? null : "a port number");
@@ -125,14 +109,15 @@ export async function ProjectConfigWizard(): Promise<void> {
         // Root's nginx script reloads nginx by itself; the command is for a deployer that writes the configs on its own.
         const onSwitch = tokens(await ask("  command after each switch, one of switch_commands in the deployer's setup.json (empty = none)", setupDoc?.switch_commands?.[0] ?? ""));
         if (onSwitch.length && !path.isAbsolute(onSwitch[0])) console.log(yellow("  ⚠ Use an absolute path to the binary — the deployer runs it without a shell."));
-        cfg.bluegreen = { blue_config: { port: bluePort }, green_config: { port: greenPort }, ...(onSwitch.length ? { on_switch: onSwitch } : {}) };
+        bluegreen = { blueKeys: ["port"], greenKeys: ["port"], onSwitch };
+        slots.blue.port = bluePort; slots.green.port = greenPort;
     }
 
     section("nginx");
-    if (await yes("Let the deployer manage the nginx config of this project?", !!cfg.bluegreen)) {
-        const config_dir = await askValid("  nginx config folder (nginx includes <folder>/*.conf)", setupDoc?.nginx_dirs?.[0] ?? "/etc/nginx/node-projects", v => path.isAbsolute(v) ? null : "must be an absolute path");
+    if (await yes("Let the deployer manage the nginx config of this project?", !!bluegreen)) {
+        const configDir = await askValid("  nginx config folder (nginx includes <folder>/*.conf)", setupDoc?.nginx_dirs?.[0] ?? "/etc/nginx/node-projects", v => path.isAbsolute(v) ? null : "must be an absolute path");
         const domain = await ask("  domain", "");
-        cfg.nginx = { config_dir, ...(domain ? { domain } : {}) };
+        nginx = { configDir, domain };
     }
 
     section("Secrets file — keeps config values out of the deployed code");
@@ -140,18 +125,17 @@ export async function ProjectConfigWizard(): Promise<void> {
         const where = await ask("  folder (empty = secrets_dir from the deployer's setup.json, else the project's data folder, ~/.bmfk/<project>)", "");
         if (where && (!path.isAbsolute(where) || path.resolve(where).startsWith(path.resolve(destination) + path.sep)))
             console.log(yellow("  ⚠ The folder must be absolute and outside the deploy folder — the deployer will refuse this project as is."));
-        cfg.secrets = where ? { dir: where } : {};
+        secrets = where ? { mode: "dir", path: where } : { mode: "default" };
         if (pm2Attributes.some(a => /^--(uid|gid|user)(=|$)/.test(a)))
             console.log(yellow("  ⚠ The pm2 flags switch the user — the app couldn't read the secrets file; the deployer will refuse this project."));
     }
 
     section("Review — deploys wait for approval");
+    let reviewers: string[] = [], reviewMode = "any", reviewHours = 24;
     if (await yes("Require reviewers to approve each deploy?", false)) {
-        const reviewers = await choose("  reviewers (numbers or logins, comma-separated)", setupReviewers, "reviewers", "can_review");
-        const mode = (await askValid("  approval: any (one accept) / all (everyone)", "any", v => v === "any" || v === "all" ? null : "any or all"));
-        const ttlHours = Number(await askValid("  hours to decide", "24", v => /^\d+$/.test(v) && +v >= 1 && +v <= 168 ? null : "1–168"));
-        cfg.reviewers = reviewers;
-        cfg.review = { mode, ...(ttlHours !== 24 ? { ttl_hours: ttlHours } : {}) };
+        reviewers = await choose("  reviewers (numbers or logins, comma-separated)", setupReviewers, "reviewers", "can_review");
+        reviewMode = (await askValid("  approval: any (one accept) / all (everyone)", "any", v => v === "any" || v === "all" ? null : "any or all"));
+        reviewHours = Number(await askValid("  hours to decide", "24", v => /^\d+$/.test(v) && +v >= 1 && +v <= 168 ? null : "1–168"));
         if (setupDoc) {
             if (!/^https?:\/\/[^\s#]+$/.test(String(setupDoc.review_url ?? ""))) {
                 console.log(dim(`  The review page is <deployer address>${deployer!.baseEndPoint}review/html, as reviewers open it.`));
@@ -171,41 +155,34 @@ export async function ProjectConfigWizard(): Promise<void> {
     // Who and from where may deploy this project, on top of setup.json.
     section("Who may deploy it");
     const users = await choose("Deployers — nobody else may deploy it (numbers or logins, comma-separated)", setupDeployers, "deployers", "can_deploy");
-    cfg.deployers = users;
     const allowedIps = list(await askValid("Addresses that may deploy it, on top of setup.json allowed_ips (empty = those only)", "",
         v => list(v).length ? IpAllowList.build(list(v)).error ?? null : null));
-    if (allowedIps.length) cfg.allowed_ips = allowedIps;
-
-    // Where it may go: the deployer refuses a project outside the bounds of its setup.json.
-    if (setupDoc && deployer) {
-        const others = fs.readdirSync(deployer.projectsPath).filter(n => n.endsWith(".json"))
-            .map(n => { try { return JSON.parse(fs.readFileSync(path.join(deployer.projectsPath, n), "utf-8")); } catch { return null; } }).filter(c => c?.name);
-        const outside = projectBoundsProblems(cfg, setupDoc, others, [deployer.projectsPath, deployer.setupPath, process.cwd()]);
-        for (const o of outside) console.log(red(`  ✗ ${o}`));
-        if (outside.length && !(await yes("The deployer will refuse to deploy it as it is. Save anyway?", false))) process.exit(1);
-    }
-
-    // The same schema the deployer uses.
-    const errors = await Validator.validateStructure(PROJECT_CONFIG_MODEL, cfg);
-    if (errors && errors.length) {
-        console.error(red("\n✗ The config doesn't pass the deployer's validation:"));
-        for (const e of errors) console.error("  " + e);
-        process.exit(1);
-    }
 
     section("Deploy client (deploy.json for the project)");
-    let origin = "https://deployer.example.com";
-    try { if (setupDoc?.review_url) origin = new URL(setupDoc.review_url).origin; } catch { }
-    const host = await ask("  deployer upload URL", `${origin}${deployer?.baseEndPoint ?? "/api/"}pckg/add`);
-    const userChoices = users;
-    if (userChoices.length > 1) console.log(dim("  ") + userChoices.map((l, i) => `${i + 1}) ${l}`).join("   "));
-    const picked = await askValid("  deploy user login (number or login)", userChoices.length === 1 ? userChoices[0] : "",
-        v => !v ? null : pickLogins(v, userChoices).error ?? (list(v).length > 1 ? "one login" : null));
-    const username = picked ? pickLogins(picked, userChoices).logins[0] : "";
+    const ctx: IDraftContext = deployer ? { ...serverContext(deployer), setup: setupDoc } : { setup: null, others: [], deployerDirs: [], uploadUrl: "" };
+    const host = await askValid("  deployer upload URL", ctx.uploadUrl || `https://deployer.example.com${deployer?.baseEndPoint ?? "/api/"}pckg/add`, v => deployUrlProblem(v));
+    if (users.length > 1) console.log(dim("  ") + users.map((l, i) => `${i + 1}) ${l}`).join("   "));
+    const one = (v: string) => { const p = pickLogins(v, users); return p.error ?? (p.logins.length !== 1 ? "one login" : p.unknown.length ? "one of those who may deploy it" : null); };
+    const login = pickLogins(await askValid("  deploy user login (number or login)", users.length === 1 ? users[0] : "", one), users).logins[0];
 
-    const projectJson = JSON.stringify(cfg, null, 4);
+    // Checked as the hub's form is, and as the deployer will: where it may go, who may deploy it.
+    const draft = checkDraft({
+        name, description, kind, runner, destination, unpack, ignoreDirectoryClean, backup, install, omitDev, migrate, chmod,
+        configKeys: Object.keys(config), secrets, systemd: { isolate, memory_max: memoryMax, memory_high: memoryHigh }, pm2Attributes, bluegreen, nginx,
+        liveness, readiness, monitorUrl, emails: email, phones: phone, reviewers, reviewMode, reviewHours, deployers: users, allowedIps, host,
+    }, login, ctx);
+    for (const p of Object.values(draft.problems)) console.log(red(`  ✗ ${p}`));
+    if (Object.keys(draft.problems).length && !(await yes("The deployer will refuse to deploy it as it is. Save anyway?", false))) process.exit(1);
+
+    const made = await finishDraft(draft, existingToken ?? undefined);
+    if (made.errors.length) {
+        console.error(red("\n✗ The config doesn't pass the deployer's validation:"));
+        for (const e of made.errors) console.error("  " + e);
+        process.exit(1);
+    }
+    const projectJson = JSON.stringify(withValues(made.project, { config, ...slots }), null, 4);
     // No credentials: `bmfk deploy-key` adds the signing key (only signed requests are accepted by default).
-    const deployJson = JSON.stringify({ name, host, token: plainToken ?? "<the existing token>", username }, null, 4);
+    const deployJson = JSON.stringify({ ...made.deploy, ...(existingToken ? { token: "<the existing token>" } : {}) }, null, 4);
 
     console.log("");
     const save = async (what: string, content: string, def: string): Promise<string | null> => {
@@ -221,6 +198,7 @@ export async function ProjectConfigWizard(): Promise<void> {
         deployer ? path.join(deployer.projectsPath, `${name}.json`) : `${name}.json`);
     if (!saved || !deployer || path.dirname(saved) !== path.resolve(deployer.projectsPath))
         console.log(dim(`  → copy it to <projects_path>/${name}.json on the deployer; it is picked up without a restart.`));
+    else journalNewProject(deployer.projectsPath, name, "bmfk project-config");
     if (reviewUrl && setupFile) {
         const tmp = setupFile + ".tmp";
         fs.writeFileSync(tmp, JSON.stringify({ ...setupDoc, review_url: reviewUrl }, null, 4) + "\n", { encoding: "utf-8", mode: 0o600 });
@@ -229,7 +207,7 @@ export async function ProjectConfigWizard(): Promise<void> {
         console.log(green(`  ✓ review_url set in ${setupFile}`));
     }
     await save("deploy.json for the project", deployJson, "");
-    if (plainToken) console.log(yellow("  The token is shown only here and in deploy.json — the deployer keeps its hash. Keep deploy.json out of git."));
+    if (!existingToken) console.log(yellow("  The token is shown only here and in deploy.json — the deployer keeps its hash. Keep deploy.json out of git."));
     console.log(dim("  Then, on the machine you deploy from: npx bmfk deploy-key deploy.json — and on the deployer: npx bmfk setup-config → k (login + the printed public key)."));
-    if (cfg.reviewers) console.log(dim("  Reviewers must be setup.json users with can_review; the deployer says at startup if anything is missing."));
+    if (reviewers.length) console.log(dim("  Reviewers must be setup.json users with can_review; the deployer says at startup if anything is missing."));
 }

@@ -37,7 +37,9 @@ change of the `systemd` block applies with the next deploy.
   characters — is refused before anything is written, with the reason in the deploy's answer.
 - **The sandbox:** system and home folders read-only, a private `/tmp`, writable only the deploy folder and the
   project's data folder, `NoNewPrivileges`. It needs user namespaces; `npx bmfk ps startup` checks them and warns
-  when AppArmor restricts them. Turn it off (`"sandbox": false`) only where the kernel forbids them.
+  when AppArmor restricts them. Turn it off (`"sandbox": false`) only where the kernel forbids them. Files of other
+  users, root's too, are shown as owned by `nobody`. `npx bmfk ps show <name>` says whether the running process has the
+  sandbox: on systemd older than 254, a unit written before 1.8.0 runs without it until the next deploy.
 - **Same user.** The unit runs as the deployer's user, so it reads the [secrets file](/docs/deployer#keeping-secrets-out-of-the-deployed-code)
   the deployer wrote. No sudo is involved.
 - **Source maps.** A [bundled](/docs/deployer#bundling) project with a map is started with `--enable-source-maps`, as under pm2.
@@ -46,7 +48,8 @@ change of the `systemd` block applies with the next deploy.
 
 ### Isolation
 
-All projects of a deployer run as one user, so any of them could read the code, the data and the secrets of the others.
+The sandbox stops a project from *writing* outside its own folders; it can still *read* what the deployer's user can.
+All projects of a deployer run as that one user, so any of them could read the code, the data and the secrets of the others.
 `"isolate": true` ends that for a project: its process sees the system, its own code and its own data, and finds the rest
 empty.
 
@@ -102,7 +105,7 @@ Ids are kept in the units and don't change between deploys. A project name means
 
 ### bmfk ps monit
 
-The server's console in the terminal, in the manner of Midnight Commander: a menu line with four screens, blue
+The server's console in the terminal, in the manner of Midnight Commander: a menu line with five screens, blue
 panels, the F keys at the bottom; keyboard and mouse. It works over SSH and opens no port.
 
 | Screen | What it shows |
@@ -111,21 +114,65 @@ panels, the F keys at the bottom; keyboard and mouse. It works over SSH and open
 | Deploys | the deployer's journal: who deployed, switched, rolled back or restored what, when, from where; the chosen entry in full under it |
 | Alerts | open alerts of every running app, then the recent ones |
 | Backups | each project's deploy backups: version, slot, why, by whom, size (`F3`); a restore goes through the deployer — `bmfk restore` from where you deploy, signed and logged |
+| Projects | the deployer's projects: what runs, the live slot, the deployers, the folder, and why a config file is not used; `F4` changes the chosen one, `F7` makes a new one |
 
 | Key | |
 |---|---|
-| `1`–`4`, `Alt`+letter, `F9`, a click on the menu | the screens |
+| `1`–`5`, `Alt`+letter, `F9`, a click on the menu | the screens |
 | `↑↓` `PgUp` `PgDn` `Home` `End`, the wheel | move; the wheel scrolls what it is over |
 | `Tab` | the list ⇄ the log; reading back stops the log in place, `End` follows it again |
 | `F2` | the log level of the chosen process, until its next restart |
 | `F3` / `F4` | the log alone / errors only |
 | `F5` / `F6` | restart / stop or start — each asks first, `No` is the default; on the other screens `F5` reloads |
+| `F4` or `Enter` / `F7` | on Projects: the chosen project / a new one, in a form |
 | `F1`, `F10` or `q` | help, quit |
 
 In a terminal that keeps the F keys for itself (macOS Terminal), press `Esc` and then the digit, as in mc.
 `Shift`+drag selects text while the mouse is on. `NO_COLOR` turns the colours off. Text from logs, apps and the
 journal is cleaned of escape sequences before it is drawn, so a log line can't move the cursor or retitle the
 terminal.
+
+### A new project in the console
+
+`F7` on the Projects screen opens a form with the questions of the [hub's](/docs/hub) *New project*, on six pages: what
+it is, its process, config values, traffic (blue-green, nginx), deploy steps, access. It is for the deployer on this
+server, so run it as the deployer's user: `bmfk --as <user> ps monit`.
+
+- **Checked as you type**, by the rules the deployer itself applies: the folder inside `deploy_roots`, a free name, logins
+  that may deploy. What is wrong is said under its field. A port that another project has, or that something listens on,
+  is a warning.
+- **The config values are typed here**, hidden until `F4`. They go into the project's file (`600`) and nowhere else.
+  Pasting works as usual; text of several lines is refused, not cut.
+- **`F2` creates**, after a summary. Then the console steps aside and prints `deploy.json` as plain text, to copy to
+  where you deploy from. It has the project's token, which is shown only this once; `Enter` goes back.
+- **The [deploy journal](/docs/deployer#deploy-journal)** says who made the project: the user behind `sudo` or `bmfk --as`.
+
+### Changing a project in the console
+
+`F4` or `Enter` on a project opens the same form with what its config has now, the values hidden. `F2` lists what
+changes (for a value only its name) and saves after you confirm.
+
+- **Only what you changed is changed.** Everything else stays in the file as it was, the token and settings the form
+  doesn't know included. A value the form can't hold, such as a key of several lines, is named under the field and kept;
+  change it in the file.
+- **When it counts.** Who may deploy and review, and from which addresses: at once. The rest: with the next deploy.
+- **What the deployer doesn't do for you** is said under the field: the process of the old runner, or of the time before
+  blue-green, goes on running until you stop it; the nginx site file is made once, so a new domain has to be changed there too.
+- **Something that was wrong before**, say a deployer who left `setup.json`, is a warning and doesn't stop you from
+  changing something else.
+- **The name can't be changed**: folders, processes and backups go by it. A file in the format from before 1.5 is converted
+  first, with `bmfk migrate-configs`.
+- If the file changed while the form was open, nothing is saved: open the form again. The
+  [deploy journal](/docs/deployer#deploy-journal) says who changed the project and which settings, never the values.
+
+| In the form | |
+|---|---|
+| `Tab` `Enter` `↑↓`, a click | the fields |
+| `PgUp` `PgDn`, a click | the pages |
+| `Space`, `←→` | tick; the next option |
+| `F4` / `F8` | show the values / remove a line of `NAME = value` |
+| `F2` | create or save, after a summary |
+| `Esc` or `F10` | leave; asks when something was typed |
 
 ### Crash reports
 
