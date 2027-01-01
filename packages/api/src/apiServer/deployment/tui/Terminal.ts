@@ -1,13 +1,16 @@
 // The terminal for a full-screen UI: raw keys, the alternate screen, mouse reports on; all of it put back on every
 // way out (quit, an exception, SIGTERM, SIGHUP when the SSH link drops).
 
-import { parseInput, TInputEvent } from "./Input";
+import { PASTE_START, parseInput, TInputEvent } from "./Input";
 
-// Mouse: button presses and releases (1000), drags (1002), coordinates as numbers (1006, SGR).
-const ENTER = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[2J";
-const LEAVE = "\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l";
+// Mouse: button presses and releases (1000), drags (1002), coordinates as numbers (1006, SGR). A paste comes marked as
+// one (2004), not as keys.
+const ENTER = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[2J";
+const LEAVE = "\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l";
 // How long a lone Esc waits for a digit (Esc 1 = F1, as in mc) before it counts as Esc.
 const ESC_WAIT_MS = 300;
+// How long the next part of a paste may take to come (a slow link) before what came is dropped.
+const PASTE_WAIT_MS = 5000;
 
 export class Terminal {
     private pending = "";
@@ -64,7 +67,7 @@ export class Terminal {
             const lone = this.pending === "\x1b";
             this.pending = "";
             if (lone) this.handlers.event({ type: "key", name: "escape" });
-        }, ESC_WAIT_MS);
+        }, rest.startsWith(PASTE_START) ? PASTE_WAIT_MS : ESC_WAIT_MS);
     }
 
     private resized() { this.handlers.resize(); }

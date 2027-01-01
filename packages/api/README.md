@@ -1227,7 +1227,9 @@ in the deployer's folder: it asks for everything below, generates the token, tak
 hidden input, checks the result against the deployer's schema, and saves the project config into the
 deployer's projects folder and a matching `deploy.json`, both with permissions `600`. It lists the users of
 the deployer's `setup.json` who may deploy and review, to pick by number. The config generator
-on the site, [bmfk.net/configure](https://bmfk.net/configure), makes the same files in the browser.
+on the site, [bmfk.net/configure](https://bmfk.net/configure), makes the same files in the browser. On the server the
+same questions are also a form: `bmfk ps monit` → `5` → `F7`; `F4` there changes the chosen project: only what you
+change in the form is changed in its file.
 
 ```jsonc
 {
@@ -1319,9 +1321,9 @@ DB_PASSWORD: (function(k){ … reads /etc/node-secrets/my-blue.json … })("db_p
   The file is also read back before the app is started.
 - **Start with a blue-green project.** If the new version fails to start, the inactive slot fails and
   traffic stays on the old one until you `activate`.
-- **Fallback to plain substitution.** Values are still written into the file for `.json`, `.env`,
-  unquoted placeholders, templates with `${…}`, ES-module projects, and any file that wouldn't compile
-  after the rewrite. Each deploy logs which files still hold values.
+- **What can't read the file stops the deploy.** A value is never written into the code instead: a placeholder in a
+  `.json` or `.env` file, without quotes, or in a template with `${…}` ends the deploy with code 68 and the file's name;
+  an ES-module project (`"type": "module"`) with code 67. The app is not started then.
 
 **In your project**, create `deploy.json` or a `deploy/` folder with one or more configs. Keep it out of
 git: it holds credentials.
@@ -1471,10 +1473,12 @@ later fails the deploy. The unit is written again on every deploy and restore, s
   control characters — is refused before anything is written, with the reason in the deploy's answer.
 - **The sandbox:** system and home folders read-only, a private `/tmp`, writable only the deploy folder and
   the project's data folder, `NoNewPrivileges`. It needs user namespaces; `bmfk ps startup` checks them and
-  warns when AppArmor restricts them. Turn it off (`"sandbox": false`) only where the kernel forbids them.
+  warns when AppArmor restricts them. Turn it off (`"sandbox": false`) only where the kernel forbids them. Files of other
+  users, root's too, are shown as owned by `nobody`. `bmfk ps show <name>` says whether the running process has the
+  sandbox: on systemd older than 254, a unit written before 1.8.0 runs without it until the next deploy.
 - **Same user.** The unit runs as the deployer's user, so it reads the
   [secrets file](#keeping-secrets-out-of-the-deployed-code) the deployer wrote. No sudo is involved.
-- **Isolation (`"isolate": true`).** All projects run as that one user, so any of them could read the code, the data and
+- **Isolation (`"isolate": true`).** The sandbox stops writing outside the project's folders, not reading. All projects run as that one user, so any of them could read the code, the data and
   the secrets of the others. An isolated one can't: the deploy roots, the secrets, the deployer's configs and the home
   folder are empty for it, except its own code, its own data and its own secrets file. It still shares the network
   (ports on localhost), the journal and the right to send signals to the other processes of the user; for a boundary there too, use
@@ -1500,7 +1504,7 @@ while the deployer is down, and touches only `bmfk-*` units.
 |---|---|
 | `bmfk ps [list]` | the machine on top (load, memory, disk); then a table: id, project, slot, state, pid, uptime, restarts, cpu and memory with bars, threads, port, start at boot; requests and 5xx per minute, event loop delay, heap; then pm2's processes, if any, and "not managed here": bmfk units of other users (an old deployer) or without a unit file, with the command that stops each |
 | `bmfk ps watch [-i 2]` | the list, redrawn until Ctrl+C |
-| `bmfk ps monit` | the server's console in the manner of Midnight Commander, keyboard and mouse: screens Processes (the list; the chosen one live — charts, app metrics, alerts, last deploys, its log; F2 log level, F5 restart, F6 stop/start, confirmed), Deploys (the journal), Alerts (every running app), Backups (to look at); `1`–`4` or a click switch screens, `Tab` list ⇄ log, `F10` quits; `Esc` then a digit where the terminal keeps the F keys |
+| `bmfk ps monit` | the server's console in the manner of Midnight Commander, keyboard and mouse: screens Processes (the list; the chosen one live — charts, app metrics, alerts, last deploys, its log; F2 log level, F5 restart, F6 stop/start, confirmed), Deploys (the journal), Alerts (every running app), Backups (to look at), Projects (`F7`: a new one, in a form that checks what you type against `setup.json`, takes the config values hidden and shows its `deploy.json` once; `F4`: the chosen one in the same form); `1`–`5` or a click switch screens, `Tab` list ⇄ log, `F10` quits; `Esc` then a digit where the terminal keeps the F keys |
 | `bmfk ps log <id\|name\|all> [-n 100] [--no-follow] [--errors] [--since 1h]` | the journal of a process, like `tail -f`: the last 100 lines, then new ones (`--no-follow` to just print them) |
 | `bmfk ps show <id\|name>` | unit, paths, state, last exit, peak memory, disk I/O, version, live or standby, log level, readiness checks with reasons, recent log |
 | `bmfk ps start\|stop\|restart <id\|name\|all>` | `stop` also keeps it from starting at boot; `start` undoes that |

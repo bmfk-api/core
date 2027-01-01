@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Screen, textWidth } from "../src/apiServer/deployment/tui/Screen";
 import { parseInput } from "../src/apiServer/deployment/tui/Input";
+import { Form, IFormChecks, TFormValue, wrap } from "../src/apiServer/deployment/tui/Form";
 import { CLASSIC, IDialog, ListState, LogState, columns, dialogKey, dialogMouse, drawDialog, drawKeyBar, drawMenu } from "../src/apiServer/deployment/tui/Widgets";
 
 test("tui screen: the first flush draws everything, the next only what changed", () => {
@@ -46,7 +47,7 @@ test("tui screen: text is cut at the edge; wide characters take two cells and ne
 });
 
 test("tui input: keys, F keys of every terminal, Esc+digit as in mc, Ctrl and Alt", () => {
-    const names = (d: string) => parseInput(d).events.map(e => e.type === "key" ? (e.ctrl ? "C-" : "") + (e.alt ? "A-" : "") + (e.shift ? "S-" : "") + e.name : e.action);
+    const names = (d: string) => parseInput(d).events.map(e => e.type === "key" ? (e.ctrl ? "C-" : "") + (e.alt ? "A-" : "") + (e.shift ? "S-" : "") + e.name : e.type === "mouse" ? e.action : "paste");
     assert.deepEqual(names("\x1b[A\x1b[B\x1bOC\x1b[D"), ["up", "down", "right", "left"]);
     assert.deepEqual(names("\x1bOP\x1b[15~\x1b[21~\x1b[[A\x1b[[E"), ["f1", "f5", "f10", "f1", "f5"]);
     assert.deepEqual(names("\x1b1\x1b0\x1b9"), ["f1", "f10", "f9"]);
@@ -74,6 +75,147 @@ test("tui input: SGR mouse — clicks, releases, drags and the wheel, at 0-based
     assert.equal((ev[3] as any).action, "wheel-up");
     assert.equal((ev[4] as any).action, "wheel-down");
     assert.deepEqual(ev[5], { type: "mouse", action: "down", button: 2, x: 0, y: 0, ctrl: true });
+});
+
+test("tui input: a paste is one piece of text, also when it comes in parts; none of it is a key", () => {
+    assert.deepEqual(parseInput("a\x1b[200~qr\x1b[A\x03\x1b[201~b").events, [{ type: "key", name: "a", ch: "a" }, { type: "paste", text: "qr\x1b[A\x03" }, { type: "key", name: "b", ch: "b" }]);
+    const first = parseInput("\x1b[200~half");
+    assert.deepEqual(first, { events: [], rest: "\x1b[200~half" });
+    assert.deepEqual(parseInput(first.rest + " and half\x1b[201~").events, [{ type: "paste", text: "half and half" }]);
+    // Too long: nothing of it, rather than its beginning or its end.
+    const long = parseInput("\x1b[200~" + "x".repeat(70_000));
+    assert.deepEqual(long.events, []);
+    assert.deepEqual(parseInput(long.rest + "tail\x1b[201~").events, [{ type: "paste", text: "" }]);
+});
+
+// ---- a form ----
+
+const k = (name: string, extra: object = {}) => ({ type: "key" as const, name, ...extra });
+
+function aForm(check: (f: Form) => IFormChecks = () => ({ problems: {}, warnings: {} }), values: Record<string, TFormValue> = {}) {
+    const form: Form = new Form([
+        { title: "One", fields: [
+            { key: "name", kind: "text", label: "Name", placeholder: "api.shop", hint: "A hint" },
+            { key: "kind", kind: "choice", label: "Kind", options: [["a", "Alpha"], ["b", "Beta"]] },
+            { key: "who", kind: "picks", label: "Who", options: [["ci", "ci"], ["igor", "igor"]] },
+        ] },
+        { title: "Hidden", show: () => form?.str("kind") === "b", fields: [{ key: "extra", kind: "text", label: "Extra" }] },
+        { title: "Two", fields: [{ key: "values", kind: "pairs", label: "Values" }, { key: "ok", kind: "check", label: "Fine" }] },
+    ], { kind: "a", ...values }, check);
+    const s = new Screen(90, 24);
+    const show = () => { s.fill(0, 0, 90, 24, {}); form.draw(s, { x: 0, y: 0, w: 90, h: 24 }, CLASSIC); return s.text().join("\n"); };
+    const type = (text: string) => { for (const ch of text) form.handle(k(ch === " " ? "space" : ch, { ch })); };
+    return { form, show, type, s };
+}
+
+test("tui form: typing, the cursor, choices and ticks; pages that don't apply are skipped", () => {
+    const { form, show, type } = aForm();
+    assert.match(show(), /api\.shop/, "what an empty field stands for");
+    assert.equal(form.changed, false);
+    type("shp q");
+    for (const e of [k("left"), k("left"), k("left"), k("o", { ch: "o" }), k("end"), k("backspace"), k("backspace")]) form.handle(e);
+    assert.equal(form.str("name"), "shop");
+    form.handle(k("home")); form.handle(k("delete"));
+    assert.equal(form.str("name"), "hop");
+    form.handle(k("end")); form.handle(k("u", { ctrl: true }));
+    assert.equal(form.str("name"), "");
+    type("日本🙂");
+    form.handle(k("backspace"));
+    assert.equal(form.str("name"), "日本", "a character is one step, whatever it is made of");
+
+    form.handle(k("tab"));
+    form.handle(k("right"));
+    assert.equal(form.str("kind"), "b");
+    assert.match(show(), /2 Hidden .*3 Two/);
+    form.handle(k("space", { ch: " " }));
+    assert.equal(form.str("kind"), "a");
+    assert.match(show(), /1 One +2 Two/);
+    form.handle(k("down")); form.handle(k("down")); form.handle(k("space", { ch: " " }));
+    form.handle(k("up")); form.handle(k("space", { ch: " " }));
+    assert.deepEqual(form.picked("who"), ["ci", "igor"], "in the order they are offered");
+    form.handle(k("pagedown"));
+    assert.match(show(), /Values/);
+    form.handle(k("tab", { shift: true }));
+    assert.match(show(), /Kind/, "back to the last field of the page before");
+});
+
+test("tui form: NAME = value rows — a new empty one after the last, the values hidden until F4", () => {
+    const { form, show, type } = aForm();
+    form.goTo("values");
+    type("KEY"); form.handle(k("tab")); type("pa ss");
+    form.handle(k("tab")); type("B");
+    assert.deepEqual(form.pairs("values"), [["KEY", "pa ss"], ["B", ""]]);
+    assert.ok(!show().includes("pa ss"));
+    assert.match(show(), /KEY .*= •••••/);
+    form.handle(k("f4"));
+    assert.match(show(), /pa ss/);
+    form.handle(k("f4"));
+    form.handle(k("backspace"));
+    assert.deepEqual(form.pairs("values"), [["KEY", "pa ss"]], "an empty row is no value");
+});
+
+test("tui form: a paste goes into one field whole, or not at all", () => {
+    const { form, show } = aForm();
+    form.handle({ type: "paste", text: "shop\x1b[2J\x07\n" });
+    assert.equal(form.str("name"), "shop[2J", "control characters are dropped, the end of the line too");
+    form.handle({ type: "paste", text: "-----BEGIN\nKEY" });
+    assert.equal(form.str("name"), "shop[2J");
+    assert.match(show(), /several lines/);
+    form.handle({ type: "paste", text: "" });
+    assert.match(show(), /nothing was pasted/);
+    form.handle({ type: "paste", text: "x".repeat(9000) });
+    assert.match(show(), /too long/);
+    form.goTo("kind");
+    form.handle({ type: "paste", text: "b" });
+    assert.equal(form.str("kind"), "a");
+});
+
+test("tui form: a problem shows once its field was touched or its page left; F2 goes to the first one", () => {
+    const check = (f: Form): IFormChecks => ({ problems: { ...(f.str("name") ? {} : { name: "required" }), ...(f.on("ok") ? {} : { ok: "has to be ticked" }) }, warnings: { kind: "think twice" } });
+    const { form, show } = aForm(check);
+    assert.ok(!/✗/.test(show()));
+    assert.match(show(), /⚠ think twice/);
+    assert.equal(form.handle(k("f2")), "submit");
+    form.goTo("values");
+    assert.equal(form.submit(), false);
+    assert.match(show(), /1 One ✗ .*2 Two ✗/);
+    assert.match(show(), /✗ required/);
+    form.handle(k("x", { ch: "x" }));
+    assert.equal(form.submit(), false);
+    assert.match(show(), /✗ has to be ticked/, "on the other page");
+    form.handle(k("space", { ch: " " }));
+    assert.equal(form.submit(), true);
+    assert.equal(form.handle(k("escape")), "cancel");
+    assert.equal(form.handle(k("f1")), "help");
+
+    const whole = aForm(() => ({ problems: { "": "the server says no" }, warnings: {} }));
+    assert.equal(whole.form.submit(), false);
+    assert.match(whole.show(), /the server says no/, "about no field: still said");
+});
+
+test("tui form: the mouse — a page, a field, an option; the focused field stays in view on a small screen", () => {
+    const { form, show, s } = aForm();
+    const click = (text: string) => { const rows = show().split("\n"), y = rows.findIndex(l => l.includes(text)); form.handle({ type: "mouse", action: "down", button: 0, x: rows[y].indexOf(text), y }); };
+    click("( ) Beta");
+    assert.equal(form.str("kind"), "b");
+    click("[ ] igor");
+    assert.deepEqual(form.picked("who"), ["igor"]);
+    click("3 Two");
+    assert.match(show(), /Values/);
+    click("[ ] Fine");
+    assert.equal(form.on("ok"), true);
+    for (const h of [5, 7]) for (const key of ["name", "who", "values", "ok"]) {
+        form.goTo(key);
+        s.fill(0, 0, 90, 24, {});
+        form.draw(s, { x: 0, y: 0, w: 60, h }, CLASSIC);
+        assert.match(s.text().slice(0, h).join("\n"), { name: /Name/, who: /igor/, values: /=/, ok: /Fine/ }[key]!, `${key} at ${h}`);
+    }
+    assert.deepEqual(wrap("one two three", 7), ["one two", "three"]);
+
+    const long = new Form([{ title: "One", fields: [{ key: "x", kind: "check", label: "a label that is longer than the screen is wide" }] }], {}, () => ({ problems: {}, warnings: {} }));
+    const narrow = new Screen(40, 10);
+    long.draw(narrow, { x: 0, y: 0, w: 40, h: 10 }, CLASSIC);
+    assert.match(narrow.text().join(" ").replace(/\s+/g, " "), /\[ \] a label that is longer than the screen is wide/, "not cut off");
 });
 
 test("tui list and log: the chosen row stays in view; reading back the log isn't moved by new lines", () => {

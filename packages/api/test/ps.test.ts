@@ -106,6 +106,19 @@ test("ps stop/start/restart: stop also disables (no start at boot), start enable
     assert.equal(await Ps(["restart", "all"], t.d), 1);
 });
 
+test("ps show: a sandbox is what the process has, not what its unit asks for", async () => {
+    const sandbox = async (ns: (pid?: number) => string | null, unit = (t: string) => t) => {
+        const t = deps({ mountNs: ns, read: (p) => { try { return unit(fs.readFileSync(p, "utf-8")); } catch { return null; } } });
+        await Ps(["show", "shop-blue"], t.d);
+        return t.out.find(l => /^\s+sandbox/.test(l.replace(/\x1b\[\d+m/g, "")))!;
+    };
+    assert.match(await sandbox(pid => pid ? "mnt:[2]" : "mnt:[1]"), / yes$/);
+    assert.match(await sandbox(() => null), / yes$/);                                   // unknown: what the unit says
+    assert.match(await sandbox(() => "mnt:[1]"), /NOT in effect.*bmfk ps startup/);
+    assert.match(await sandbox(() => "mnt:[1]", t => t.replace("PrivateUsers=yes\n", "")), /NOT in effect.*deploy it again/);
+    assert.match(await sandbox(() => "mnt:[1]", t => t.replace("ProtectSystem=strict\n", "")), / no$/);
+});
+
 test("ps startup: names what's missing and prints the fix, never runs it", async () => {
     const t = deps({ exists: (p) => !p.includes("linger"), read: (p) => p.endsWith("journald.conf") ? "[Journal]\nStorage=volatile\n" : p === "/proc/sys/user/max_user_namespaces" ? "0\n" : null });
     assert.equal(await Ps(["startup"], t.d), 1);

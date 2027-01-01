@@ -13,11 +13,8 @@ import { HubAuth, IOperator } from "./HubAuth";
 import { Fleet } from "./Fleet";
 import { DeployLog } from "../deployment/DeployLog";
 import { PasswordHash } from "../helper/PasswordHash";
-import { IpAllowList } from "../helper/IpAllowList";
-import { Validator } from "../helper/Validator";
-import { PROJECT_CONFIG_MODEL } from "../deployment/ConfigService";
-import { ED25519_PUBLIC_KEY, ISetupUser, accessLoginProblem, defaultDestination, deployerLoginProblem, deployUrlProblem, monitorUrlProblem, projectConfigPath, projectNameProblem, settingsProblems, userProblems } from "../deployment/ConfigRules";
-import { projectBoundsProblems } from "../deployment/DeployBounds";
+import { ED25519_PUBLIC_KEY, ISetupUser, accessLoginProblem, deployerLoginProblem, projectConfigPath, userProblems } from "../deployment/ConfigRules";
+import { checkDraft, finishDraft } from "../deployment/ProjectDraft";
 import { NginxHelper } from "../deployment/NginxHelper";
 import { Proposals } from "../deployment/Proposals";
 import { MonitorAuth, TMonitorRole } from "../monitor/MonitorAuth";
@@ -229,145 +226,19 @@ export class Hub extends BaseEndpoint {
     // (propose), and the deploy.json for the developer's machine. Nothing here changes what runs. Config
     // values and the deploy key stay in the browser: only the keys come here.
     private async draft(req: IRequest): Promise<{ data: any }> {
-        const a = req.data.project ?? {};
-        const s = (v: unknown) => String(v ?? "").trim();
-        const list = (v: unknown) => (Array.isArray(v) ? v : String(v ?? "").split(/[\s,]+/)).map(x => String(x).trim()).filter(Boolean);
-        const keys = (v: unknown) => list(v);
-        const name = s(a.name), kind: "service" | "static" = a.kind === "static" ? "static" : "service", service = kind === "service";
-        const runner = !service ? "none" : a.runner === "pm2" ? "pm2" : "systemd";
-        const login = s(req.data.login);
-        const destination = s(a.destination) || defaultDestination(name, kind, (this.deployer.setup as any)?.deploy_roots);
-        const host = s(a.host) || this.uploadUrl(req);
         const setup: any = this.deployer.setup ?? {};
-
-        const problems: Record<string, string> = {};
-        const p = (field: string, problem: string | null | undefined) => { if (problem && !problems[field]) problems[field] = problem; };
-        const url = (v: string) => /^https?:\/\/[^\s]+$/.test(v) ? null : "an http(s) address";
-        p("name", name ? projectNameProblem(name) : "required");
-        if (name && (await REQ_DEPLOYMENT_CONFIG.request()).has(name)) p("name", `"${name}" already exists on this deployer`);
-        p("destination", destination.startsWith("/") && !/^\/(var|etc|home|usr|opt|srv|tmp|root)?\/?$/.test(destination) && !/['\\\n]/.test(destination) ? null : "an absolute folder of its own");
-        p("host", deployUrlProblem(host));
-        p("login", deployerLoginProblem(login));
-
-        const configKeys = keys(a.configKeys);
-        const badKey = (ks: string[]) => ks.find(k => !/^[A-Za-z0-9_]+$/.test(k)) ? "letters, digits and _ only" : new Set(ks).size !== ks.length ? "a key is listed twice" : null;
-        p("config", badKey(configKeys));
-
-        const systemd: Record<string, unknown> = {};
-        if (runner === "systemd") {
-            const sd = a.systemd ?? {};
-            const nodeArgs = list(sd.node_args), envKeys = sd.env && typeof sd.env === "object" ? sd.env : {};
-            if (nodeArgs.length) systemd.node_args = nodeArgs;
-            if (Object.keys(envKeys).length) systemd.env = Object.fromEntries(Object.entries(envKeys).map(([k, v]) => [s(k), String(v ?? "")]));
-            if (s(sd.memory_high)) systemd.memory_high = s(sd.memory_high);
-            if (s(sd.memory_max)) systemd.memory_max = s(sd.memory_max);
-            if (s(sd.stop_timeout) && Number(sd.stop_timeout) !== 15) systemd.stop_timeout = Number(sd.stop_timeout);
-            if (sd.sandbox === false) systemd.sandbox = false;
-            if (sd.isolate === true) systemd.isolate = true;
-            p("systemd", settingsProblems(systemd)[0]?.replace(/^systemd\./, ""));
-        }
-        const pm2Attributes = runner === "pm2" ? list(a.pm2Attributes) : [];
-
-        const chmod = s(a.chmod);
-        p("chmod", !chmod || /^[0-7]{3}$/.test(chmod) ? null : "three octal digits, e.g. 750");
-        const liveness = s(a.liveness), readiness = s(a.readiness);
-        if (liveness) p("liveness", url(liveness));
-        if (readiness) p("readiness", url(readiness));
-        const emails = list(a.emails), phones = list(a.phones);
-        p("emails", emails.find(e => !/^[^\s@]+@[^\s@]+$/.test(e)) ? `"${emails.find(e => !/^[^\s@]+@[^\s@]+$/.test(e))}" is not an email` : null);
-        p("phones", phones.find(x => !/^\+?[0-9]{6,15}$/.test(x)) ? `"${phones.find(x => !/^\+?[0-9]{6,15}$/.test(x))}": digits with an optional +, e.g. +37120000000` : null);
-
-        let bluegreen: Record<string, unknown> | null = null;
-        if (service && a.bluegreen) {
-            const bg = a.bluegreen, blue = keys(bg.blueKeys), green = keys(bg.greenKeys), onSwitch = list(bg.onSwitch);
-            p("bluegreen", badKey(blue) ?? badKey(green) ?? (onSwitch.length && !onSwitch[0].startsWith("/") ? "the command after a switch must start with an absolute path" : null));
-            bluegreen = {
-                blue_config: Object.fromEntries(blue.map(k => [k, ""])), green_config: Object.fromEntries(green.map(k => [k, ""])),
-                ...(runner === "pm2" && list(bg.bluePm2).length ? { blue_pm2_attributes: list(bg.bluePm2) } : {}),
-                ...(runner === "pm2" && list(bg.greenPm2).length ? { green_pm2_attributes: list(bg.greenPm2) } : {}),
-                ...(onSwitch.length ? { on_switch: onSwitch } : {}),
-            };
-        }
-        let nginx: Record<string, string> | null = null;
-        if (a.nginx) {
-            const n = a.nginx, dir = s(n.configDir), domain = s(n.domain), upstream = s(n.upstreamName);
-            p("nginx", !dir.startsWith("/") ? "the nginx config folder must be an absolute path"
-                : domain && !/^[A-Za-z0-9.-]+$/.test(domain) ? "the domain is not a domain name"
-                : upstream && !/^[A-Za-z0-9_]+$/.test(upstream) ? "the upstream name: letters, digits and _" : null);
-            nginx = { config_dir: dir, ...(domain ? { domain } : {}), ...(upstream ? { upstream_name: upstream } : {}) };
-        }
-        const monitorUrl = s(a.monitorUrl);
-        if (monitorUrl) p("monitorUrl", monitorUrlProblem(monitorUrl));
-
-        // Who and from where may deploy this project, on top of setup.json.
-        const users: any[] = setup.users ?? [];
-        const deployers = Array.from(new Set(list(a.deployers)));
-        const canDeploy = new Set(users.filter(u => u?.can_deploy).map(u => u.login));
-        p("deployers", !deployers.length ? "at least one — nobody else may deploy it"
-            : deployers.find(u => !canDeploy.has(u)) ? `"${deployers.find(u => !canDeploy.has(u))}" is not a setup.json user with can_deploy`
-            : !deployerLoginProblem(login) && !deployers.includes(login) ? `add "${login}" too — deploy.json signs in as that user` : null);
-        const allowedIps = Array.from(new Set(list(a.allowedIps)));
-        p("allowedIps", allowedIps.length ? IpAllowList.build(allowedIps).error : null);
-
-        const reviewers = Array.from(new Set(list(a.reviewers)));
-        let review: Record<string, unknown> | null = null;
-        if (reviewers.length) {
-            const canReview = new Set(users.filter(u => u?.can_review).map(u => u.login));
-            const hours = Number(a.reviewHours) || 24;
-            p("review", reviewers.find(r => !canReview.has(r)) ? `"${reviewers.find(r => !canReview.has(r))}" is not a setup.json user with can_review — uploads would be refused`
-                : hours < 1 || hours > 168 ? "links live 1 to 168 hours" : null);
-            review = { mode: a.reviewMode === "all" ? "all" : "any", ...(hours !== 24 ? { ttl_hours: hours } : {}) };
-        }
-        let secrets: Record<string, string> | null = null;
-        if (service && configKeys.length && a.secrets && a.secrets.mode !== "off") {
-            const where = s(a.secrets.path);
-            if (a.secrets.mode === "dir" || a.secrets.mode === "file") p("secrets", where.startsWith("/") ? null : "an absolute path");
-            secrets = a.secrets.mode === "dir" ? { dir: where } : a.secrets.mode === "file" ? { file: where } : {};
-        }
-        if (Object.keys(problems).length) return { data: { problems } };
-
-        const token = crypto.randomBytes(32).toString("hex");
-        const project: Record<string, unknown> = {
-            name, destination, description: s(a.description) || name, token: await PasswordHash.hash(token),
-            unpack: a.unpack !== false, ignoreDirectoryClean: !!a.ignoreDirectoryClean, backup: a.backup !== false,
-            install: service && a.install !== false, migrate: service && !!a.migrate,
-            runner,
-            ...(Object.keys(systemd).length ? { systemd } : {}),
-            ...(service && a.omitDev ? { omitDev: true } : {}),
-            ...(pm2Attributes.length ? { pm2_attributes: pm2Attributes } : {}),
-            ...(chmod ? { chmod: Number(chmod) } : {}),
-            ...(emails.length ? { email: emails } : {}),
-            ...(phones.length ? { phone: phones } : {}),
-            ...(liveness ? { liveness } : {}),
-            ...(readiness ? { readiness } : {}),
-            config: Object.fromEntries(configKeys.map(k => [k, ""])),
-            ...(bluegreen ? { bluegreen } : {}),
-            ...(nginx ? { nginx } : {}),
-            ...(monitorUrl ? { monitor_url: monitorUrl } : {}),
-            deployers,
-            ...(allowedIps.length ? { allowed_ips: allowedIps } : {}),
-            ...(review ? { reviewers, review } : {}),
-            ...(secrets ? { secrets } : {}),
-        };
-        const errors = await Validator.validateStructure(PROJECT_CONFIG_MODEL, structuredClone(project));
-        if (errors?.length) return { data: { problems: { form: errors.join("; ") } } };
-        // Where it may go is the deployer's call (setup.json): checked as a deploy will check it.
-        const configs = await REQ_DEPLOYMENT_CONFIG.request();
-        for (const b of projectBoundsProblems(project, setup, [...configs.values()], this.deployer.deployerDirs()))
-            p(/nginx/.test(b) ? "nginx" : /secrets/.test(b) ? "secrets" : /on_switch/.test(b) ? "bluegreen" : /^destination/.test(b) ? "destination" : "form", b);
-        if (Object.keys(problems).length) return { data: { problems } };
-
-        const deploy = { name, host, token, username: login, privateKey: "__PRIVATE_KEY__", ...(service ? {} : { versionBump: false }) };
-        const user = users.find((u: any) => u?.login === login);
+        const draft = checkDraft(req.data.project ?? {}, req.data.login, {
+            setup, others: [...(await REQ_DEPLOYMENT_CONFIG.request()).values()], deployerDirs: this.deployer.deployerDirs(), uploadUrl: this.uploadUrl(req),
+        });
+        if (Object.keys(draft.problems).length) return { data: { problems: draft.problems } };
+        const { project, deploy, errors } = await finishDraft(draft);
+        if (errors.length) return { data: { problems: { form: errors.join("; ") } } };
+        const user = (setup.users ?? []).find((u: any) => u?.login === draft.login);
         return { data: {
-            path: projectConfigPath(this.projectsPath, name),
-            project, deploy,
+            path: projectConfigPath(this.projectsPath, project.name),
+            project, deploy: { ...deploy, privateKey: "__PRIVATE_KEY__" },
             user: user ? { known: true, hasKey: !!user.public_key } : { known: false, hasKey: false },
-            notes: [
-                ...(review && !setup.review_url ? ["review_url is not set in setup.json — reviewed uploads will be refused until it is"] : []),
-                ...(review && !setup.notifier?.URL ? ["the notifier is not set in setup.json — reviewers can't get their links"] : []),
-                ...(runner === "systemd" ? ["systemd: the deployer's user needs linger once per server — npx bmfk ps startup checks it"] : []),
-            ],
+            notes: draft.notes,
         } };
     }
 

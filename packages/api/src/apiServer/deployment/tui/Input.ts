@@ -12,7 +12,14 @@ export interface IMouseEvent {
     y: number;
     ctrl?: boolean; alt?: boolean; shift?: boolean;
 }
-export type TInputEvent = IKeyEvent | IMouseEvent;
+/** Text from the clipboard, as one piece: a terminal with bracketed paste. */
+export interface IPasteEvent { type: "paste"; text: string }
+export type TInputEvent = IKeyEvent | IMouseEvent | IPasteEvent;
+
+export const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
+// Longer than anything pasted into a form on purpose.
+const MAX_PASTE = 64 * 1024;
 
 const CSI_LETTER: Record<string, string> = { A: "up", B: "down", C: "right", D: "left", H: "home", F: "end", P: "f1", Q: "f2", R: "f3", S: "f4" };
 const CSI_TILDE: Record<number, string> = {
@@ -60,6 +67,16 @@ export function parseInput(data: string): { events: TInputEvent[]; rest: string 
             continue;
         }
         if (s.length === 1) return { events, rest: s };
+        if (s.startsWith(PASTE_START)) {
+            const end = s.indexOf(PASTE_END);
+            // Not here in full yet. None of it may come out as keys: an "r" in it would be a command.
+            // Too long: the \0 in place of what came makes the whole paste empty — never a part of it.
+            if (end < 0) return { events, rest: s.length > MAX_PASTE ? PASTE_START + "\0" : s };
+            const text = s.slice(PASTE_START.length, end);
+            events.push({ type: "paste", text: text[0] === "\0" ? "" : text });
+            i += end + PASTE_END.length;
+            continue;
+        }
         const second = s[1];
         if (second === "[") {
             // Linux console F1–F5: Esc [ [ A … E.

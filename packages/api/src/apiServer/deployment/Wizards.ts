@@ -30,7 +30,7 @@ const WIZARDS: IWizard[] = [
       where: "on the deployer server, with sudo",
       run: () => NginxInit() },
     { command: "bmfk project-config", title: "New project config for the deployer",
-      what: "Asks for everything a project needs (folder, token, deploy steps, config values, blue-green, nginx, secrets file, review) and writes the deployer's project config plus a matching deploy.json.",
+      what: "Asks for everything a project needs (folder, token, deploy steps, config values, blue-green, nginx, secrets file, review) and writes the deployer's project config plus a matching deploy.json. On the server the same is a form in bmfk ps monit: Projects, F7.",
       where: "anywhere; copy the config to the deployer's projects folder",
       run: () => ProjectConfigWizard() },
     { command: "bmfk setup-config [file|folder]", title: "Deployer users, rights and bounds",

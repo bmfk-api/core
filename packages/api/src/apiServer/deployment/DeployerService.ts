@@ -1798,7 +1798,7 @@ export class DeployerService extends BaseService{
                 if(SecretsInjector.parses(noShebang(content)) && SecretsInjector.parses(noShebang(t.content)))
                     content = t.content;
                 else
-                    logWarn(`Secrets: ${filePath} can't be rewritten safely (it doesn't compile as CommonJS) — values are substituted as before`);
+                    logWarn(`Secrets: ${filePath} can't be rewritten safely (it doesn't compile as CommonJS)`);
             }
         }
 

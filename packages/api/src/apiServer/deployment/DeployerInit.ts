@@ -239,7 +239,7 @@ export const nginxSnippet = (a: IDeployerInitAnswers): string => fillTemplate(DE
 export const deployerSite = (a: IDeployerInitAnswers, domain: string): string =>
     fillTemplate(DEPLOYER_SITE_TEMPLATE, { ...siteValues(a), DOMAIN: domain });
 
-const portFree = (port: number) => new Promise<boolean>(resolve => {
+export const portFree = (port: number) => new Promise<boolean>(resolve => {
     const s = net.createServer().once("error", () => resolve(false)).once("listening", () => s.close(() => resolve(true)));
     s.listen(port, "127.0.0.1");
 });

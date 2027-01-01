@@ -14,6 +14,7 @@ export interface ITheme {
     menu: IStyle; menuHot: IStyle; menuActive: IStyle;
     keyNum: IStyle; keyLabel: IStyle; status: IStyle;
     dialog: IStyle; dialogTitle: IStyle; danger: IStyle; dangerTitle: IStyle; button: IStyle; buttonActive: IStyle;
+    input: IStyle; inputActive: IStyle; cursor: IStyle;
     // Colours inside text (the palette() of the CLI, mapped to what reads well on the panels).
     ink: { red: (t: string) => string; green: (t: string) => string; yellow: (t: string) => string; blue: (t: string) => string; dim: (t: string) => string; bold: (t: string) => string };
 }
@@ -30,6 +31,7 @@ export const CLASSIC: ITheme = {
     keyNum: { fg: 37, bg: 40 }, keyLabel: { fg: 30, bg: 46 }, status: { fg: 37, bg: 40 },
     dialog: { fg: 30, bg: 47 }, dialogTitle: { fg: 34, bg: 47, bold: true }, danger: { fg: 97, bg: 41 }, dangerTitle: { fg: 93, bg: 41, bold: true },
     button: { fg: 30, bg: 47 }, buttonActive: { fg: 30, bg: 46 },
+    input: { fg: 37, bg: 40 }, inputActive: { fg: 97, bg: 40, bold: true }, cursor: { fg: 30, bg: 46 },
     ink: { red: sgr("91"), green: sgr("92"), yellow: sgr("93"), blue: sgr("96"), dim: sgr("2"), bold: sgr("1") },
 };
 
@@ -41,6 +43,7 @@ export const MONO: ITheme = {
     keyNum: {}, keyLabel: { inverse: true }, status: {},
     dialog: { inverse: true }, dialogTitle: { inverse: true, bold: true }, danger: { inverse: true }, dangerTitle: { inverse: true, bold: true },
     button: { inverse: true }, buttonActive: {},
+    input: { underline: true }, inputActive: { underline: true, bold: true }, cursor: { inverse: true },
     ink: { red: same, green: same, yellow: same, blue: same, dim: same, bold: same },
 };
 
