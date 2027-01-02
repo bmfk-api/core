@@ -28,7 +28,7 @@ export interface IUnitSpec {
     entry: string;              // absolute path of the entry script
     sourceMaps: boolean;        // add --enable-source-maps
     dataDir: string;            // the project's data folder (stays writable in the sandbox)
-    dataRoot?: string | null;   // BMFK_DATA_DIR for the app, when its data is not in the default place
+    dataRoot?: string | null;   // BMFK_DATA_DIR for the app: the deployer's own data root
     control?: string | null;    // the app's control socket (BMFK_CONTROL_SOCKET), in dataDir
     settings: IUnitSettings;
     // With settings.isolate: existing folders that are empty for the process, and files in them that it may read.

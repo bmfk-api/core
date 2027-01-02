@@ -5,6 +5,7 @@ import { IConfig, IProjectState } from "./ConfigService";
 import { IError } from "../structures/Interfaces";
 import { logInfo, logWarn } from "../LogService";
 import { CONTROL_SOCKET_ENV, controlSocketPath } from "../control/Control";
+import { APP_DATA_ROOT_ENV, AppData } from "../helper/AppDataPath";
 
 // What starts and keeps a deployed project running. The project config picks it:
 //
@@ -93,9 +94,9 @@ export class Pm2Runner implements IProcessRunner {
         const name = target.name, destination = target.destination;
         const pm2Attrs = Pm2Runner.attributesFor(found, projectState);
 
-        // The app's control socket: pm2 passes the CLI's environment to the process it starts.
+        // The app's control socket and data folder: pm2 passes the CLI's environment to the process it starts.
         const control = controlSocketPath(target.project, target.slot);
-        const env = { ...process.env, ...(control ? { [CONTROL_SOCKET_ENV]: control } : {}) };
+        const env = { ...process.env, [APP_DATA_ROOT_ENV]: AppData.root(), ...(control ? { [CONTROL_SOCKET_ENV]: control } : {}) };
         if (!control) delete env[CONTROL_SOCKET_ENV];
 
         try {

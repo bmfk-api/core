@@ -43,8 +43,8 @@ change of the `systemd` block applies with the next deploy.
 - **Same user.** The unit runs as the deployer's user, so it reads the [secrets file](/docs/deployer#keeping-secrets-out-of-the-deployed-code)
   the deployer wrote. No sudo is involved.
 - **Source maps.** A [bundled](/docs/deployer#bundling) project with a map is started with `--enable-source-maps`, as under pm2.
-- **Another data root.** When the deployer keeps its data elsewhere (`BMFK_DATA_DIR`, or `/var/bmfk` of 1.0), the unit
-  passes the same root to the app.
+- **Data root.** The deployer passes its own data root to the app as `BMFK_DATA_DIR`, so both use one folder
+  whatever version of the library the app has.
 
 ### Isolation
 
@@ -99,6 +99,10 @@ the deployer is down, and touches only `bmfk-*` units.
 | `bmfk ps start\|stop\|restart <id\|name\|all>` | `stop` also keeps it from starting at boot; `start` undoes that |
 | `bmfk ps loglevel <id\|name\|all> [level]` | show or change the log level, until the next restart |
 | `bmfk ps startup` / `boot-check` | what a start at boot needs / what starts after a reboot |
+
+The state `starting` means that the process runs but its app hasn't finished starting: its `APIService` doesn't take
+requests yet. An app that stays there is waiting for something, and its log says for what. A process whose `package.json`
+has no `@bmfk/api` is `online` as soon as it runs; one that has it but never starts an `APIService` stays `starting`.
 
 Ids are kept in the units and don't change between deploys. A project name means both of its slots
 (`shop`), a process name one slot (`shop-blue`).

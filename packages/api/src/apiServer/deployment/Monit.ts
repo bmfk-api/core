@@ -30,8 +30,8 @@ import { BackupManager, IBackupInfo, MAX_BACKUPS } from "./BackupManager";
 import { oldProjectFormat, projectNameProblem } from "./ConfigRules";
 import { fmtDate, fmtMs, fmtSize } from "./cliCommon";
 import {
-    IPsDeps, IPsRow, ISysInfo, IUnitState, buildRows, cpuPercent, fmtBytes, formatJournalLine, journalArgs, metricsCells,
-    packageOf, sanitizeTerminal, summaryLine, sysInfo, systemUptime, unitAction, unitStates,
+    IPsDeps, IPsRow, ISysInfo, IUnitState, NOT_STARTED, buildRows, cpuPercent, fmtBytes, formatJournalLine, isBmfkApp, journalArgs,
+    metricsCells, packageOf, sanitizeTerminal, startingOf, stateIcon, stateInk, summaryLine, sysInfo, systemUptime, unitAction, unitStates,
 } from "./Ps";
 import { Screen, textWidth } from "./tui/Screen";
 import { IKeyEvent, IMouseEvent, TInputEvent } from "./tui/Input";
@@ -62,7 +62,7 @@ const LOG_LINES = 2000;
 export function detailLines(r: IPsRow, s: IUnitState | undefined, hist: { cpu: number[], mem: number[] }, extra: {
     version: string, metrics?: IControlMetrics, ready?: IControlReady | null, alerts?: IAlert[], deploys?: IDeployEvent[], chartWidth: number,
 }, c: Ink): string[] {
-    const state = r.state === "online" ? c.green(`● ${r.state}`) : r.bad ? c.red(`✖ ${r.state}`) : c.dim(`○ ${r.state}`);
+    const state = stateInk(r, c)(`${stateIcon(r)} ${r.state}`);
     const lines = [
         `${state} ${r.uptime !== "—" ? r.uptime : ""} · pid ${r.pid} · ↺ ${r.restarts} · ${extra.version} · port ${r.port} · boot ${r.boot}`,
         `cpu ${c.blue(sparkline(hist.cpu, extra.chartWidth, 100))} ${r.cpu}`,
@@ -71,7 +71,8 @@ export function detailLines(r: IPsRow, s: IUnitState | undefined, hist: { cpu: n
     if (extra.metrics) {
         const m = metricsCells(extra.metrics);
         lines.push(`req/m ${m.rpm} · 5xx/m ${Number(m.epm) ? c.red(m.epm) : m.epm} · lag p99 ${m.lag} · heap ${m.heap} · in flight ${extra.metrics.inFlight}`);
-    } else if (r.state === "online") lines.push(c.dim("no metrics from the app (no control socket, or not a bmfk app)"));
+    } else if (r.state === "starting") lines.push(c.yellow(NOT_STARTED));
+    else if (r.state === "online") lines.push(c.dim("no metrics from the app"));
     if (extra.ready) {
         const failed = extra.ready.checks.filter(k => !k.ok);
         lines.push(extra.ready.ready ? `ready ${c.green("✓")}` : `ready ${c.red("✗")} ${failed.map(k => `${k.name}${k.detail ? ": " + sanitizeTerminal(k.detail) : ""}`).join(", ")}`);
@@ -110,6 +111,8 @@ export interface IMonitSource {
     states(units: IUnitInfo[]): Promise<Map<string, IUnitState>>;
     ask: IPsDeps["ask"];
     version(u: IUnitInfo): string;
+    /** Whether it runs an app built on this library. */
+    bmfk(u: IUnitInfo): boolean;
     sys(): ISysInfo;
     uptime(): number | null;
     /** Follows a process's journal: `onLine` gets each JSON entry. Returns what stops it. */
@@ -186,6 +189,7 @@ export function monitSource(d: IPsDeps): IMonitSource {
         states: (units) => unitStates(d.systemctl, units),
         ask: d.ask,
         version: (u) => packageOf(u, d.read)?.version ?? "",
+        bmfk: (u) => isBmfkApp(u, d.read),
         sys: () => d.sys?.() ?? sysInfo(),
         uptime: systemUptime,
         follow: (u, errorsOnly, onLine) => {
@@ -274,6 +278,7 @@ export class MonitApp {
     private projects: IProjectRow[] | string | null = null;
     private reading = { at: 0, states: new Map<string, IUnitState>() };
     private cpu = new Map<string, number>();
+    private starting = new Set<string>();
     private hist = new Map<string, { cpu: number[], mem: number[] }>();
     private app = new Map<string, { metrics?: IControlMetrics, ready?: IControlReady | null, alerts?: IAlert[] }>();
     private deploys: { at: number, events: IDeployEvent[] | string } | null = null;
@@ -331,6 +336,7 @@ export class MonitApp {
                 const prev = this.reading.states.size ? this.reading : null;
                 this.reading = { at: Date.now(), states };
                 if (prev) this.cpu = cpuPercent(prev.states, states, this.reading.at - prev.at);
+                this.starting = await startingOf(this.src.ask, this.units, states, u => this.src.bmfk(u));
             } catch (e: any) { this.message = ink.red(String(e?.stderr || e?.message || e).trim().split("\n")[0]); }
             for (const u of this.units) {
                 const s = this.reading.states.get(u.unit);
@@ -384,7 +390,7 @@ export class MonitApp {
         const t = this.t, ink = t.ink;
         this.size = { cols: s.cols, rows: s.rows };
         s.fill(0, 0, s.cols, s.rows, t.panel);
-        const rows = buildRows(this.units, this.reading.states, this.src.uptime(), this.cpu);
+        const rows = buildRows(this.units, this.reading.states, this.src.uptime(), this.cpu, undefined, this.starting);
         const sys = this.src.sys();
         this.at.menu = drawMenu(s, 0, SCREENS, this.screen, `bmfk ps monit · ${sys.host}`, t);
         s.put(0, 1, " " + summaryLine(sys, rows, ink).split("\n").map(l => l.trim()).join("   "), t.panel);
@@ -430,7 +436,7 @@ export class MonitApp {
             const inner = innerOf(frame);
             const items = this.units.map((u, i) => {
                 const r = rows[i];
-                const icon = r.state === "online" ? ink.green("●") : r.bad ? ink.red("✖") : ink.dim("○");
+                const icon = stateInk(r, ink)(stateIcon(r));
                 const label = ` ${icon} ${this.label(u)}`, ver = this.src.version(u);
                 return label + " ".repeat(Math.max(1, inner.w - textWidth(label) - textWidth(ver) - 1)) + ink.dim(ver);
             });
@@ -561,7 +567,8 @@ export class MonitApp {
             if (p.runner !== "systemd") return ink.dim("—");
             const units = this.units.filter(u => u.project === p.project);
             if (!units.length) return ink.dim("not deployed");
-            const up = units.filter(u => this.reading.states.get(u.unit)?.activeState === "active").length;
+            const up = units.filter(u => this.reading.states.get(u.unit)?.activeState === "active" && !this.starting.has(u.unit)).length;
+            if (!up && units.some(u => this.starting.has(u.unit))) return ink.yellow("starting");
             return up ? ink.green(units.length > 1 ? `online ${up}/${units.length}` : "online") : ink.red("stopped");
         };
         const clean = (v: string) => sanitizeTerminal(v) || "—";

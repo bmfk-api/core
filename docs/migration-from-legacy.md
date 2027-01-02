@@ -143,8 +143,8 @@ closed). Projects that set `access` keep what they set.
 
 What a service keeps between restarts and deploys (access, 2FA, metrics, threats, blocked addresses, the
 deployer's secrets file, uploads) lives in a data folder per project, never beside the deployed code:
-`~/.bmfk/<project>/` of the user the service runs as (1.2.0; 1.0 and 1.1 used `/var/bmfk/<project>/`,
-which is still used while it has project folders). `BMFK_DATA_DIR` sets another root. 6.x kept these
+`~/.bmfk/<project>/` of the user the service runs as (1.0 and 1.1 used `/var/bmfk/<project>/`,
+which is not looked at since 1.8.1: `bmfk data move`). `BMFK_DATA_DIR` sets another root. 6.x kept these
 files next to the code; a 1.x service reads the old blocked-addresses file once and moves on.
 
 ## Running the processes: systemd or pm2

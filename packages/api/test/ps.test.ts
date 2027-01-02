@@ -6,6 +6,7 @@ import os from "os";
 import path from "path";
 import { Ps, IPsDeps, IProc, ISysInfo, bar, visibleLength, strays, packageOf, parseShow, resolveTargets, parseLogArgs, journalArgs, formatJournalLine, buildRows, stateText } from "../src/apiServer/deployment/Ps";
 import { renderUnit, listUnits, IUnitSpec } from "../src/apiServer/deployment/SystemdUnit";
+import { ControlError } from "../src/apiServer/control/Control";
 
 const spec = (id: number, name: string, project: string, slot: "blue" | "green" | null, port: string | null): IUnitSpec => ({
     id, name, project, slot, port, workingDirectory: `/var/node/${name}`, node: "/usr/bin/node", entry: `/var/node/${name}/index.js`,
@@ -207,6 +208,30 @@ test("ps list: bmfk units it doesn't manage — another user's (an old deployer)
     assert.match(text, /Not managed here/);
     assert.match(text, /sudo systemctl --user -M pm2@ disable --now bmfk-bmfk-deployer\.service/);
     assert.match(text, /systemctl --user stop bmfk-gone\.service/);
+});
+
+test("ps list, show: a bmfk app without its control socket is starting; another app, or one slow to answer, is online", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-units-"));
+    fs.writeFileSync(path.join(dir, "bmfk-shop-blue.service"), renderUnit({ ...spec(1, "shop-blue", "shop", "blue", "8081"), control: "/home/deploy/.bmfk/shop/control-blue.sock" }).text!);
+    const run = async (sub: string[], code: string, pkg: object, over: Partial<IPsDeps> = {}) => {
+        const t = deps({ unitDir: dir, width: 200, sys: () => ({ host: "srv1", uptimeSec: 1, load: [0, 0, 0], cpus: 1, memTotal: 1, memFree: 1, disk: null }),
+            ask: async () => { throw new ControlError("ping: no", code as any); },
+            read: p => p === "/var/node/shop-blue/package.json" ? JSON.stringify(pkg) : p.startsWith(dir) ? fs.readFileSync(p, "utf-8") : null, ...over });
+        assert.equal(await Ps(sub, t.d), 0);
+        return t.out.join("\n");
+    };
+    const bmfk = { name: "shop", dependencies: { "@bmfk/api": "^1.8.0" } };
+    const text = await run(["list"], "unreachable", bmfk);
+    assert.match(text, /● 0 online .*◐ 1 starting/);
+    assert.match(text, /│ blue +│ ◐ starting +│ +4123/);
+    assert.match(await run(["list"], "timeout", bmfk), /● online/);
+    assert.match(await run(["list"], "unreachable", { name: "shop", version: "1.0.0" }), /● online/);
+    const shown = await run(["show", "1"], "unreachable", bmfk);
+    assert.match(shown, /1 {2}shop-blue {2}starting/);
+    assert.match(shown, /inside the app +the app hasn't finished starting: see its log/);
+
+    const pm2 = async () => [{ id: 0, name: "ledger", status: "online", pid: 7, restarts: 0, memory: 1, cpu: 0, uptimeMs: 1, control: "/x.sock", entry: "/var/node/shop-blue/index.js", cwd: "/var/node/shop-blue" }];
+    assert.match(await run(["list"], "unreachable", bmfk, { pm2 }), /│ ledger +│ starting/);
 });
 
 test("ps list: a box with bars, a summary of the machine and totals; narrow terminals lose the least needed columns", async () => {

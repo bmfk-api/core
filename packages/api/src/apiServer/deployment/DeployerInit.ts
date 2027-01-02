@@ -5,7 +5,7 @@ import path from "path";
 import crypto from "crypto";
 import { execFileSync } from "child_process";
 import { stdin as input } from "process";
-import { AppData, LEGACY_ROOT, homeRoot } from "../helper/AppDataPath";
+import { AppData } from "../helper/AppDataPath";
 import { IpAllowList } from "../helper/IpAllowList";
 import { PasswordHash } from "../helper/PasswordHash";
 import { MonitorAuth } from "../monitor/MonitorAuth";
@@ -306,13 +306,6 @@ export async function DeployerInit(args: string[]): Promise<void> {
     let rootOk = true;
     try { fs.accessSync(root, fs.constants.W_OK); } catch { rootOk = false; }
     console.log(`  ${rootOk ? green("✓") : yellow("!")} data folder ${root} ${rootOk ? "writable" : "can't be created or written — set BMFK_DATA_DIR to a folder this user owns"}`);
-    if (root === LEGACY_ROOT && !process.env.BMFK_DATA_DIR) {
-        const home = homeRoot();
-        console.log(yellow(home
-            ? `  ! ${LEGACY_ROOT} holds the data of projects from 1.0/1.1. For ${home}: quit, run npx bmfk data move, then deployer-init again`
-            : `  ! ${user} has no home folder — ${LEGACY_ROOT} is used; a user with a home keeps its data in ~/.bmfk`));
-        if (!(await yes("  continue with " + LEGACY_ROOT + "?", false))) return;
-    }
     if (!rootOk && !(await yes("  continue anyway (folders are asked next)?", false))) return;
 
     // ---- the service ----
