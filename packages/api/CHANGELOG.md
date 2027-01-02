@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.8.1 — 2027-01-02
+
+### Changed
+
+- **The data folder is `BMFK_DATA_DIR`, otherwise `~/.bmfk`. `/var/bmfk`, the default of 1.0 and 1.1, is no longer looked
+  at.** It was still used while it held any folder of a project, and with a deploy root of `/var/bmfk` a deployed project
+  was taken for such a folder. So after the first deploy everything started later looked for its data in `/var/bmfk`:
+  `bmfk ps monit`, `bmfk update` and `bmfk setup-config` didn't find the deployer, a restarted deployer and its projects
+  didn't find their 2FA, metrics and blocked addresses, and a project's data could land in its deploy folder, which a
+  deploy cleans. A user without a home folder has to set `BMFK_DATA_DIR`.
+- **The deployer always passes its data root to the app (`BMFK_DATA_DIR`)**, under systemd and pm2. It did so only when the
+  root wasn't the default one, and an app with an older `@bmfk/api` then kept its data in another folder (`/var/bmfk`).
+
+### Fixed
+
+- **The log says why MySQL can't be reached** (`ER_ACCESS_DENIED_ERROR`, `ETIMEDOUT`, an unknown database…), with the host and
+  port. It said only "No connection created!", and a service that waits for its database at start repeated that forever.
+- **`bmfk ps` tells an app that hasn't finished starting from one that runs:** its state is `starting`, not `online`, in `list`,
+  `watch`, `show` and `monit` (Processes, Projects). It was `online` as soon as the process ran, with "no control socket" for
+  a reason. Only for apps with `@bmfk/api` in their `package.json`.
+- `bmfk data move` offered to move code deployed to `/var/bmfk` as if it were data. It leaves deployed code alone.
+
+### On the server
+
+- **Data still in `/var/bmfk` from 1.0 or 1.1:** stop the deployer and the apps, update, run `bmfk data move --yes`, and only
+  then start them. Otherwise they start with an empty data folder: no 2FA enrollments, blocked addresses or `access.json`.
+- **Projects deployed to `/var/bmfk`:** update, restart the deployer, and deploy each project again. What was written
+  meanwhile to `/var/bmfk/bmfk-deployer` or into a project's folder is not moved back by itself.
+
 ## 1.8.0 — 2027-01-02
 
 A form in the server's console to make and change projects, and a sandbox that works on older systemd. Read *On the

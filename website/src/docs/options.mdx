@@ -49,13 +49,10 @@ What has to survive restarts and deploys lives in one folder per project, outsid
 ```
 
 - **Where.** `~/.bmfk` of the user the service runs as, so nothing needs sudo and each user's projects stay in
-  that user's home. The order:
-  1. `BMFK_DATA_DIR`, when set;
-  2. `/var/bmfk` — the default of 1.0 and 1.1 — while it holds a project folder this user can write to (said
-     once at startup);
-  3. `~/.bmfk`; `/var/bmfk` for a user without a home folder.
-- **Moving from `/var/bmfk`.** `npx bmfk data move` moves the folders to `~/.bmfk` and leaves a link in place
-  of each, so paths already written into deployed code keep working. Deploy each project once afterwards.
+  that user's home. `BMFK_DATA_DIR` sets another folder; a user without a home folder needs it.
+- **Moving from `/var/bmfk`.** 1.0 and 1.1 kept the data there; since 1.8.1 it is not looked at. Stop the deployer and
+  the apps, run `npx bmfk data move --yes`, then start them: it moves the folders to `~/.bmfk` and leaves a link in
+  place of each, so paths already written into deployed code keep working. Deploy each project once afterwards.
 
 - **The project name is the deployer's.** On every deploy the deployer writes its project name into
   the deployed `package.json` (and `package-lock.json`) `"name"`, and the app takes it from there. One

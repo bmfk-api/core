@@ -1,23 +1,26 @@
-// `bmfk data move [--yes]` — moves the project data folders from /var/bmfk (the 1.0/1.1 default) to
-// ~/.bmfk of the current user. Without --yes it only shows the plan.
+// `bmfk data move [--yes]` — moves the project data folders from /var/bmfk (where 1.0 and 1.1 kept them) to
+// ~/.bmfk of the current user. Without --yes it only shows the plan. Nothing else in the library looks at /var/bmfk.
 //
 // Each project folder is moved (renamed, or copied and then removed when /var and the home are on
 // different disks) and a link is left in its place: paths already written into deployed code (the
 // secrets file a slot reads) and into the deployer's own Main.js keep working until the next deploy.
-// Afterwards nothing uses /var/bmfk as the default any more (links don't count), so the apps, the
-// deployer and `bmfk ps` all pick ~/.bmfk.
 //
 // Stop the deployer and the apps first: a process writing into a folder while it moves loses data.
 
 import fs from "fs";
 import path from "path";
-import { LEGACY_ROOT, homeRoot } from "../helper/AppDataPath";
+import { homeRoot } from "../helper/AppDataPath";
 import { palette } from "./cliCommon";
+
+const LEGACY_ROOT = "/var/bmfk";
+
+// What a deploy leaves in a project's folder, and no data folder has: /var/bmfk may also be a deploy root.
+const DEPLOYED = ["package.json", "node_modules", ".bluegreen.json", "blue", "green", "index.html"];
+const isDeployedCode = (dir: string): boolean => DEPLOYED.some(n => fs.existsSync(path.join(dir, n)));
 
 export interface IMoveItem { name: string; from: string; to: string; action: "move" | "skip"; why?: string }
 
 export function planMove(from = LEGACY_ROOT, to = homeRoot()): { items: IMoveItem[]; error?: string } {
-    if (!to) return { items: [], error: "this user has no home folder — keep /var/bmfk or set BMFK_DATA_DIR" };
     let entries: fs.Dirent[];
     try { entries = fs.readdirSync(from, { withFileTypes: true }); }
     catch { return { items: [], error: `${from} doesn't exist or can't be read — nothing to move` }; }
@@ -27,6 +30,7 @@ export function planMove(from = LEGACY_ROOT, to = homeRoot()): { items: IMoveIte
         const item: IMoveItem = { name: e.name, from: src, to: dst, action: "move" };
         if (e.isSymbolicLink()) Object.assign(item, { action: "skip", why: "already a link (moved before)" });
         else if (!e.isDirectory()) Object.assign(item, { action: "skip", why: "not a folder" });
+        else if (isDeployedCode(src)) Object.assign(item, { action: "skip", why: "deployed code, not data" });
         else {
             try { fs.accessSync(src, fs.constants.W_OK | fs.constants.R_OK); }
             catch { Object.assign(item, { action: "skip", why: "belongs to another user" }); }
@@ -76,7 +80,7 @@ export async function DataMove(args: string[]): Promise<number> {
     if (args.some(a => a !== "--yes" && a !== "-y")) { console.error("Usage: bmfk data move [--yes]"); return 1; }
     const plan = planMove();
     if (plan.error) { console.error(c.red("✗ ") + plan.error); return 1; }
-    const to = homeRoot()!;
+    const to = homeRoot();
     console.log(c.bold(`Data folders: ${LEGACY_ROOT} → ${to}`));
     for (const i of plan.items)
         console.log(i.action === "move" ? `  ${c.green("→")} ${i.name}` : `  ${c.dim("–")} ${i.name}  ${c.dim(i.why ?? "")}`);
@@ -96,6 +100,8 @@ export async function DataMove(args: string[]): Promise<number> {
     console.log("  Next:");
     console.log(`  1. Start the deployer and the apps again — they now use ${to}.`);
     console.log(`  2. Deploy each project once: the paths written into its code move to ${to} too.`);
-    console.log(`  3. Then the links in ${LEGACY_ROOT} can go: ${c.bold(`sudo rm -r ${LEGACY_ROOT}`)} (after checking it holds only links).`);
+    console.log(plan.items.every(i => i.action === "move" || /link/.test(i.why ?? ""))
+        ? `  3. Then the links in ${LEGACY_ROOT} can go: ${c.bold(`sudo rm -r ${LEGACY_ROOT}`)} (after checking it holds only links).`
+        : `  3. Then the links in ${LEGACY_ROOT} can go, one by one: the folder itself holds more than links.`);
     return failed ? 1 : 0;
 }

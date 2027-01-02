@@ -205,12 +205,40 @@ export function stateText(s: IUnitState | undefined): { text: string; bad: boole
     return { text: s.activeState + (s.subState ? "/" + s.subState : ""), bad: s.activeState !== "active" };
 }
 
+type TRuns = Pick<IUnitInfo, "entry" | "workingDirectory">;
+
+/** The package.json of what a unit runs, with its version. */
+export function packageOf(u: TRuns, read: (p: string) => string | null): { version: string, file: string } | null {
+    return findPackage(u, read, (p, file) => typeof p.version === "string" ? { version: p.version, file } : null);
+}
+
+/** Whether a unit runs an app built on this library: such an app opens its control socket when it has started. */
+export function isBmfkApp(u: TRuns, read: (p: string) => string | null): boolean {
+    return !!findPackage(u, read, p => p.name === "@bmfk/api" || !!p.dependencies?.["@bmfk/api"] || !!p.devDependencies?.["@bmfk/api"] || null);
+}
+
 /**
- * The package.json of what a unit runs: up from its script (a project's slot, or @bmfk/api for a deployer from the
- * global install), else its working folder itself — never further up, where an unrelated one may be.
+ * The processes that run, but whose app hasn't finished starting: it opens its control socket last. An app that only
+ * answers slowly is not one of them, nor is a process that is no bmfk app.
  */
-export function packageOf(u: IUnitInfo, read: (p: string) => string | null): { version: string, file: string } | null {
-    const at = (f: string) => { try { const v = JSON.parse(read(f) ?? "").version; return typeof v === "string" ? { version: v, file: f } : null; } catch { return null; } };
+export async function startingUnits(ask: IPsDeps["ask"], procs: { key: string, control: string | null | undefined, app: () => boolean }[]): Promise<Set<string>> {
+    const out = new Set<string>();
+    await Promise.all(procs.map(async p => {
+        if (!p.control) return;
+        try { await ask<IControlPing>(p.control, "ping"); }
+        catch (e: any) { if (e?.code === "unreachable" && p.app()) out.add(p.key); }
+    }));
+    return out;
+}
+
+/** `startingUnits` for systemd units, by unit name; only the active ones are asked. */
+export const startingOf = (ask: IPsDeps["ask"], units: IUnitInfo[], states: Map<string, IUnitState>, app: (u: IUnitInfo) => boolean) =>
+    startingUnits(ask, units.filter(u => stateText(states.get(u.unit)).text === "online").map(u => ({ key: u.unit, control: u.control, app: () => app(u) })));
+
+// Up from the unit's script (a project's slot, or @bmfk/api for a deployer from the global install), else its working
+// folder itself — never further up, where an unrelated package.json may be.
+function findPackage<T>(u: TRuns, read: (p: string) => string | null, take: (json: any, file: string) => T | null): T | null {
+    const at = (f: string) => { try { return take(JSON.parse(read(f) ?? ""), f); } catch { return null; } };
     if (u.entry && path.isAbsolute(u.entry)) {
         let dir = path.dirname(u.entry);
         for (let i = 0; i < 6; i++) {
@@ -226,7 +254,7 @@ export function packageOf(u: IUnitInfo, read: (p: string) => string | null): { v
 }
 
 export function buildRows(units: IUnitInfo[], states: Map<string, IUnitState>, uptimeSec: number | null,
-    cpu: Map<string, number>, metrics: Map<string, IControlMetrics> = new Map()): IPsRow[] {
+    cpu: Map<string, number>, metrics: Map<string, IControlMetrics> = new Map(), starting: Set<string> = new Set()): IPsRow[] {
     return units.map(u => {
         const s = states.get(u.unit);
         const st = stateText(s);
@@ -237,7 +265,7 @@ export function buildRows(units: IUnitInfo[], states: Map<string, IUnitState>, u
             id: u.id === null ? "?" : String(u.id),
             name: u.project ?? u.name,
             slot: u.slot ?? "—",
-            state: st.text,
+            state: running && starting.has(u.unit) ? "starting" : st.text,
             pid: running && s?.pid ? String(s.pid) : "—",
             uptime: fmtDuration(since),
             restarts: s?.restarts === null || s?.restarts === undefined ? "—" : String(s.restarts),
@@ -253,6 +281,12 @@ export function buildRows(units: IUnitInfo[], states: Map<string, IUnitState>, u
         };
     });
 }
+
+export const NOT_STARTED = "the app hasn't finished starting: see its log";
+
+type TState = Pick<IPsRow, "state" | "bad">;
+export const stateIcon = (r: TState) => r.state === "online" ? "●" : r.state === "starting" ? "◐" : r.bad ? "✖" : "○";
+export const stateInk = (r: TState, c: ReturnType<typeof palette>) => r.state === "online" ? c.green : r.state === "starting" ? c.yellow : r.bad ? c.red : c.dim;
 
 const ANSI = /\x1b\[[0-9;]*m/g;
 export const visibleLength = (s: string) => [...s.replace(ANSI, "")].length;
@@ -315,8 +349,8 @@ export function summaryLine(s: ISysInfo, rows: IPsRow[], c: ReturnType<typeof pa
         parts.push(`disk ${(dp >= 0.9 ? c.red : dp >= 0.75 ? c.yellow : c.green)(bar(dp, 8))} ${Math.round(dp * 100)}% of ${fmtBytes(s.disk.total)}`);
     }
     const n = (t: string) => rows.filter(r => r.state === t).length;
-    const online = n("online"), stopped = n("stopped"), bad = rows.filter(r => r.bad).length;
-    const counts = [c.green(`● ${online} online`), stopped ? c.dim(`○ ${stopped} stopped`) : "", bad ? c.red(`✖ ${bad} failing`) : ""].filter(Boolean).join("  ");
+    const online = n("online"), starting = n("starting"), stopped = n("stopped"), bad = rows.filter(r => r.bad).length;
+    const counts = [c.green(`● ${online} online`), starting ? c.yellow(`◐ ${starting} starting`) : "", stopped ? c.dim(`○ ${stopped} stopped`) : "", bad ? c.red(`✖ ${bad} failing`) : ""].filter(Boolean).join("  ");
     return " " + parts.join(c.dim("  ·  ")) + "\n " + counts;
 }
 
@@ -326,7 +360,7 @@ export function renderTable(header: string[], rows: string[][], color?: (row: nu
 
 // ---- side effects ---------------------------------------------------------------------------
 
-export interface IPm2Proc { id: number; name: string; status: string; pid: number | null; restarts: number; memory: number | null; cpu: number | null; uptimeMs: number | null; control?: string | null }
+export interface IPm2Proc { id: number; name: string; status: string; pid: number | null; restarts: number; memory: number | null; cpu: number | null; uptimeMs: number | null; control?: string | null; entry?: string | null; cwd?: string | null }
 
 async function pm2List(): Promise<IPm2Proc[] | null> {
     try {
@@ -340,6 +374,8 @@ async function pm2List(): Promise<IPm2Proc[] | null> {
             cpu: typeof p?.monit?.cpu === "number" ? p.monit.cpu : null,
             uptimeMs: p?.pm2_env?.status === "online" && p?.pm2_env?.pm_uptime ? Date.now() - Number(p.pm2_env.pm_uptime) : null,
             control: typeof p?.pm2_env?.BMFK_CONTROL_SOCKET === "string" ? p.pm2_env.BMFK_CONTROL_SOCKET : null,
+            entry: typeof p?.pm2_env?.pm_exec_path === "string" ? p.pm2_env.pm_exec_path : null,
+            cwd: typeof p?.pm2_env?.pm_cwd === "string" ? p.pm2_env.pm_cwd : null,
         }));
     } catch { return null; }   // no pm2 here
 }
@@ -572,8 +608,11 @@ async function listLines(d: IPsDeps, units: IUnitInfo[], c: ReturnType<typeof pa
             await new Promise(r => setTimeout(r, 500));
         }
         reading = { at: Date.now(), states: await states(d, units) };
-        const metrics = await gatherMetrics(d, units.filter(u => u.control && reading!.states.get(u.unit)?.activeState === "active").map(u => [u.unit, u.control!]));
-        const rows = buildRows(units, reading.states, systemUptime(), cpuPercent(base.states, reading.states, reading.at - base.at), metrics);
+        const [metrics, starting] = await Promise.all([
+            gatherMetrics(d, units.filter(u => u.control && reading!.states.get(u.unit)?.activeState === "active").map(u => [u.unit, u.control!])),
+            startingOf(d.ask, units, reading.states, u => isBmfkApp(u, d.read)),
+        ]);
+        const rows = buildRows(units, reading.states, systemUptime(), cpuPercent(base.states, reading.states, reading.at - base.at), metrics, starting);
         const sys = d.sys?.();
         if (sys) lines.push(summaryLine(sys, rows, c), "");
         // A version on disk newer than the process: updated or deployed, not restarted yet.
@@ -589,7 +628,7 @@ async function listLines(d: IPsDeps, units: IUnitInfo[], c: ReturnType<typeof pa
             } catch { }
             return { text: p.version + (stale ? " ↻" : ""), stale };
         });
-        const icon = (r: IPsRow) => (r.state === "online" ? "● " : r.bad ? "✖ " : "○ ") + r.state;
+        const icon = (r: IPsRow) => `${stateIcon(r)} ${r.state}`;
         const cpuCell = (r: IPsRow) => r.cpuPct === null ? "—" : `${r.cpu} ${bar(r.cpuPct / 100, 5)}`;
         const memCell = (r: IPsRow) => r.memBytes === null || !sys?.memTotal ? r.mem : `${r.mem} ${bar(r.memBytes / sys.memTotal, 5)}`;
         const header = ["id", "name", "slot", "state", "pid", "uptime", "↺", "cpu", "memory", "thr", "req/m", "5xx/m", "lag p99", "heap", "port", "boot", "version"];
@@ -607,7 +646,7 @@ async function listLines(d: IPsDeps, units: IUnitInfo[], c: ReturnType<typeof pa
             color: (ri, col, t) => {
                 const r = rows[ri];
                 if (col === 16 && versions[ri].stale) return c.yellow(t);
-                if (col === 3) return r.bad ? c.red(t) : r.state === "online" ? c.green(t) : c.dim(t);
+                if (col === 3) return stateInk(r, c)(t);
                 if (col === 7 && r.cpuPct !== null) return r.cpuPct >= 80 ? c.red(t) : r.cpuPct >= 50 ? c.yellow(t) : t;
                 if (col === 6 && intOf(r.restarts)) return c.yellow(t);
                 if (col === 11 && intOf(r.epm)) return c.red(t);
@@ -626,11 +665,16 @@ async function listLines(d: IPsDeps, units: IUnitInfo[], c: ReturnType<typeof pa
     if (pm2 && pm2.length) {
         lines.push("");
         lines.push(c.bold("pm2") + c.dim("  — manage with pm2 (pm2 logs <name>, pm2 restart <name>)"));
-        const pm = await gatherMetrics(d, pm2.filter(p => p.control && p.status === "online").map(p => [String(p.id), p.control!]));
+        const up = pm2.filter(p => p.control && p.status === "online");
+        const [pm, starting] = await Promise.all([
+            gatherMetrics(d, up.map(p => [String(p.id), p.control!])),
+            startingUnits(d.ask, up.map(p => ({ key: String(p.id), control: p.control, app: () => isBmfkApp({ entry: p.entry ?? null, workingDirectory: p.cwd ?? null }, d.read) }))),
+        ]);
+        for (const p of pm2) if (starting.has(String(p.id))) p.status = "starting";
         const header = ["pm2 id", "name", "state", "pid", "uptime", "↺", "mem", "cpu", "req/m", "5xx/m", "lag p99", "heap"];
         lines.push(renderTable(header, pm2.map(p => { const m = metricsCells(pm.get(String(p.id))); return [String(p.id), p.name, p.status, p.pid ? String(p.pid) : "—",
             fmtDuration(p.uptimeMs === null ? null : p.uptimeMs / 1000), String(p.restarts), fmtBytes(p.memory), p.cpu === null ? "—" : `${p.cpu}%`, m.rpm, m.epm, m.lag, m.heap]; }),
-            (ri, col, t) => col === 2 ? (pm2[ri].status === "online" ? c.green(t) : c.red(t)) : t));
+            (ri, col, t) => col === 2 ? stateInk({ state: pm2[ri].status, bad: true }, c)(t) : t));
     }
 
     const other = linux && d.procs && d.uid !== undefined ? strays(d.procs(), d.uid, units, d.userOf ?? userName) : [];
@@ -714,12 +758,13 @@ function sandboxText(d: IPsDeps, unit: string, pid: number | null | undefined, c
 
 async function show(d: IPsDeps, targets: IUnitInfo[], c: ReturnType<typeof palette>): Promise<number> {
     const st = await states(d, targets);
+    const starting = await startingOf(d.ask, targets, st, u => isBmfkApp(u, d.read));
     for (const u of targets) {
         const s = st.get(u.unit);
         const text = d.read(u.file) ?? "";
         const get = (k: string) => (text.match(new RegExp("^" + k + "=(.*)$", "m"))?.[1] ?? "—").trim();
-        const state = stateText(s);
-        d.out(c.bold(`${u.id ?? "?"}  ${u.name}`) + "  " + (state.bad ? c.red(state.text) : c.green(state.text)));
+        const is = stateText(s), state: TState = { state: starting.has(u.unit) ? "starting" : is.text, bad: is.bad };
+        d.out(c.bold(`${u.id ?? "?"}  ${u.name}`) + "  " + stateInk(state, c)(state.state));
         const rows: [string, string][] = [
             ["unit", u.unit], ["unit file", u.file], ["project", u.project ?? "—"], ["slot", u.slot ?? "—"], ["port", u.port ?? "—"],
             ["folder", get("WorkingDirectory")], ["command", get("ExecStart")],
@@ -733,7 +778,8 @@ async function show(d: IPsDeps, targets: IUnitInfo[], c: ReturnType<typeof palet
             ["sandbox", sandboxText(d, text, s?.pid, c)],
         ];
         for (const [k, v] of rows) d.out(`  ${c.dim(k.padEnd(15))} ${v}`);
-        for (const l of await insideLines(d, u, c)) d.out(l);
+        if (starting.has(u.unit)) d.out(`  ${c.dim("inside the app".padEnd(15))} ${c.yellow(NOT_STARTED)}`);
+        else for (const l of await insideLines(d, u, c)) d.out(l);
         d.out(c.dim("  recent log:"));
         await d.journal(journalArgs([u], { follow: false, lines: 15, errors: false, since: null }), (l) => {
             const line = formatJournalLine(l, false, c); if (line !== null) d.out("    " + line);

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MysqlAdapter } from "../src/apiServer/db/MysqlAdapter";
 import { PostgresAdapter } from "../src/apiServer/db/PostgresAdapter";
+import { S_LOG } from "../src/apiServer/LogService";
 import { S_STAT_REGISTRATE_SQL_REQUEST } from "../src/apiServer/MonitorService";
 import { dbField, DBService, REQ_DB } from "../src/apiServer/DBService";
 
@@ -316,6 +317,23 @@ test("pool: a new pool serves at once, while the old one's hung connections are 
         assert.equal(old.conn.destroyed, true);
         assert.equal(fresh.conn.destroyed, false);
     } finally { mysql.createPool = create; MysqlAdapter.POOL_END_MS = endMs; }
+});
+
+test("the log says why there is no connection to the database", async () => {
+    const a = new MysqlAdapter({ host: "db.example.com", port: 3306 } as any), said: string[] = [];
+    let error: any;
+    a.pool = { on() { }, getConnection: async () => { throw error; } } as any;
+    const id = S_LOG.subscribe(l => { said.push(l.data.join(" ")); });
+    try {
+        for (error of [Object.assign(new Error("Access denied for user 'shop'@'10.0.0.5' (using password: YES)"), { code: "ER_ACCESS_DENIED_ERROR" }),
+            Object.assign(new Error(""), { code: "ETIMEDOUT" }), new Error("ACQUIRE_TIMEOUT: no free database connection in 30000 ms")])
+            assert.equal((await a.query({ query: "SELECT 1" })).error?.code, "NO_CONN");
+    } finally { S_LOG.unsubscribe(id); }
+    const why = said.filter(s => s.includes("No connection to db.example.com:3306"));
+    assert.equal(why.length, 3);
+    assert.match(why[0], /ER_ACCESS_DENIED_ERROR — Access denied for user 'shop'/);
+    assert.match(why[1], /ETIMEDOUT$/);
+    assert.match(why[2], /ACQUIRE_TIMEOUT/);
 });
 
 test("pool: a query that can't get a connection gives up after acquireTimeout", async () => {

@@ -45,8 +45,8 @@ home only through real folders, never through a symlink.
 A deployer with a folder of its own (`bin/Main.js`, from before 1.5.2) keeps working: `deployer-init` run in that
 folder, or given one, sets it up there as before.
 
-It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`; it warns when `/var/bmfk` from
-1.0/1.1 is still in use, see `bmfk data move`, and when the user is in `sudo` or `wheel`), asks how to run the
+It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`), warns
+when the user is in `sudo` or `wheel`, asks how to run the
 deployer, the port, the folders, the first [users](#who-may-do-what-setupjson) and what each may do (deploy with
 a public key, review, open the [hub](/docs/hub) — all optional, they can be added later), the addresses allowed to
 deploy and to open the hub, the deployer's public `https://` address (for

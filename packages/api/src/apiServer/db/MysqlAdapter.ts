@@ -804,6 +804,7 @@ export class MysqlAdapter implements IDBAdapter {
             }
         }
 
+        let reason = "the transaction is gone";
         try {
             // get connection
             let conn: mysql.PoolConnection | null = null
@@ -818,7 +819,9 @@ export class MysqlAdapter implements IDBAdapter {
             if (conn)
                 return conn;
 
-        } catch (e) {
+        } catch (e: any) {
+            // A refused localhost has a code and no message, an acquire timeout a message and no code.
+            reason = [e?.code, e?.message].filter(Boolean).join(" — ") || String(e);
             // recreate pool, connection error
             if (!this.closing && this.markConnectionFailure(e) && MysqlAdapter.poolIsDead(e)){
                 logError("Connection looks dead, recreating pool 2")
@@ -826,7 +829,7 @@ export class MysqlAdapter implements IDBAdapter {
             }
         }
 
-        logCrit("${MysqlAdapter.js}", `No connection created!`)
+        logCrit("MysqlAdapter", `No connection to ${this.options.host}:${this.options.port}: ${reason}`)
         return {
             code: "NO_CONN",
             errno: 100001,

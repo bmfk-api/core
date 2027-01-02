@@ -12,6 +12,7 @@ import { Screen, textWidth } from "../src/apiServer/deployment/tui/Screen";
 import { CLASSIC, MONO } from "../src/apiServer/deployment/tui/Widgets";
 import { TInputEvent } from "../src/apiServer/deployment/tui/Input";
 import { serverContext } from "../src/apiServer/deployment/ProjectFiles";
+import { ControlError } from "../src/apiServer/control/Control";
 
 const plain = MONO.ink;
 
@@ -79,6 +80,7 @@ function fake() {
             throw new Error("no " + op);
         },
         version: (u) => u.name === "ledger" ? "1.1.0" : "2.4.1",
+        bmfk: () => true,
         sys: () => ({ host: "srv1", uptimeSec: 86400, load: [0.1, 0.2, 0.3], cpus: 2, memTotal: 4 * 1024 ** 3, memFree: 2 * 1024 ** 3, disk: null }),
         uptime: () => 5000,
         follow: (u, errorsOnly, onLine) => {
@@ -136,6 +138,25 @@ test("monit app: the processes screen — menu, the list, the chosen one, its lo
         assert.equal(small.text().length, r);
         for (const l of small.text()) assert.equal(textWidth(l), c);
     }
+});
+
+test("monit app: an app that hasn't finished starting is `starting` in the list, its details, the summary and the projects", async () => {
+    const { src } = fake(), ask = src.ask;
+    let open = false;
+    src.ask = async (sock, op, args) => { if (!open) throw new ControlError(`${op}: the app has no control socket open`, "unreachable"); return ask(sock, op, args) as any; };
+    const app = new MonitApp(src, CLASSIC, () => { }), s = new Screen(120, 32);
+    const show = () => { app.draw(s); return s.text().join("\n"); };
+    await app.refresh();
+    assert.match(show(), /◐ shop blue +2\.4\.1/);
+    assert.match(show(), /◐ starting .*pid 4123/);
+    assert.match(show(), /the app hasn't finished starting: see its log/);
+    assert.match(show(), /● 0 online +◐ 1 starting/);
+    app.handle(key("5", { ch: "5" }));
+    await app.refresh();
+    assert.match(show(), /shop +starting +systemd/);
+    open = true;
+    await app.refresh();
+    assert.match(show(), /shop +online +systemd/);
 });
 
 test("monit app: choosing another process follows its log; restart and stop ask first; F2 sets the log level", async () => {

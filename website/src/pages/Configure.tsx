@@ -446,7 +446,7 @@ function AccessTab() {
 
                 <h3>Settings</h3>
                 <Field label="Addresses allowed to open the monitor" hint="IPs and subnets; empty — any"><Input value={ips} set={setIps} /></Field>
-                <Field label="Project" hint={<>The file lives in its data folder: <code>~/.bmfk/&lt;project&gt;</code> of the user the service runs as (<code>/var/bmfk/&lt;project&gt;</code> if the project already keeps its data there, or <code>BMFK_DATA_DIR</code>)</>} error={project && projectNameProblem(project) ? "a project name" : null}><Input value={project} set={setProject} placeholder="api.shop" /></Field>
+                <Field label="Project" hint={<>The file lives in its data folder: <code>~/.bmfk/&lt;project&gt;</code> of the user the service runs as (or in <code>BMFK_DATA_DIR</code>)</>} error={project && projectNameProblem(project) ? "a project name" : null}><Input value={project} set={setProject} placeholder="api.shop" /></Field>
                 {d.error && <div className="cfg-error">{d.error}</div>}
             </div>
             <div className="cfg-results">

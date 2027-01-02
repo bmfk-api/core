@@ -1114,8 +1114,8 @@ the user's home only through real folders (no symlinks).
 A deployer with a folder of its own (`bin/Main.js`, from before 1.5.2) keeps working: `deployer-init` run in that
 folder, or given one, sets it up there as before.
 
-It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`; it warns when `/var/bmfk` from
-1.0/1.1 is still in use, see `bmfk data move`, and when the user is in `sudo` or `wheel`), asks how to run
+It checks Node, systemd's user manager, pm2 and the data folder (`~/.bmfk`), warns
+when the user is in `sudo` or `wheel`, asks how to run
 the deployer, the port, the folders, the first users and what each may do (deploy with a public key, review,
 open the [hub](#deployer-hub) — all optional, they can wait; `npx bmfk deploy-key deploy.json` on the machine
 that deploys keeps the private key in `deploy.json` and prints the public one; later `bmfk setup-config` → `1`
@@ -1484,8 +1484,8 @@ later fails the deploy. The unit is written again on every deploy and restore, s
   (ports on localhost), the journal and the right to send signals to the other processes of the user; for a boundary there too, use
   another user or another server. Try it with each project: one that reads a file of another place in those folders
   won't find it. `bmfk ps show` says whether a process is isolated.
-- **Another data root.** When the deployer keeps its data elsewhere (`BMFK_DATA_DIR`, or `/var/bmfk` of 1.0), the unit
-  passes the same root to the app.
+- **Data root.** The deployer passes its own data root to the app as `BMFK_DATA_DIR`, so both use one folder
+  whatever version of the library the app has.
 - **Source maps.** A bundled project with a map is started with `--enable-source-maps`, as under pm2.
 
 **Start at boot.** User units start at boot only when the user has *linger*. Once per server, as an
@@ -1510,6 +1510,11 @@ while the deployer is down, and touches only `bmfk-*` units.
 | `bmfk ps start\|stop\|restart <id\|name\|all>` | `stop` also keeps it from starting at boot; `start` undoes that |
 | `bmfk ps loglevel <id\|name\|all> [level]` | show or change the log level, until the next restart |
 | `bmfk ps startup` / `boot-check` | what a start at boot needs / what starts after a reboot |
+
+The state `starting` means that the process runs but its app hasn't finished starting: its `APIService` doesn't
+take requests yet. An app that stays there is waiting for something, and its log says for what. A process whose
+`package.json` has no `@bmfk/api` is `online` as soon as it runs; one that has it but never starts an
+`APIService` stays `starting`.
 
 Ids are kept in the units and don't change between deploys. A project name means both of its slots
 (`shop`), a process name one slot (`shop-blue`).
@@ -1918,12 +1923,11 @@ What has to survive restarts and deploys lives in one folder per project, outsid
 ```
 
 - **Where.** `~/.bmfk` of the user the service runs as, so nothing needs sudo and each user's projects
-  stay in that user's home. The order: `BMFK_DATA_DIR` when set; then `/var/bmfk` — the default of 1.0
-  and 1.1 — while it holds a project folder this user can write to (said once at startup); then
-  `~/.bmfk` (`/var/bmfk` for a user without a home folder).
-- **Moving from `/var/bmfk`.** `bmfk data move [--yes]` moves the folders to `~/.bmfk` and leaves a link
-  in place of each, so paths already written into deployed code keep working. Deploy each project once
-  afterwards.
+  stay in that user's home. `BMFK_DATA_DIR` sets another folder; a user without a home folder needs it.
+- **Moving from `/var/bmfk`.** 1.0 and 1.1 kept the data there; since 1.8.1 it is not looked at. Stop the
+  deployer and the apps, run `bmfk data move --yes`, then start them: it moves the folders to `~/.bmfk` and
+  leaves a link in place of each, so paths already written into deployed code keep working. Deploy each
+  project once afterwards.
 
 - **The project name is the deployer's.** On every deploy the deployer writes its project name into
   the deployed `package.json` (and `package-lock.json`) `"name"`, and the app takes it from there. One

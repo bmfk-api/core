@@ -142,6 +142,20 @@ test("SystemdRunner: writes the unit, enables it for boot, restarts it", async (
     assert.ok(text.split("\n").includes(`Environment=BMFK_DATA_DIR=${AppData.root()}`));
 });
 
+test("SystemdRunner: the app is told the data folder also when it is the default one (its library may have another default)", async () => {
+    const unitDir = fs.mkdtempSync(path.join(os.tmpdir(), "units-")), home = fs.mkdtempSync(path.join(os.tmpdir(), "home-"));
+    const { BMFK_DATA_DIR, HOME } = process.env;
+    try {
+        delete process.env.BMFK_DATA_DIR;
+        process.env.HOME = home;
+        const runner = new SystemdRunner({ unitDir, node: "/usr/bin/node", settleMs: 0, platform: "linux", systemctl: async () => "" });
+        assert.equal(await runner.start({ name: "shop" } as any,
+            { name: "shop", project: "shop", slot: null, destination: fakeProject(), config: {} }), null);
+        const lines = fs.readFileSync(path.join(unitDir, "bmfk-shop.service"), "utf-8").split("\n");
+        assert.ok(lines.includes(`Environment=BMFK_DATA_DIR=${path.join(home, ".bmfk")}`));
+    } finally { Object.assign(process.env, { BMFK_DATA_DIR, HOME }); }
+});
+
 test("SystemdRunner: isolate hides the real folders, and only those that are there", async () => {
     const unitDir = fs.mkdtempSync(path.join(os.tmpdir(), "units-")), root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "roots-")));
     fs.mkdirSync(path.join(root, "node"));

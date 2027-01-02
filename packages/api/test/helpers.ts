@@ -6,7 +6,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 
-// Project data (/var/bmfk/…) goes to a throwaway folder: tests never touch a real one.
+// Project data (~/.bmfk/…) goes to a throwaway folder: tests never touch a real one.
 process.env.BMFK_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "bmfk-test-"));
 
 // Services keep timers running; once a file's tests are done its process is ended explicitly.

@@ -5,7 +5,7 @@ import { promisify } from "util";
 import { IConfig, IProjectState } from "./ConfigService";
 import { IError } from "../structures/Interfaces";
 import { logInfo } from "../LogService";
-import { AppData, homeRoot } from "../helper/AppDataPath";
+import { AppData } from "../helper/AppDataPath";
 import { IProcessRunner, IRunTarget, entryPath } from "./ProcessRunner";
 import { controlSocketPath } from "../control/Control";
 import { IUnitSettings, allocateId, listUnits, renderUnit, unitName, userUnitDir } from "./SystemdUnit";
@@ -76,8 +76,8 @@ export class SystemdRunner implements IProcessRunner {
             entry: path.resolve(entry),
             sourceMaps: fs.existsSync(entry + ".map"),
             dataDir,
-            // The app would look for its data in the default place; the deployer keeps it elsewhere (BMFK_DATA_DIR, /var/bmfk).
-            dataRoot: AppData.root() === homeRoot() ? null : AppData.root(),
+            // Always said: the app's own version of the library may have another default.
+            dataRoot: AppData.root(),
             control: controlSocketPath(target.project, target.slot),
             settings: ((found as any).systemd ?? {}) as IUnitSettings,
             // Links resolved: it is the folder itself that has to disappear. A folder that isn't there can't be covered.
